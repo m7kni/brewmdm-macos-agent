@@ -848,39 +848,39 @@ struct AppAutoPatchProgressCollectorTests {
             withDestinationPath: realCompliance.path
         )
 
-        let symlinkReader = DarwinAppAutoPatchStateReader(
+        let fileByteLimit = 4096
+        let reader = DarwinAppAutoPatchStateReader(
             applicationBundlePath: appPath,
             supportDirectoryPath: supportDir.path,
             helperRunningProbe: { true },
-            maximumFileBytes: 4096
+            maximumFileBytes: fileByteLimit,
+            maximumReceiptLines: 2
         )
-        #expect(symlinkReader.read(expectedRelease: "4.0.0-301").compliance == nil)
+        #expect(reader.read(expectedRelease: "4.0.0-301").compliance == nil)
 
         try FileManager.default.removeItem(at: linkedCompliance)
-        try Data(repeating: 0x20, count: 256).write(to: linkedCompliance)
-        let smallLimitReader = DarwinAppAutoPatchStateReader(
-            applicationBundlePath: appPath,
-            supportDirectoryPath: supportDir.path,
-            helperRunningProbe: { true },
-            maximumFileBytes: 128
-        )
-        #expect(smallLimitReader.read(expectedRelease: "4.0.0-301").compliance == nil)
+        var complianceData = Data(complianceJSON.utf8)
+        complianceData.append(Data(repeating: 0x20, count: fileByteLimit - complianceData.count))
+        try complianceData.write(to: linkedCompliance)
+        try #require(reader.read(expectedRelease: "4.0.0-301").compliance?.pendingLabels == ["sample-tool"])
+        complianceData.append(0x20)
+        try complianceData.write(to: linkedCompliance)
+        #expect(reader.read(expectedRelease: "4.0.0-301").compliance == nil)
 
         try Data(complianceJSON.utf8).write(to: linkedCompliance)
         let receiptLine = """
         {"label":"sample-tool","status":"success",\
         "version":"2.1.0","timestamp":"\(formatISO8601(scopeIssuedAt + 90))"}
         """
-        let overLineReceipts = Array(repeating: receiptLine, count: 4).joined(separator: "\n")
-        try Data(overLineReceipts.utf8).write(to: supportDir.appendingPathComponent("receipts.jsonl"))
-        let smallLinesReader = DarwinAppAutoPatchStateReader(
-            applicationBundlePath: appPath,
-            supportDirectoryPath: supportDir.path,
-            helperRunningProbe: { true },
-            maximumFileBytes: 4096,
-            maximumReceiptLines: 2
+        let receipts = supportDir.appendingPathComponent("receipts.jsonl")
+        try Data("\(receiptLine)\n\(receiptLine)".utf8).write(to: receipts)
+        let event = AppAutoPatchLabelEvent(
+            label: "sample-tool", stage: .attempted, observedAt: scopeIssuedAt + 90, targetVersion: "2.1.0"
         )
-        #expect(smallLinesReader.read(expectedRelease: "4.0.0-301").events.isEmpty)
+        try #require(reader.read(expectedRelease: "4.0.0-301").events == [event, event])
+        let overLineReceipts = Array(repeating: receiptLine, count: 4).joined(separator: "\n")
+        try Data(overLineReceipts.utf8).write(to: receipts)
+        #expect(reader.read(expectedRelease: "4.0.0-301").events.isEmpty)
     }
 }
 
@@ -895,10 +895,14 @@ private struct ComplianceFixture {
 }
 
 private func makeObservationScratchDirectory() throws -> URL {
-    let url = FileManager.default.temporaryDirectory
+    // The collector rejects symlinks in every path component. Use the physical
+    // scratch root, not a temporary URL that may spell it through /tmp or /var.
+    let url = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
         .appendingPathComponent("brewmdm-app-observation-tests-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return url.resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(
+        at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+    )
+    return url
 }
 
 private func createAppAutoPatchBundle(
