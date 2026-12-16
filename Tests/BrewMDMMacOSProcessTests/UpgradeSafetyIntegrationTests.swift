@@ -315,6 +315,50 @@ struct UpgradeSafetyIntegrationTests {
         ])
     }
 
+    @Test("losing the running app's bundle metadata blocks a deadline start until observation recovers")
+    func unreadableRunningBundleBlocksDeadlineStart() async throws {
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-blocking-app-\(UUID().uuidString)")
+        let contents = directory.appending(path: "Fixture Editor.app/Contents")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let metadata = contents.appending(path: "Info.plist")
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "com.example.FixtureEditor"], format: .xml, options: 0
+        )
+        try plist.write(to: metadata)
+        let executable = contents.appending(path: "MacOS/Fixture Editor").path
+        let detector = DarwinUpgradeSafetyBlockingProcessDetector(executablePaths: { [executable] })
+        let start: UInt64 = 1_800_000_000
+        let deadline = start + 45
+        let harness = try await UpgradeSafetyHarness(
+            blockingBehavior: .defer, deadlineAt: deadline, initialNow: start, initialRunning: [],
+            blockingProcessDetector: detector
+        )
+        defer { harness.cleanup() }
+
+        #expect(await harness.worker.runCycle() == .recoveryRetry(afterSeconds: 45))
+        #expect(await harness.statusServer.statuses().last?.state == .deferredBlockingProcess)
+        try FileManager.default.removeItem(at: metadata)
+        harness.clock.set(deadline)
+
+        #expect(await harness.worker.runCycle() == .recoveryRetry(afterSeconds: 60))
+        #expect(await harness.operationServer.startCount == 0)
+        #expect(await harness.executor.executionCount == 0)
+        let blocked = await harness.statusServer.statuses().last
+        #expect(blocked?.deadlineDisposition == .blockedDetectionUnavailable)
+        #expect(blocked?.observedBlockingProcesses == nil)
+        #expect(await harness.upgradeSafety.companionProjections().map(\.state) == [.deadlineBlockedDetectionUnavailable])
+
+        try plist.write(to: metadata)
+        harness.clock.set(deadline + 60)
+        #expect(await harness.worker.runCycle() == .immediateRepoll)
+        #expect(await harness.operationServer.startCount == 1)
+        #expect(await harness.executor.executionCount == 1)
+        #expect(await harness.statusServer.statuses().last?.deadlineDisposition == .forced)
+        #expect(await harness.upgradeSafety.companionProjections().map(\.state) == [.deadlineStarted])
+    }
+
     @Test("AC1: final live recheck immediately before acceptStart catches a newly launched blocker")
     func finalLiveRecheckCatchesBlockerStartedDuringPreflight() async throws {
         let startTime: UInt64 = 1_800_000_000
@@ -584,7 +628,8 @@ private final class UpgradeSafetyHarness: Sendable {
         initialNow: UInt64,
         initialRunning: [String],
         detectorFails: Bool = false,
-        leaseDuration: UInt64 = 120
+        leaseDuration: UInt64 = 120,
+        blockingProcessDetector: (any UpgradeSafetyBlockingProcessDetecting)? = nil
     ) async throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "brewmdm-upgrade-safety-\(UUID().uuidString)")
@@ -654,7 +699,7 @@ private final class UpgradeSafetyHarness: Sendable {
         predictor = HookablePlanPredictor()
         upgradeSafety = UpgradeSafetyDeferralCoordinator(
             retrySeconds: 60,
-            detector: detector,
+            detector: blockingProcessDetector ?? detector,
             store: store,
             reporter: statusServer,
             now: { [clock] in clock.current() }
