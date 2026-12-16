@@ -1444,6 +1444,7 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try invoke(["-v", "rm", "two words"]) == "<brew><-v><rm><two words>:1")
         #expect(try invoke(["--verbose", "list", "upgrade"]) == "native-read\n:0")
         #expect(try invoke(["-S", "install"]) == "native-search\n:0")
+        #expect(try invoke(["--verbose", "-S", "install"]) == "<brew><--verbose><-S><install>:1")
     }
 
     @Test("descriptor-relative shim writes exact root-owned metadata and bytes")
