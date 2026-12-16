@@ -1421,7 +1421,8 @@ struct BrewMDMInstallLifecycleTests {
         try fixture.write("opt/homebrew/bin/brew", Data(native.utf8), mode: 0o755)
         try fixture.write("usr/local/bin/brewmdm", Data(cli.utf8), mode: 0o755)
         let activation = try fixture.read("private/etc/paths.d/00-brewmdm")
-        let path = String(decoding: activation, as: UTF8.self).split(separator: "\n")
+        let directories = try #require(String(data: activation, encoding: .utf8))
+        let path = directories.split(separator: "\n")
             .map { fixture.root.path + String($0) }.joined(separator: ":")
         func invoke(_ arguments: [String]) throws -> String {
             let process = Process()
@@ -1433,7 +1434,7 @@ struct BrewMDMInstallLifecycleTests {
             let bytes = try DarwinBrewCommandPathShimProbe.boundedOutput(
                 from: process, maximumBytes: 4096, timeout: .seconds(5)
             )
-            return String(decoding: bytes, as: UTF8.self)
+            return try #require(String(data: bytes, encoding: .utf8))
         }
         #expect(try invoke(["update"]) == "<brew><update>:0")
         #expect(try invoke(["upgrade"]) == "<brew><upgrade>:0")
