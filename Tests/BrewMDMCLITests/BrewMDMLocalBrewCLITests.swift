@@ -141,6 +141,22 @@ struct BrewMDMLocalBrewCLITests {
             + " The BrewMDM service is not available right now, so nothing was changed.\n")
     }
 
+    @Test("leading options on a managed write are refused, never stripped to admit a different command")
+    func executableRefusesOptionFirstWrites() async {
+        let client = LocalBrewClientFixture(outcomes: [.succeeded])
+        for arguments in [["--verbose", "-d", "upgrade"], ["-v", "rm", "fixture-tool"], ["--dry-run", "install", "fixture-tool"]] {
+            let result = await BrewMDMCLIExecutable.run(
+                arguments: ["brew"] + arguments,
+                signingInfo: LocalBrewSigningInfoFixture(),
+                localHomebrewClientFactory: { _ in client }
+            )
+            #expect(result.exitStatus == EXIT_FAILURE)
+            #expect(result.standardOutput.hasPrefix(BrewMDMLocalBrewCommand.managedPrefix))
+            #expect(!result.standardOutput.contains("chown"))
+        }
+        #expect(await client.actions().isEmpty)
+    }
+
     @Test("the executable routes brew arguments to the forwarding client")
     func executableRoutesBrew() async throws {
         #expect(try BrewMDMCLICommand.parse(arguments: ["brew", "update"]) == .brew(["update"]))
