@@ -109,7 +109,8 @@ extract_release_preflight() {
         if (bad_value(v) || substr(v, 1, 1) == "\"" || substr(v, 1, 1) == q) bad = 1
         if ($0 ~ /^        if:/) {
             if ($0 == "        if: always()") always = 1
-            else if ($0 != "        if: inputs.build_variant == " q "production" q) bad = 1
+            else if ($0 != "        if: inputs.build_variant == " q "production" q &&
+                     $0 != "        if: inputs.build_variant == " q "test" q) bad = 1
         }
         if (step == 1 && $0 == "        shell: bash") bash_shell = 1
         cur = cur $0 "\n"; next
@@ -538,6 +539,21 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^ +path: brewmdm\/macos-agent-production\n/          path: brewmdm\/macos-agent\n/m' \
     "$temporary_root/workflow.yml"
 expect_failure production-key-reuses-shared-path "$temporary_root/workflow.yml" "$packager"
+
+# The test key keeps its own role, path and variant guard in the same way.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +role: brewmdm-macos-agent-update-test\n/          role: brewmdm-macos-agent\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure test-key-reuses-shared-role "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^ +path: brewmdm\/macos-agent-update-test\n/          path: brewmdm\/macos-agent\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure test-key-reuses-shared-path "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e "s/^ +if: inputs\\.build_variant == 'test'\n//m" "$temporary_root/workflow.yml"
+expect_failure test-key-read-unconditionally "$temporary_root/workflow.yml" "$packager"
 
 # Dropping the variant guard would mint a production-path token on every build.
 cp "$workflow" "$temporary_root/workflow.yml"
