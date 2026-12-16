@@ -126,7 +126,7 @@ struct ManagedScriptRunnerTests {
         let root = try WorkspaceRoot()
         let runner = MacOSManagedScriptRunner(
             workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() },
-            executablePaths: { _ in ["/nonexistent/interpreter"] }
+            executablePaths: { _, _ in ["/nonexistent/interpreter"] }
         )
         let result = await runner.run(makeScript("exit 0"))
         #expect(result.outcome == .refused(.interpreterUnavailable))
@@ -405,7 +405,9 @@ private final class WorkspaceRoot: Sendable {
     /// The fixture outlives the run, so its directory does too.
     func run(_ script: ManagedScript, limits bounds: ManagedScriptLimits? = nil) async throws -> ManagedScriptResult {
         let runner = MacOSManagedScriptRunner(
-            workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() }
+            workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() },
+            // Exercise the process mechanics independently of production admission.
+            executablePaths: { _, interpreter in interpreter.executablePaths }
         )
         let result = await runner.run(script)
         withExtendedLifetime(self) {}

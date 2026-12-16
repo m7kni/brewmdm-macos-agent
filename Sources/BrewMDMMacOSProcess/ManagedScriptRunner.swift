@@ -9,7 +9,7 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
     private let limits: ManagedScriptLimits
     private let serviceAccount: @Sendable () -> ManagedScriptServiceAccount?
     private let processIdentity: @Sendable () -> ManagedScriptProcessIdentity
-    private let executablePaths: @Sendable (ManagedScriptInterpreter) -> [String]
+    private let executablePaths: @Sendable (ManagedScriptPurpose, ManagedScriptInterpreter) -> [String]?
 
     package init(workspaceRoot: String, limits: ManagedScriptLimits) {
         self.init(workspaceRoot: workspaceRoot, limits: limits, serviceAccount: { ManagedScriptServiceAccount.lookup() })
@@ -20,7 +20,13 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
         limits: ManagedScriptLimits,
         serviceAccount: @escaping @Sendable () -> ManagedScriptServiceAccount?,
         processIdentity: @escaping @Sendable () -> ManagedScriptProcessIdentity = { .current() },
-        executablePaths: @escaping @Sendable (ManagedScriptInterpreter) -> [String] = { $0.executablePaths }
+        executablePaths: @escaping @Sendable (ManagedScriptPurpose, ManagedScriptInterpreter) -> [String]? = {
+            purpose, interpreter in
+            // A direct interpreter inherits the daemon's network access. No
+            // network-denied child context is available for value collection.
+            guard purpose == .admin else { return nil }
+            return interpreter.executablePaths
+        }
     ) {
         self.workspaceRoot = workspaceRoot
         self.limits = limits
@@ -36,11 +42,14 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
         guard let account = serviceAccount(), identity.matches(account) else {
             return refused(script, .contextUnavailable)
         }
+        guard let paths = executablePaths(script.purpose, script.interpreter) else {
+            return refused(script, .contextUnavailable)
+        }
         let body = Data(script.body.utf8)
         guard !body.isEmpty, body.count <= limits.bodyBytes, !body.contains(0) else {
             return refused(script, .bodyRejected)
         }
-        guard let executable = executablePaths(script.interpreter).first(where: { access($0, X_OK) == 0 }) else {
+        guard let executable = paths.first(where: { access($0, X_OK) == 0 }) else {
             return refused(script, .interpreterUnavailable)
         }
         guard let workspace = try? ManagedScriptWorkspace(rootPath: workspaceRoot, body: body) else {

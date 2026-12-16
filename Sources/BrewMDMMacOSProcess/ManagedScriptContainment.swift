@@ -6,9 +6,8 @@ import Foundation
 /// durably before launch, so an interrupted run is never repeated by itself.
 package protocol ManagedScriptRunLedger: Sendable {
     func records() throws -> [String: ManagedScriptRunRecord]
-    /// `current` names the scripts the policy carries. A withdrawn script's
-    /// record is kept for a while, so its return does not repeat a run-once
-    /// script, but the number kept is bounded.
+    /// Withdrawal does not revoke the revision high-water mark. Refuse new
+    /// starts rather than discard history if storage is exhausted.
     func recordStart(of identity: String, _ record: ManagedScriptRunRecord, current: Set<String>) throws
 }
 
@@ -39,7 +38,10 @@ package struct ManagedScriptRunPlan: Sendable {
     }
 
     /// The first due script of this policy, with its start already recorded.
-    func startNext(in policy: PolicyEnforcementContext, excluding attempted: Set<String>) throws -> ManagedScriptStart? {
+    func startNext(
+        in policy: PolicyEnforcementContext, excluding attempted: Set<String>,
+        provider: any HomebrewPolicyEnforcementContextProviding
+    ) async throws -> ManagedScriptStart? {
         let records = try ledger.records()
         let startedAt = now()
         let scripts = try authority.scripts(in: policy)
@@ -49,12 +51,30 @@ package struct ManagedScriptRunPlan: Sendable {
             )
         }
         guard let candidate else { return nil }
+        try await checkAdmission(candidate, policy: policy, provider: provider)
         try ledger.recordStart(
             of: candidate.identity,
             ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt),
             current: Set(scripts.map(\.identity))
         )
+        // Persistence can block. A lost head here is like a crash after
+        // reservation: never undo a durable start or launch on stale authority.
+        try await checkAdmission(candidate, policy: policy, provider: provider)
         return ManagedScriptStart(script: candidate, startedAt: startedAt)
+    }
+
+    private func checkAdmission(
+        _ candidate: ManagedScript, policy: PolicyEnforcementContext,
+        provider: any HomebrewPolicyEnforcementContextProviding
+    ) async throws {
+        let head = try await provider.enforcementContext()
+        guard head.instanceId == policy.instanceId, head.deviceId == policy.deviceId,
+              head.effectiveRevision == policy.effectiveRevision,
+              head.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest,
+              let current = try authority.scripts(in: head).first(where: { $0.identity == candidate.identity }),
+              current == candidate, current.body.utf8.elementsEqual(candidate.body.utf8)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        try Task.checkCancellation()
     }
 }
 
@@ -102,9 +122,6 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     private static let temporaryName = ".managed-script-runs.v1.json.tmp"
     /// A local file cap, not a protocol bound.
     private static let maximumBytes = 1024 * 1024
-    /// Withdrawn scripts whose last start is remembered, newest first. A local
-    /// bound, not a protocol bound.
-    static let withdrawnRecordsKept = 256
     private let directory: String
     private let lock = NSLock()
 
@@ -121,11 +138,10 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     ) throws {
         try lock.withLock {
             var records = try read()
+            guard current.contains(identity), record.revision >= (records[identity]?.revision ?? 0) else {
+                throw DarwinManagedScriptRunLedgerError.persistenceFailure
+            }
             records[identity] = record
-            let withdrawn = records
-                .filter { $0.key != identity && !current.contains($0.key) }
-                .sorted { ($0.value.startedAt, $0.key) > ($1.value.startedAt, $1.key) }
-            for expired in withdrawn.dropFirst(Self.withdrawnRecordsKept) { records[expired.key] = nil }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let bytes = try encoder.encode(records)

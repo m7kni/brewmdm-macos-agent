@@ -30,6 +30,7 @@ struct ManagedScriptContainmentTests {
         #expect(!schedule.isDue(revision: 3, lastStart: last, now: 159))
         #expect(schedule.isDue(revision: 3, lastStart: last, now: 160))
         #expect(schedule.isDue(revision: 4, lastStart: last, now: 101))
+        #expect(!schedule.isDue(revision: 2, lastStart: last, now: 160))
         #expect(schedule.isDue(revision: 3, lastStart: last, now: 99))
     }
 
@@ -163,12 +164,11 @@ struct ManagedScriptContainmentTests {
         #expect(try await fixture.runDueScripts().isEmpty)
     }
 
-    @Test("the ledger forgets the oldest withdrawn scripts past its bound and no current one")
-    func ledgerPrunesWithdrawnScripts() throws {
+    @Test("withdrawal churn and restart cannot make a recorded once revision due")
+    func ledgerRetainsWithdrawnScripts() async throws {
         let directory = try PrivateDirectory()
         let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
-        let kept = DarwinManagedScriptRunLedger.withdrawnRecordsKept
-        let earlier = (0...kept).map { "withdrawn-\($0)" }
+        let earlier = (0...256).map { "withdrawn-\($0)" }
         for (offset, identity) in earlier.enumerated() {
             try ledger.recordStart(
                 of: identity, ManagedScriptRunRecord(revision: 1, startedAt: UInt64(offset + 10)),
@@ -178,14 +178,79 @@ struct ManagedScriptContainmentTests {
         try ledger.recordStart(
             of: "oldest", ManagedScriptRunRecord(revision: 1, startedAt: 1), current: Set(earlier + ["oldest"])
         )
-        #expect(try ledger.records().count == kept + 2)
+        #expect(try ledger.records().count == earlier.count + 1)
 
         try ledger.recordStart(
             of: "new", ManagedScriptRunRecord(revision: 1, startedAt: 5), current: ["new", "oldest"]
         )
 
-        let identities = try Set(ledger.records().keys)
-        #expect(identities == Set(earlier.dropFirst() + ["new", "oldest"]))
+        let restarted = try await Fixture(
+            scripts: [script("withdrawn-0", revision: 1, schedule: .once)], ledgerDirectory: directory
+        )
+        #expect(try Set(restarted.ledger.records().keys) == Set(earlier + ["new", "oldest"]))
+        #expect(try await restarted.runDueScripts().isEmpty)
+        #expect(await restarted.runner.ran.isEmpty)
+    }
+
+    @Test("a full ledger refuses another start without losing a withdrawn revision")
+    func fullLedgerPreservesHistory() throws {
+        let directory = try PrivateDirectory()
+        defer { withExtendedLifetime(directory) {} }
+        let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
+        let start = ManagedScriptRunRecord(revision: 3, startedAt: 1)
+        let next = "20000000-0000-4000-8000-000000000001"
+        let entryBytes = try JSONEncoder().encode([next: start]).count - 1
+        let capacity = (1_048_576 - 1) / entryBytes
+        let old = Dictionary(uniqueKeysWithValues: (0..<capacity).map { index in
+            (String(format: "10000000-0000-4000-8000-%012d", index), start)
+        })
+        let data = try JSONEncoder().encode(old)
+        try #require(data.count <= 1_048_576)
+        let path = directory.path + "/managed-script-runs.v1.json"
+        try data.write(to: URL(filePath: path))
+        try #require(chmod(path, 0o600) == 0)
+        #expect(throws: DarwinManagedScriptRunLedgerError.persistenceFailure) {
+            try ledger.recordStart(of: next, start, current: [next])
+        }
+        let persisted = try Data(contentsOf: URL(filePath: path))
+        #expect(persisted == data)
+    }
+
+    @Test("a different authenticated head after reservation refuses launch even at the same revision")
+    func changedHeadRefusesLaunch() async throws {
+        let replacement = try await managedScriptPolicyContext()
+        let fixture = try await Fixture(
+            scripts: [script("a", revision: 1, schedule: .once)], policyAfterStart: replacement
+        )
+        await #expect(throws: HomebrewContainmentCoordinatorError.invalidState) {
+            try await fixture.runDueScripts()
+        }
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.records()["a"] == ManagedScriptRunRecord(revision: 1, startedAt: 1000))
+        #expect(try await fixture.runDueScripts().isEmpty)
+    }
+
+    @Test("the default launch boundary refuses value collection before creating a workspace")
+    func noNetworkDeniedContext() async throws {
+        let workspace = try PrivateDirectory()
+        // Even the unfixed runner cannot stage a body: the parent does not exist.
+        let root = workspace.path + "/missing/runs"
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: root,
+            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { account }
+        )
+        let fixture = try await Fixture(
+            scripts: [script("a", revision: 1, schedule: .once, body: "fixture-marker")], executionRunner: runner
+        )
+        let result = try #require(try await fixture.runDueScripts().first?.result)
+        #expect(result.outcome == .refused(.contextUnavailable))
+        #expect(result.standardOutput == .empty)
+        #expect(result.standardError == .empty)
+        #expect(!FileManager.default.fileExists(atPath: root))
+        withExtendedLifetime(workspace) {}
     }
 
     @Test("an administrator script with an unauthorised context is refused, never run in another", arguments: [
@@ -211,7 +276,8 @@ struct ManagedScriptContainmentTests {
         let runner = MacOSManagedScriptRunner(
             workspaceRoot: workspaceRoot,
             limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
-            serviceAccount: { accountAvailable ? account : nil }
+            serviceAccount: { accountAvailable ? account : nil },
+            executablePaths: { _, interpreter in interpreter.executablePaths }
         )
         let fixture = try await Fixture(
             scripts: [script("a", revision: 1, schedule: .once, body: "/usr/bin/id -u && /usr/bin/id -g")],
@@ -283,17 +349,20 @@ private struct Fixture: Sendable {
     private let ledgerDirectory: PrivateDirectory
 
     init(
-        scripts: [ManagedScript], policyAvailable: Bool = true, executionRunner: (any ManagedScriptRunning)? = nil
+        scripts: [ManagedScript], policyAvailable: Bool = true, executionRunner: (any ManagedScriptRunning)? = nil,
+        ledgerDirectory directory: PrivateDirectory? = nil, policyAfterStart: PolicyEnforcementContext? = nil
     ) async throws {
         let policy = try await managedScriptPolicyContext()
         authority = ScriptAuthority(scripts)
         gateDirectory = try PrivateDirectory()
-        ledgerDirectory = try PrivateDirectory()
-        ledger = DarwinManagedScriptRunLedger(directory: ledgerDirectory.path)
+        ledgerDirectory = try directory ?? PrivateDirectory()
+        let ledger = DarwinManagedScriptRunLedger(directory: ledgerDirectory.path)
+        self.ledger = ledger
         runner = RecordingScriptRunner(ledger: ledger)
         coordinator = HomebrewContainmentCoordinator(
             policyProvider: HomebrewPolicyEnforcementContextProvider {
                 guard policyAvailable else { throw ManagedScriptTestError.unavailable }
+                if let policyAfterStart, try !ledger.records().isEmpty { return policyAfterStart }
                 return policy
             },
             predictor: UnusedContainmentPorts(),

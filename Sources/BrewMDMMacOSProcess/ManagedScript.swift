@@ -54,7 +54,7 @@ package enum ManagedScriptSchedule: Equatable, Sendable {
 
     package func isDue(revision: UInt64, lastStart: ManagedScriptRunRecord?, now: UInt64) -> Bool {
         guard let lastStart else { return true }
-        if lastStart.revision < revision { return true }
+        guard lastStart.revision == revision else { return lastStart.revision < revision }
         switch self {
         case .once:
             return false
