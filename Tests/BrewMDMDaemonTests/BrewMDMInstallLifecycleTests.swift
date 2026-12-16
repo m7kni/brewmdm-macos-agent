@@ -1407,6 +1407,7 @@ struct BrewMDMInstallLifecycleTests {
         #!/bin/sh
         case "$*" in
             '--verbose list upgrade') echo native-read ;;
+            '-S install') echo native-search ;;
             *) echo 'not writable: sudo chown' >&2; exit 73 ;;
         esac
         """
@@ -1442,6 +1443,8 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try invoke(["--verbose", "-d", "upgrade"]) == "<brew><--verbose><-d><upgrade>:1")
         #expect(try invoke(["-v", "rm", "two words"]) == "<brew><-v><rm><two words>:1")
         #expect(try invoke(["--verbose", "list", "upgrade"]) == "native-read\n:0")
+        #expect(try invoke(["-S", "install"]) == "native-search\n:0")
+        #expect(try invoke(["--verbose", "-S", "install"]) == "<brew><--verbose><-S><install>:1")
     }
 
     @Test("descriptor-relative shim writes exact root-owned metadata and bytes")
