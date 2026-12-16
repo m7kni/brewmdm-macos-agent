@@ -32,7 +32,8 @@ struct DaemonProxyRoutingTests {
         // PROXY is a plain HTTP proxy, including for HTTPS origins reached by CONNECT.
         async let fetch = pac?.exchange(
             status: "200 OK", type: "application/x-ns-proxy-autoconfig",
-            body: "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:\(proxy.port)'; }"
+            body: "function FindProxyForURL(url, host) { return 'PROXY 127.0.0.1:\(proxy.port)'; }",
+            retryAfterTLSProbe: true
         )
         // Substitute fixture settings on these sessions only. The shipped transports leave
         // selection to macOS; the test runner never changes a network service or a profile.
@@ -119,7 +120,8 @@ private final class ProxyFixtureListener: Sendable {
         case oversizedHeaders
         case incompleteHeaders(bytes: Int, errno: Int32)
         case invalidUTF8
-        case noRequest(emptyConnections: Int)
+        case tlsClientHello
+        case noRequest(emptyConnections: Int, tlsClientHellos: Int)
     }
 
     let port: UInt16
@@ -150,20 +152,23 @@ private final class ProxyFixtureListener: Sendable {
 
     deinit { _ = Darwin.close(descriptor) }
 
-    func exchange(status: String, type: String = "text/plain", body: String = "") async -> Result<String, any Error> {
+    func exchange(
+        status: String, type: String = "text/plain", body: String = "", retryAfterTLSProbe: Bool = false
+    ) async -> Result<String, any Error> {
         let response = Data(("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\n"
                              + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
         // The proxy accept must not block the Swift executor while Foundation fetches the PAC.
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: Result { try self.serve(response) })
+                continuation.resume(returning: Result { try self.serve(response, retryAfterTLSProbe: retryAfterTLSProbe) })
             }
         }
     }
 
-    private func serve(_ response: Data) throws -> String {
+    private func serve(_ response: Data, retryAfterTLSProbe: Bool) throws -> String {
         let deadline = DispatchTime.now() + .seconds(8)
         var emptyConnections = 0
+        var tlsClientHellos = 0
         while true {
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline.uptimeNanoseconds else { break }
@@ -174,11 +179,17 @@ private final class ProxyFixtureListener: Sendable {
             if ready == 0 { break }
             if ready < 0, errno == EINTR { continue }
             guard ready == 1 else { throw Self.failure() }
-            if let request = try serveConnection(response) { return request }
-            // A peer that closes before sending any HTTP bytes is not the PAC GET or CONNECT.
-            emptyConnections += 1
+            do {
+                if let request = try serveConnection(response) { return request }
+                // A peer that closes before sending any HTTP bytes is not the PAC GET or CONNECT.
+                emptyConnections += 1
+            } catch ReadError.tlsClientHello where retryAfterTLSProbe {
+                // The cleartext PAC server has closed the TLS peer. Keep accepting until
+                // an actual HTTP GET arrives, without serving the script over that peer.
+                tlsClientHellos += 1
+            }
         }
-        throw ReadError.noRequest(emptyConnections: emptyConnections)
+        throw ReadError.noRequest(emptyConnections: emptyConnections, tlsClientHellos: tlsClientHellos)
     }
 
     private func serveConnection(_ response: Data) throws -> String? {
@@ -216,6 +227,11 @@ private final class ProxyFixtureListener: Sendable {
             if request.isEmpty, count == 0 || error == ECONNRESET { return nil }
             guard count > 0 else { throw ReadError.incompleteHeaders(bytes: request.count, errno: error) }
             request.append(contentsOf: buffer.prefix(count))
+            // TLS handshake record (0x16, legacy version 0x03xx), then ClientHello (0x01).
+            // A TLS peer waits for a server handshake, not an HTTP header terminator.
+            if request.count >= 6, request[0] == 0x16, request[1] == 0x03, request[5] == 0x01 {
+                throw ReadError.tlsClientHello
+            }
         }
         guard let headers = String(bytes: request, encoding: .utf8) else { throw ReadError.invalidUTF8 }
         return headers
