@@ -145,6 +145,35 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     }
   }
 
+  /// A reusable deployment token authorises a claim, not a device session.
+  /// The ordinary state machine still requires the device's two signed proofs.
+  package func beginManaged(
+    token: Data, proposedDeviceName: String, proposedPlacement: String?
+  ) async throws -> PreauthorisedPendingEnrollmentCapability {
+    try Task.checkCancellation()
+    guard token.count == DeviceAuthenticationV2Limits.credentialBytes else {
+      throw EnrollmentTransportError.terminal
+    }
+    try EnrollmentApplicationModels.validateHumanInput(
+      deviceName: proposedDeviceName, placement: proposedPlacement
+    )
+    let publicKey = try await signerPublicKey()
+    let claim = try await PreauthorisedDeviceEnrollmentClient.initiateClaim(
+      transport: transport, unixSeconds: unixSeconds,
+      capability: token, publicKey: publicKey,
+      proposal: (proposedDeviceName, proposedPlacement)
+    )
+    let state = EnrollmentCapabilityState(
+      claim: claim,
+      proofBuilder: DeviceIdentityProofBuilder(signingKey: signingKey),
+      transport: transport,
+      platformPrefixValidator: platformPrefixValidator,
+      unixSeconds: unixSeconds,
+      idempotencyKey: idempotencyKey
+    )
+    return PreauthorisedPendingEnrollmentCapability(backing: state, preapproved: false)
+  }
+
   private func signerPublicKey() async throws -> String {
     let bytes = try await signingKey.publicKeyX963()
     let value = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)

@@ -63,6 +63,25 @@ struct PreauthorisedEnrollmentRecoveryTests {
     #expect(await transport.claimCount() == 1)
   }
 
+  @Test("managed enrolment goes straight to the claim and proves the device key")
+  func managedClaimRequiresDeviceProof() async throws {
+    let transport = BoundActiveTransport(status: 201)
+    let client = InteractiveDeviceEnrollmentClient(
+      origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: EnrollmentTestSigningKey(), transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 }, idempotencyKey: { "managed-operation-0001" }
+    )
+    let pending = try await client.beginManaged(
+      token: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes),
+      proposedDeviceName: "Lab Mac mini", proposedPlacement: nil
+    )
+    try await pending.provePreapproval()
+    #expect(await transport.claimCount() == 1)
+    #expect(await transport.signedProofVerified)
+    #expect(await transport.prepareCount == 0)
+  }
+
   @Test("restart replays durable completion without preparing another claim")
   func restartReplaysDurableCompletion() async throws {
     let signingKey = EnrollmentTestSigningKey()
@@ -150,10 +169,14 @@ struct PreauthorisedEnrollmentRecoveryTests {
 private actor BoundActiveTransport: EnrollmentHTTPTransport {
   let status: Int
   private var count = 0
+  private var claim: EnrollmentTrustedClaim?
+  private(set) var signedProofVerified = false
+  private(set) var prepareCount = 0
   init(status: Int) { self.status = status }
   func claimCount() -> Int { count }
   func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
-    EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil,
+    prepareCount += 1
+    return EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil,
       body: try vectorMessage("prepare-created-bound-active"))
   }
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
@@ -168,12 +191,25 @@ private actor BoundActiveTransport: EnrollmentHTTPTransport {
     bytes.append(0)
     bytes.append(try JSONSerialization.data(withJSONObject: projection, options: [.sortedKeys, .withoutEscapingSlashes]))
     created["bodyDigest"] = digest(bytes)
+    claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+      created, expectedPublicKey: #require(request["publicKey"] as? String),
+      expectedDeviceName: #require(request["proposedDeviceName"] as? String), expectedPlacement: nil
+    )
     count += 1
     return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil,
       body: try JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
   }
-  func provePreapproval(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
-    throw EnrollmentHTTPTransportError.invalidRequest
+  func provePreapproval(body: Data, claimID: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    let expected = try #require(claim)
+    #expect(claimID == expected.claimId)
+    let proof = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(proof["preAuthorization"] == nil)
+    signedProofVerified = try DeviceAuthenticationProtocolV2.verifySignature(
+      publicKey: expected.publicKey, signature: #require(proof["signature"] as? String),
+      envelope: #require(expected.preapprovalEnvelope)
+    )
+    guard signedProofVerified else { throw EnrollmentHTTPTransportError.invalidRequest }
+    return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
   }
   func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
     throw EnrollmentHTTPTransportError.invalidRequest

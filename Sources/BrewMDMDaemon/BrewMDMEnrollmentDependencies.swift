@@ -41,6 +41,12 @@ extension PreauthorisedPendingEnrollmentCapability: BrewMDMPendingEnrollment {
 }
 
 package protocol BrewMDMEnrollmentStarting: Sendable {
+    func beginManaged(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey,
+        token: Data
+    ) async throws -> any BrewMDMPendingEnrollment
+
     func begin(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
@@ -68,6 +74,14 @@ package protocol BrewMDMEnrollmentStarting: Sendable {
 }
 
 extension BrewMDMEnrollmentStarting {
+    package func beginManaged(
+        configuration _: BrewMDMEnrollmentConfiguration,
+        signingKey _: any DeviceIdentitySigningKey,
+        token _: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        throw BrewMDMEnrollmentCustodyError.enrollmentFailed
+    }
+
     package func begin(
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey,
@@ -171,6 +185,18 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
         let client = Self.interactiveClient(configuration: configuration, signingKey: signingKey)
         return try await client.begin(
             proposedDeviceName: configuration.proposedDeviceName,
+            proposedPlacement: configuration.proposedPlacement
+        )
+    }
+
+    package func beginManaged(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey,
+        token: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        let client = Self.interactiveClient(configuration: configuration, signingKey: signingKey)
+        return try await client.beginManaged(
+            token: token, proposedDeviceName: configuration.proposedDeviceName,
             proposedPlacement: configuration.proposedPlacement
         )
     }

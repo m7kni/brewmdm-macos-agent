@@ -81,8 +81,14 @@ failure or success drops retained claim/proof/idempotency material.
 
 Only a bare HTTPS origin is accepted.
 [`URLSessionEnrollmentHTTPTransport`](../Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
-constructs the fixed claim, challenge and completion paths. It also sends
-preauthorised prepare requests for first use or recovery to
+constructs the fixed claim, challenge and completion paths. For
+[managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon
+uses the reusable token only in claim initiation. The device signs the
+key-possession proof and the enrolment commitment as usual. There is no
+prepare, journal or reconciliation for this flow. A failed attempt falls back
+to a new interactive claim, never to an approved session.
+
+For single-use authorisations only, the transport sends prepare requests for first use or recovery to
 `/agent/v1/enrollment/preauthorized/prepare`. If prepare reports a consumed
 binding, the preauthorised client can query its disposition at
 `/agent/v1/enrollment/preauthorized/reconcile`.

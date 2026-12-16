@@ -26,6 +26,30 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(configuration.authorizationId == nil)
     }
 
+    @Test("deployment token delivery is explicit and cannot mix with a one-use coordinate", arguments: ["file", "profile"])
+    func managedEnrollmentSource(_ source: String) throws {
+        let fields = #""origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"enrollmentTokenSource":"\#(source)""#
+        let configuration = try readConfiguration("{\(fields)}")
+        #expect(configuration.enrollmentTokenSource?.rawValue == source)
+        #expect(configuration.instanceId == nil)
+        #expect(configuration.authorizationId == nil)
+        let coordinate = #""instanceId":"11111111-1111-4111-8111-111111111111","authorizationId":"22222222-2222-4222-8222-222222222222""#
+        #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
+            try readConfiguration("{\(fields),\(coordinate)}")
+        }
+    }
+
+    @Test("only a forced token for the configured API origin is usable")
+    func managedPreferenceAdmission() {
+        let origin = "https://brewmdm.uk"
+        let bytes = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let value = ["origin": origin, "token": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(bytes)]
+        #expect(ManagedEnrollmentPreference.decode(value, forced: true, origin: origin) == bytes)
+        #expect(ManagedEnrollmentPreference.decode(value, forced: false, origin: origin) == nil)
+        #expect(ManagedEnrollmentPreference.decode(value, forced: true, origin: "https://other.example.com") == nil)
+        #expect(ManagedEnrollmentPreference.decode(["origin": origin, "token": "invalid"], forced: true, origin: origin) == nil)
+    }
+
     @Test("accepts only the closed pre-authorised coordinate key set")
     func readsPreauthorisedCoordinate() throws {
         let fixture = try ConfigurationFixture(
