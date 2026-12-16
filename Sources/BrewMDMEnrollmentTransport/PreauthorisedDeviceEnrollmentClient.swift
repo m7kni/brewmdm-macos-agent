@@ -262,9 +262,10 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
       switch phase {
       case "bound-active":
         guard let capability else { throw EnrollmentTransportError.terminal }
-        claim = try await initiateClaim(
+        claim = try await Self.initiateClaim(
+          transport: transport, unixSeconds: unixSeconds,
           capability: capability, publicKey: publicKey,
-          deviceName: proposedDeviceName, placement: proposedPlacement
+          proposal: (proposedDeviceName, proposedPlacement)
         )
         preapproved = false
       case "reserved-live":
@@ -387,12 +388,13 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     return try PreauthorisedEnrollmentProtocolV2.decodeTransport(verified)
   }
 
-  private func initiateClaim(
-    capability: Data, publicKey: String, deviceName: String, placement: String?
+  // Both token types use the same claim projection and device proof. Only
+  // single-use callers prepare a coordinate before reaching this point.
+  static func initiateClaim(
+    transport: any EnrollmentHTTPTransport, unixSeconds: @Sendable () -> UInt64,
+    capability: Data, publicKey: String, proposal: (name: String, placement: String?)
   ) async throws -> EnrollmentTrustedClaim {
-    // The durable helper coordinate and retained capability already precede
-    // prepare dispatch. This deterministic body has no new attempt identity;
-    // an ambiguous request resumes the same reservation through prepare.
+    let (deviceName, placement) = proposal
     let body = try JSONSerialization.data(withJSONObject: [
       "messageType": "preauthorized-claim-initiation", "protocolVersion": 2,
       "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue,
@@ -402,7 +404,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     let response = try await transport.createClaim(body: body)
     if [403, 429, 503].contains(response.statusCode) {
-      // Public refusal still grants no local cleanup or fallback authority.
+      // Do not use a public refusal to release any one-use binding.
       throw EnrollmentTransportError.retryable(.preapproval)
     }
     guard [200, 201].contains(response.statusCode) else { throw EnrollmentTransportError.terminal }

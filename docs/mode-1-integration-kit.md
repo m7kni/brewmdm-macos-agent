@@ -57,15 +57,15 @@ broader grant.
 4. If the Mac will receive cask upgrades, deploy the matching exact-daemon PPPC
    profile from [Daemon privacy grants](daemon-privacy-grants.md). Formula-only
    deployments need no profile.
-5. If the instance serves the agent API on a separate device origin, stage
-   [pre-authorised enrolment](#pre-authorised-enrolment) before installing.
+5. Deliver the [enrolment configuration](enrollment-transport.md#browser-approval-origin)
+   before installation. For unattended setup, choose [managed enrolment](#managed-enrolment).
 
 ## Deploy the package
 
 In the existing device-management service, add the verified `.pkg` artifact as
 a macOS package deployment. Scope it to the intended Mac group, then install it
-once. Do not wrap the installer in a shell script and do not add a profile as a
-second deployment. The package owns its launchd services and its service account.
+once. Do not wrap the installer in a shell script. The package owns its launchd
+services and its service account.
 
 Package installation is idempotent only for the same variant. The package
 refuses a cross-variant install so that a test package cannot replace a
@@ -105,11 +105,54 @@ proves that the same package can be applied again.
 
 ## Enrolment
 
-On a shared console and agent origin, you can use interactive claim approval.
-After installation, have an authorised owner approve the request in the control
-plane. A separate device origin requires pre-authorised enrolment instead.
+Interactive approval is the default. An Owner approves the request in the console.
+If the device API uses a separate origin, set `approvalOrigin` to the console
+origin so the Mac can validate the approval link, including on fallback.
 
-### Pre-authorised enrolment
+### Managed enrolment
+
+An Owner issues a reusable enrolment token in Access for the intended device
+variant, group and placement. Choose a short expiry and a use limit matching
+the rollout (more than one). Scope delivery to those Macs only. The token
+allows a device to request enrolment, not to sign in without device proof.
+
+On each new Mac, deliver `/private/etc/brewmdm/enrollment.v1.json` as a regular
+`root:wheel` file with mode `0644`. Use a unique device name, the actual API
+and browser origins and exactly the placement on the authorisation (or `null`
+for no placement). This file is not secret. Never put the token in it.
+
+```json
+{
+  "origin": "https://device.example.com",
+  "approvalOrigin": "https://console.example.com",
+  "proposedDeviceName": "Workshop Mac 01",
+  "proposedPlacement": "Workshop",
+  "enrollmentTokenSource": "profile"
+}
+```
+
+Choose one source before installing. Omit `instanceId` and `authorizationId`.
+
+- `profile`: use a device-scoped managed preferences payload. Force the
+  `ManagedEnrollment` dictionary in `uk.brewmdm.daemon` for test or
+  `app.brewmdm.daemon` for production. Set exactly two string entries:
+  `origin` matching the configured API origin and `token` containing the
+  Owner-issued value. Ordinary defaults are ignored. Managed preferences
+  may be readable locally. Use protected file delivery instead if needed.
+- `file`: use the protected staging directory and file in step 2 below,
+  with the reusable token as the entire file. The daemon removes the
+  handoff before sending the claim.
+
+The daemon tries managed enrolment once per process on an unbound Mac. On
+missing or refused material, failed proof or failed completion it drops the
+attempt and starts a fresh interactive claim. The Mac still signs its own
+proofs. Check `brewmdm status` and confirm the device's group and placement
+in the console. Remove the token profile through the management service after
+setup or fallback: a profile left installed can be read again after restart
+if the Mac is still unbound. Revoke the token when the rollout ends. Never
+put tokens in scripts, arguments, logs, custom attributes or support records.
+
+### Single-use pre-authorised enrolment
 
 Generate a fresh, single-use authorisation for the intended Mac in the control
 plane. Before sending the package, have the deployment tool perform two steps

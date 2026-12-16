@@ -53,6 +53,44 @@ private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
 
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
+    @Test("managed file is retired before dispatch and failures use a new interactive claim",
+          arguments: ["success", "initiation", "proof", "completion"])
+    func managedFileEnrollment(_ outcome: String) async throws {
+        let issued = try issuedResult()
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            preapprovalResults: outcome == "proof" ? [.failure(EnrollmentTransportError.terminal)] : [.success(())],
+            completionResults: outcome == "completion" ? [.failure(EnrollmentTransportError.retryable(.completion))] : [
+                .success(EnrollmentResult(
+                    receipt: issued.receipt, platformPrefix: issued.platformPrefix,
+                    credentialState: issued.credentialState, sessionCredential: issued.sessionCredential,
+                    approvalProvenance: .organisationalAuthorisation
+                )),
+            ]
+        )
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [.success(issued)])
+        let starter = ManagedStarterFixture(managed: outcome == "initiation" ? nil : managed, interactive: interactive)
+        let bindings = BindingStoreFixture()
+        let statuses = StatusUpdaterFixture()
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: "engineering/macos", enrollmentTokenSource: .file
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config), keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: bindings, sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses, sleep: { _ in throw UnexpectedRetryError() }
+        )
+        try await custodian.establishSession()
+        let success = outcome == "success"
+        #expect(starter.events.withLock { $0 } == (success ? ["remove", "managed"] : ["remove", "managed", "interactive"]))
+        #expect(managed.preapprovalCount == (outcome == "initiation" ? 0 : 1))
+        #expect(interactive.preapprovalCount == (success ? 0 : 1))
+        #expect(statuses.snapshots.compactMap(\.locatorCode) == (success ? [] : ["12HJKMNP"]))
+        #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
+    }
+
     @Test("retains one claim across approval polling then persists only the success binding")
     func enrollsWithoutRotatingDuringApprovalPolling() async throws {
         let signingKey = SigningKeyFixture()
@@ -1679,6 +1717,42 @@ private final class FailedPersistenceReadbackFixture: BrewMDMEnrollmentBindingSt
 }
 
 private struct UnexpectedRetryError: Error {}
+
+// Synthetic file and transport edge. Real file metadata and signed proof are
+// covered independently by the handoff and transport fixtures.
+private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPreauthorisationConsuming {
+    let events = Mutex<[String]>([])
+    let managed: PendingEnrollmentFixture?
+    let interactive: PendingEnrollmentFixture
+    private let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+
+    init(managed: PendingEnrollmentFixture?, interactive: PendingEnrollmentFixture) {
+        self.managed = managed
+        self.interactive = interactive
+    }
+
+    func consume() throws -> Data? { material }
+    func remove(_ expected: Data) throws {
+        #expect(expected == material)
+        events.withLock { $0.append("remove") }
+    }
+
+    func beginManaged(
+        configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        #expect(token == material)
+        events.withLock { $0.append("managed") }
+        guard let managed else { throw EnrollmentTransportError.terminal }
+        return managed
+    }
+
+    func begin(
+        configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        events.withLock { $0.append("interactive") }
+        return interactive
+    }
+}
 
 private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchecked Sendable {
     // Omits production HTTPS, proposal-topology, decoder, and signing rules.

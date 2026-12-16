@@ -1,5 +1,7 @@
+import BrewMDMBuild
 import BrewMDMEnrollmentTransport
 import BrewMDMProtocol
+import CoreFoundation
 import Darwin
 import Foundation
 
@@ -12,6 +14,8 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let proposedPlacement: String?
     package let instanceId: String?
     package let authorizationId: String?
+    package enum TokenSource: String, Sendable { case profile, file }
+    package let enrollmentTokenSource: TokenSource?
 
     package init(
         origin: EnrollmentOrigin,
@@ -19,7 +23,8 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
         proposedDeviceName: String,
         proposedPlacement: String?,
         instanceId: String? = nil,
-        authorizationId: String? = nil
+        authorizationId: String? = nil,
+        enrollmentTokenSource: TokenSource? = nil
     ) {
         self.origin = origin
         self.approvalOrigin = approvalOrigin
@@ -27,6 +32,7 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
         self.proposedPlacement = proposedPlacement
         self.instanceId = instanceId
         self.authorizationId = authorizationId
+        self.enrollmentTokenSource = enrollmentTokenSource
     }
 }
 
@@ -111,7 +117,16 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
             // Optional in both forms: a preauthorised claim carries no verification
             // URI, but its fallback is an interactive claim, which does.
             let keys = Set(fields.keys).subtracting(["approvalOrigin"])
-            guard keys == interactiveKeys || keys == preauthorisedKeys,
+            let tokenSource: BrewMDMEnrollmentConfiguration.TokenSource?
+            if keys == interactiveKeys.union(["enrollmentTokenSource"]) {
+                guard case let .string(source)? = fields["enrollmentTokenSource"],
+                      let parsed = BrewMDMEnrollmentConfiguration.TokenSource(rawValue: source)
+                else { throw BrewMDMEnrollmentConfigurationError.invalid }
+                tokenSource = parsed
+            } else {
+                tokenSource = nil
+            }
+            guard keys == interactiveKeys || keys == preauthorisedKeys || tokenSource != nil,
                   case let .string(originText)? = fields["origin"],
                   case let .string(proposedDeviceName)? = fields["proposedDeviceName"],
                   let originURL = URL(string: originText),
@@ -173,7 +188,8 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 proposedDeviceName: proposedDeviceName,
                 proposedPlacement: proposedPlacement,
                 instanceId: instanceId,
-                authorizationId: authorizationId
+                authorizationId: authorizationId,
+                enrollmentTokenSource: tokenSource
             )
         } catch let error as BrewMDMEnrollmentConfigurationError {
             throw error
@@ -188,6 +204,27 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
             && value.unicodeScalars.allSatisfy {
                 $0.value > 0x1f && !(0x7f...0x9f).contains($0.value)
             }
+    }
+}
+
+/// Read a single forced dictionary so the origin and token come from the same
+/// profile. Neither a local default nor a profile can choose the API origin.
+package enum ManagedEnrollmentPreference {
+    static func read(origin: String) -> Data? {
+        let domain = "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).daemon" as CFString
+        let key = "ManagedEnrollment" as CFString
+        guard CFPreferencesAppValueIsForced(key, domain) else { return nil }
+        let value = CFPreferencesCopyAppValue(key, domain) as? [String: String]
+        return decode(value, forced: CFPreferencesAppValueIsForced(key, domain), origin: origin)
+    }
+
+    static func decode(_ value: [String: String]?, forced: Bool, origin: String) -> Data? {
+        guard forced, let value, value.count == 2,
+              value["origin"] == origin, let token = value["token"]
+        else { return nil }
+        return try? DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+            token, expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+        )
     }
 }
 
