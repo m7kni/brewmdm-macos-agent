@@ -174,6 +174,7 @@ let package = Package(
                 "BrewMDMDaemonEndpointLogStreamComposition.swift",
                 "BrewMDMEndpointLogStatusStore.swift",
                 "BrewMDMEndpointUpdatePollDiagnostic.swift",
+                "ReaderBindingMachineReceiver.swift",
                 "BrewMDMEnrollmentBindingStore.swift",
                 "BrewMDMEnrollmentConfiguration.swift",
                 "BrewMDMPreauthorisationCustody.swift",
