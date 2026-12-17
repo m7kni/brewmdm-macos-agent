@@ -197,7 +197,7 @@ private struct NoticePressStyle: PrimitiveButtonStyle {
     configuration.label
       .padding(.horizontal, 8)
       .padding(.vertical, 4)
-      .background { NoticePressButton(trigger: configuration.trigger) }
+      .background { NoticePressButton { configuration.trigger() } }
   }
 }
 
