@@ -593,9 +593,15 @@ private func adminScript(_ identity: String, context: ManagedScriptExecutionCont
     )
 }
 
+private struct ScriptPolicyFixture: Sendable {
+    let state: VerifiedPolicyState
+    let authority: PolicyBootstrapAuthority
+    let envelope: EffectivePolicyEnvelopeV2
+}
+
 private func managedScriptPolicy(
     privateKey: P256.Signing.PrivateKey, revision: UInt64
-) throws -> (state: VerifiedPolicyState, authority: PolicyBootstrapAuthority, envelope: EffectivePolicyEnvelopeV2) {
+) throws -> ScriptPolicyFixture {
     let openRules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
     let payload = EffectivePolicyPayloadV2(
         formulae: openRules, casks: openRules, forbiddenLicences: nil, allowedTaps: nil
@@ -632,9 +638,9 @@ private func managedScriptPolicy(
         privateKey.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope))
     )
     let state = try VerifiedPolicyStateCodec.makeLastKnownGood(pinnedTrust: pinnedTrust, envelope: envelope)
-    return (
-        state,
-        PolicyBootstrapAuthority(
+    return ScriptPolicyFixture(
+        state: state,
+        authority: PolicyBootstrapAuthority(
             instanceId: pinnedTrust.instanceId,
             deviceId: pinnedTrust.deviceId,
             activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
@@ -644,7 +650,7 @@ private func managedScriptPolicy(
             canonicalOrigin: "https://control.brewmdm.example",
             expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
         ),
-        envelope
+        envelope: envelope
     )
 }
 
