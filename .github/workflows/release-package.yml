@@ -474,6 +474,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          printf '%s\n' '[release-package] Prepare release build'
           test -n "$BREWMDM_NOTARY_KEY_ID"
           test -n "$BREWMDM_NOTARY_ISSUER"
           signing_directory="$RUNNER_TEMP/brewmdm-signing"
@@ -493,17 +494,21 @@ jobs:
           package_output="$RUNNER_TEMP/package-output"
           artifact_output="$RUNNER_TEMP/release-artifact"
           mkdir -p "$package_root" "$package_output" "$artifact_output"
+          printf '%s\n' '[release-package] Build release binaries'
           swift build -c release
+          printf '%s\n' '[release-package] Locate release binaries'
           release_artifacts=$(swift build -c release --show-bin-path)
           # `swift build` can leave this self-hosted runner in a fresh security
           # session. Reassert the keychain immediately before the first codesign
           # rather than relying only on the pre-build check above.
+          printf '%s\n' '[release-package] Recheck signing identity after build'
           security list-keychains -d user -s "$signing_keychain" \
             /Library/Keychains/System.keychain \
             /System/Library/Keychains/SystemRootCertificates.keychain
           security unlock-keychain -p '' "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
             | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
+          printf '%s\n' '[release-package] Prepare agent installer package'
           BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
           BREWMDM_SIGNING_KEYCHAIN="$signing_keychain" \
           BREWMDM_DAEMON_PROVISIONING_PROFILE="$signing_directory/daemon.provisionprofile" \
@@ -515,6 +520,7 @@ jobs:
           BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-acbfaf74c122b0686f076ec86a6ed4b674b26a24/schema/endpoint-update-limits.v1.json" \
           BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-acbfaf74c122b0686f076ec86a6ed4b674b26a24/schema/homebrew-containment-runtime-limits.v1.json" \
             Packaging/build-package.sh
+          printf '%s\n' '[release-package] Validate endpoint-update signing inputs'
           product_package="$package_output/BrewMDM-$BREWMDM_VERSION_INPUT-$BREWMDM_BUILD_VARIANT.pkg"
           # The compile-time variant selects the root eligibility. A test build
           # signs with test-only roots; a production build requires production
@@ -542,6 +548,7 @@ jobs:
           # A ring is rollout metadata, not package input. Generate all three
           # signed manifests only after the one package has been notarised, so
           # canary, early and broad always identify the same release bytes.
+          printf '%s\n' '[release-package] Sign endpoint-update manifests'
           for rollout_ring in canary early broad; do
             endpoint_update_manifest="$product_package.$rollout_ring.endpoint-update-manifest.json"
             BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \
@@ -557,10 +564,12 @@ jobs:
               xcrun swift Packaging/generate-endpoint-update-manifest.swift
             cp "$endpoint_update_manifest" "$artifact_output/"
           done
+          printf '%s\n' '[release-package] Stage release artifacts'
           cp "$product_package" "$product_package.sha256" "$product_package.provenance.json" \
             "$artifact_output/"
           preparation_package="$package_output/BrewMDM-Homebrew-Preparation-$BREWMDM_VERSION_INPUT-$BREWMDM_BUILD_VARIANT.pkg"
           cp "$preparation_package" "$preparation_package.sha256" "$artifact_output/"
+          printf '%s\n' '[release-package] Release artifacts ready for upload'
 
       - name: Upload protected package artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

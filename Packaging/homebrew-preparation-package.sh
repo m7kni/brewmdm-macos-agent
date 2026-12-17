@@ -30,11 +30,14 @@ EOF
 )
 
 notarise_homebrew_preparation_package() {
+    printf '%s\n' '[release-package] Notarise Homebrew preparation package'
     /usr/bin/xcrun notarytool submit "$1" \
         --key "$BREWMDM_NOTARY_KEY" \
         --key-id "$BREWMDM_NOTARY_KEY_ID" \
         --issuer "$BREWMDM_NOTARY_ISSUER" \
         --wait
+    printf '%s\n' '[release-package] Staple Homebrew preparation package'
     /usr/bin/xcrun stapler staple "$1"
+    printf '%s\n' '[release-package] Assess Homebrew preparation package with Gatekeeper'
     /usr/sbin/spctl --assess --type install --verbose=4 "$1"
 }

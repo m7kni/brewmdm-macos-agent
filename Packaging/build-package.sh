@@ -162,6 +162,7 @@ sign_app_bundle() {
     fi
 }
 
+printf '%s\n' '[release-package] Sign agent package payload'
 BREWMDM_APPLICATION_SIGNING_IDENTITY="$BREWMDM_APPLICATION_SIGNING_IDENTITY" \
 BREWMDM_SIGNING_KEYCHAIN="${BREWMDM_SIGNING_KEYCHAIN:-}" \
 BREWMDM_DAEMON_BUNDLE="$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
@@ -177,6 +178,7 @@ sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-
 sign_payload "$BREWMDM_PACKAGE_ROOT/Library/PrivilegedHelperTools/$product_identifier_prefix.root-helper" "$product_identifier_prefix.root-helper"
 sign_payload "$BREWMDM_PACKAGE_ROOT/usr/local/bin/brewmdm" "$product_identifier_prefix.cli"
 
+printf '%s\n' '[release-package] Build and sign agent installer package'
 brewmdm_run_timestamped_signing \
     /usr/bin/pkgbuild \
     --root "$BREWMDM_PACKAGE_ROOT" \
@@ -198,13 +200,17 @@ brewmdm_run_timestamped_signing \
     --sign "$BREWMDM_SIGNING_IDENTITY" \
     "$product_pkg"
 
+printf '%s\n' '[release-package] Notarise agent installer package'
 /usr/bin/xcrun notarytool submit "$product_pkg" \
     --key "$BREWMDM_NOTARY_KEY" \
     --key-id "$BREWMDM_NOTARY_KEY_ID" \
     --issuer "$BREWMDM_NOTARY_ISSUER" \
     --wait
+printf '%s\n' '[release-package] Staple agent installer package'
 /usr/bin/xcrun stapler staple "$product_pkg"
+printf '%s\n' '[release-package] Assess agent installer package with Gatekeeper'
 /usr/sbin/spctl --assess --type install --verbose=4 "$product_pkg"
+printf '%s\n' '[release-package] Generate agent package metadata'
 BREWMDM_RELEASE_PACKAGE="$product_pkg" \
 BREWMDM_VERSION="$BREWMDM_VERSION" \
 BREWMDM_BUILD_VARIANT="$BREWMDM_BUILD_VARIANT" \
@@ -216,6 +222,7 @@ BREWMDM_ENDPOINT_UPDATE_LIMITS="$BREWMDM_ENDPOINT_UPDATE_LIMITS" \
 
 # The distinct preparation receipt is never an endpoint-update target. It
 # carries only PackageKit scripts and the already-signed fixed lifecycle tool.
+printf '%s\n' '[release-package] Build and sign Homebrew preparation package'
 . "$repo_root/Packaging/homebrew-preparation-package.sh"
 preparation_pkg="$BREWMDM_PACKAGE_OUTPUT/BrewMDM-Homebrew-Preparation-$package_version.pkg"
 build_homebrew_preparation_package \
@@ -224,6 +231,7 @@ build_homebrew_preparation_package \
     "$package_identifier" "$package_version" "$preparation_pkg" \
     $brewmdm_keychain_option --sign "$BREWMDM_SIGNING_IDENTITY"
 notarise_homebrew_preparation_package "$preparation_pkg"
+printf '%s\n' '[release-package] Write Homebrew preparation package checksum'
 (
     cd "$BREWMDM_PACKAGE_OUTPUT"
     /usr/bin/shasum -a 256 "${preparation_pkg##*/}" > "${preparation_pkg##*/}.sha256"
