@@ -441,7 +441,7 @@ perl -0pi -e 's/(security find-identity )-v (-p codesigning "\$signing_keychain"
 expect_failure accepts-invalid-identity "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/^          security find-identity -v -p codesigning "\$signing_keychain" \\\n +\| grep -q "\$BREWMDM_APPLICATION_SIGNING_IDENTITY"\n//m' \
+perl -0pi -e 's/^          security find-identity -v -p codesigning "\$signing_keychain" \\\n +\| grep "\$BREWMDM_APPLICATION_SIGNING_IDENTITY" >\/dev\/null\n//m' \
     "$temporary_root/workflow.yml"
 expect_failure report-replaces-identity-gate "$temporary_root/workflow.yml" "$packager"
 
