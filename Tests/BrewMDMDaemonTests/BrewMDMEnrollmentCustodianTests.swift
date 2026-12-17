@@ -1,7 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMLogging
+import BrewMDMMacOSProcess
 import BrewMDMProtocol
-import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
 import Darwin
@@ -11,6 +11,7 @@ import Testing
 
 @testable import BrewMDMDaemon
 @testable import BrewMDMEnrollmentTransport
+@testable import BrewMDMReportingTransport
 
 private struct UndispatchedPrepareTransport: EnrollmentHTTPTransport {
     func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
@@ -476,6 +477,105 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 1)
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("passive bootstrap validates the acknowledged publication, even after a late pending write")
+    func passiveScriptBootstrapRejectsLatePublication() async throws {
+        let fixture = try await ScriptBootstrapFixture()
+        let transport = try await fixture.makeTransport(dropFirstAcknowledgementReply: true)
+        let ready = try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        #expect(await transport.inspectCount == 2)
+        #expect(await transport.acknowledgeCount == 1)
+        try fixture.ledger(expected: ready.publicationID).validateExisting()
+
+        let file = fixture.directory.directory.appending(path: "managed-script-runs.v1.json")
+        try FileManager.default.removeItem(at: file)
+        let late = try fixture.ledger(expected: nil).prepareForFreshPending()
+        #expect(late != ready.publicationID)
+        let bytes = try Data(contentsOf: file)
+        await #expect(throws: ScriptReplayBootstrapError.history(.historyInvalid)) {
+            try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        }
+        #expect(try Data(contentsOf: file) == bytes)
+        #expect(await transport.reportedRefusals == [.historyInvalid])
+        #expect(await transport.acknowledgeCount == 1)
+        #expect(await fixture.custodian.hasActiveSession())
+    }
+
+    @Test("a session that moves after acknowledgement requires a new inspection")
+    func passiveScriptBootstrapRechecksGeneration() async throws {
+        let fixture = try await ScriptBootstrapFixture()
+        let transport = try await fixture.makeTransport(onAcknowledgement: {
+            await fixture.custodian.releaseEstablishedSession()
+        })
+        let ready = try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        let generations = await transport.inspectedGenerations
+        #expect(generations.count == 2)
+        #expect(generations.first != ready.authority.generation)
+        #expect(generations.last == ready.authority.generation)
+        try fixture.ledger(expected: ready.publicationID).validateExisting()
+    }
+
+    @Test("terminal acknowledgement refuses only the binding that sent it, without a second inspection")
+    func passiveScriptBootstrapTerminalAcknowledgement() async throws {
+        for bindingMoved in [false, true] {
+            let fixture = try await ScriptBootstrapFixture(origin: "https://script-bootstrap.example.invalid")
+            let publicKey = try await fixture.signingKey.publicKeyX963()
+            let moved = try await binding(
+                signingKey: fixture.signingKey, origin: fixture.enrolled.origin, deviceAuthorityVersion: 2
+            )
+            let message = try fixture.directory.store.signingMessage(for: moved)
+            let signature = try await fixture.signingKey.sign(message, purpose: .deviceEnrollmentCommitmentV1)
+            let ledger = fixture.directory.directory.appending(path: "managed-script-runs.v1.json")
+            let ledgerAtAcknowledgement = Mutex<Data?>(nil)
+            TerminalScriptBootstrapURLFixture.prepare {
+                // Both local leases must be free when the real port dispatches acknowledgement.
+                let bytes = try fixture.directory.store.withScriptBootstrapBinding(verifyingWith: publicKey) { _, _ in
+                    try Data(contentsOf: ledger)
+                }
+                ledgerAtAcknowledgement.withLock { $0 = bytes }
+                if bindingMoved {
+                    try FileManager.default.removeItem(at: fixture.directory.v4URL)
+                    try fixture.directory.store.persist(moved, signature: signature, verifyingWith: publicKey)
+                }
+            }
+            defer { TerminalScriptBootstrapURLFixture.prepare(nil) }
+            let transport = try URLSessionAgentHTTPTransport(
+                baseOrigin: #require(URL(string: fixture.enrolled.origin)),
+                protocolClasses: [TerminalScriptBootstrapURLFixture.self]
+            )
+            let port = ScriptReplayBootstrapPortAdapter(transport: transport)
+            let expected: ScriptReplayBootstrapError = bindingMoved ? .retry : .refused
+            await #expect(throws: expected) {
+                try await fixture.custodian.reconcileScriptReplayBootstrap(using: port)
+            }
+            #expect(TerminalScriptBootstrapURLFixture.operations == ["inspect", "acknowledge"])
+            let beforeRefusal = try #require(ledgerAtAcknowledgement.withLock { $0 })
+            #expect(try Data(contentsOf: ledger) == beforeRefusal)
+            #expect(try fixture.directory.store.read(verifyingWith: publicKey) == (bindingMoved ? moved : fixture.enrolled))
+        }
+    }
+
+    @Test("passive inspection and history-report refusals belong only to the binding that sent them")
+    func passiveScriptBootstrapRefusalBindingMovement() async throws {
+        for scenario in ScriptBootstrapRefusalScenario.allCases {
+            for bindingMoved in [false, true] {
+                let fixture = try await ScriptBootstrapFixture(origin: "https://script-refusal.example.invalid")
+                let port = try await scenario.makePort(fixture: fixture, bindingMoved: bindingMoved)
+                defer { ScriptBootstrapRefusalURLFixture.prepare(nil) }
+                let expected: ScriptReplayBootstrapError = bindingMoved ? .retry : scenario.currentError
+                await #expect(throws: expected, "\(scenario) with bindingMoved=\(bindingMoved)") {
+                    try await fixture.custodian.reconcileScriptReplayBootstrap(using: port)
+                }
+                #expect(ScriptBootstrapRefusalURLFixture.operations == scenario.operations)
+                #expect(ScriptBootstrapRefusalURLFixture.checkedBothLeases)
+                let publicKey = try await fixture.signingKey.publicKeyX963()
+                let retained = try fixture.directory.store.read(verifyingWith: publicKey)
+                #expect(retained.deviceAuthorityVersion == (bindingMoved ? 2 : 1))
+                let ledger = fixture.directory.directory.appending(path: "managed-script-runs.v1.json")
+                #expect(!FileManager.default.fileExists(atPath: ledger.path))
+            }
+        }
     }
 
     @Test("a startup retry after a released session remints from the stored binding")
@@ -1411,7 +1511,7 @@ private let legacyV2BindingBase64 =
 private let legacyV3BindingBase64 =
     "Qk1CAwASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABAAVtYWNvcwANL29wdC9ob21lYnJld/tnZ7y5Q5beqwqv7fj7wg/W9LxLrzAHbGHaOrbXSYzf"
 
-private final class LegacyV2EnrollmentDirectoryFixture {
+private final class LegacyV2EnrollmentDirectoryFixture: Sendable {
     let directory: URL
     let legacyURL: URL
     let legacyV3URL: URL
@@ -1451,25 +1551,339 @@ private final class LegacyV2EnrollmentDirectoryFixture {
     }
 }
 
+private final class ScriptBootstrapFixture: Sendable {
+    let directory: LegacyV2EnrollmentDirectoryFixture
+    let signingKey: SigningKeyFixture
+    let custodian: BrewMDMEnrollmentCustodian
+    let enrolled: BrewMDMEnrollmentBinding
+
+    init(origin: String = "https://brewmdm.uk") async throws {
+        let directory = try LegacyV2EnrollmentDirectoryFixture()
+        let signingKey = SigningKeyFixture()
+        let enrolled = try await binding(signingKey: signingKey, origin: origin)
+        self.directory = directory
+        self.signingKey = signingKey
+        self.enrolled = enrolled
+        let message = try directory.store.signingMessage(for: enrolled)
+        let signature = try await signingKey.sign(message, purpose: .deviceEnrollmentCommitmentV1)
+        let publicKey = try await signingKey.publicKeyX963()
+        try directory.store.persist(enrolled, signature: signature, verifyingWith: publicKey)
+        custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration(origin: origin)),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: EnrollmentStarterFixture([]),
+            bindingStore: directory.store,
+            sessionMinter: SessionMinterFixture(results: [.success(try credential(0x55)), .success(try credential(0x66))]),
+            statusUpdater: StatusUpdaterFixture(),
+            sleep: { _ in }
+        )
+        try await custodian.establishSession()
+    }
+
+    func ledger(expected: String?) throws -> DarwinManagedScriptRunLedger {
+        let identity = try ManagedScriptLedgerIdentity(
+            origin: enrolled.origin, instanceID: enrolled.instanceID, deviceID: enrolled.deviceID
+        )
+        if let expected {
+            return DarwinManagedScriptRunLedger(
+                directory: directory.directory.path, binding: identity, expectedPublicationID: expected
+            )
+        }
+        return DarwinManagedScriptRunLedger(directory: directory.directory.path, binding: identity)
+    }
+
+    func makeTransport(
+        dropFirstAcknowledgementReply: Bool = false,
+        onAcknowledgement: @escaping @Sendable () async -> Void = {}
+    ) async throws -> ScriptBootstrapTransportFixture {
+        let publicKey = try await signingKey.publicKeyX963()
+        return ScriptBootstrapTransportFixture(
+            store: directory.store, publicKey: publicKey,
+            dropFirstAcknowledgementReply: dropFirstAcknowledgementReply, onAcknowledgement: onAcknowledgement
+        )
+    }
+}
+
+private actor ScriptBootstrapTransportFixture: ScriptReplayBootstrapReconciling {
+    private struct Inspection {
+        let id: UUID
+        let authority: ScriptReplayBootstrapAuthority
+        let session: DeviceSessionCredential
+    }
+
+    private let store: DarwinBrewMDMEnrollmentBindingStore
+    private let publicKey: Data
+    private let onAcknowledgement: @Sendable () async -> Void
+    private var dropFirstAcknowledgementReply: Bool
+    private var inspection: Inspection?
+    private var publicationID: String?
+    private(set) var inspectedGenerations: [UUID] = []
+    private(set) var acknowledgeCount = 0
+    private(set) var reportedRefusals: [ScriptReplayBootstrapStorage.Refusal] = []
+    var inspectCount: Int { inspectedGenerations.count }
+
+    init(
+        store: DarwinBrewMDMEnrollmentBindingStore, publicKey: Data,
+        dropFirstAcknowledgementReply: Bool, onAcknowledgement: @escaping @Sendable () async -> Void
+    ) {
+        self.store = store
+        self.publicKey = publicKey
+        self.dropFirstAcknowledgementReply = dropFirstAcknowledgementReply
+        self.onAcknowledgement = onAcknowledgement
+    }
+
+    func inspect(
+        authority: ScriptReplayBootstrapAuthority, session: DeviceSessionCredential
+    ) throws -> ScriptReplayBootstrapInspection<UUID> {
+        // A second real acquire must succeed at the synthetic network boundary.
+        try store.withScriptBootstrapBinding(verifyingWith: publicKey) { _, _ in }
+        inspectedGenerations.append(authority.generation)
+        let fence = UUID()
+        inspection = Inspection(id: fence, authority: authority, session: session)
+        let disposition = publicationID.map {
+            ScriptReplayBootstrapDisposition<UUID>.eligible(publicationID: $0, recoveryFence: nil)
+        } ?? .pending(fence)
+        return ScriptReplayBootstrapInspection(authority: authority, disposition: disposition)
+    }
+
+    func acknowledge(
+        _ fence: UUID, proposal: ScriptReplayBootstrapAcknowledgement, session: DeviceSessionCredential
+    ) async throws -> ScriptReplayBootstrapAcknowledgement {
+        guard let inspection, inspection.id == fence, inspection.authority == proposal.authority,
+              inspection.session === session, publicationID == nil else { throw ScriptReplayBootstrapError.refused }
+        _ = try store.withScriptBootstrapBinding(verifyingWith: publicKey) { binding, directory in
+            try ScriptReplayBootstrapStorage.reconcile(
+                .validate(publicationID: proposal.publicationID), directory: directory,
+                origin: binding.origin, instanceID: binding.instanceID, deviceID: binding.deviceID
+            )
+        }
+        self.inspection = nil
+        publicationID = proposal.publicationID
+        acknowledgeCount += 1
+        await onAcknowledgement()
+        if dropFirstAcknowledgementReply {
+            dropFirstAcknowledgementReply = false
+            throw ScriptReplayBootstrapError.retry
+        }
+        return proposal
+    }
+
+    func refuse(
+        _ reason: ScriptReplayBootstrapStorage.Refusal,
+        authority _: ScriptReplayBootstrapAuthority, session _: DeviceSessionCredential
+    ) throws {
+        try store.withScriptBootstrapBinding(verifyingWith: publicKey) { _, _ in }
+        reportedRefusals.append(reason)
+    }
+}
+
+private final class TerminalScriptBootstrapURLFixture: URLProtocol {
+    private struct State: Sendable {
+        var onAcknowledgement: (@Sendable () throws -> Void)?
+        var operations: [String] = []
+    }
+
+    private static let state = Mutex(State())
+
+    static var operations: [String] { state.withLock { $0.operations } }
+
+    static func prepare(_ onAcknowledgement: (@Sendable () throws -> Void)?) {
+        state.withLock { $0 = State(onAcknowledgement: onAcknowledgement) }
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: requestBody())
+            guard let fields = envelope["scriptReadiness"], let operation = fields["operation"],
+                  let url = request.url, url.path == "/agent/v1/scripts/results", request.httpMethod == "POST",
+                  let response = HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"]
+                  ) else { throw URLError(.badServerResponse) }
+            let (count, onAcknowledgement) = Self.state.withLock { state in
+                state.operations.append(operation)
+                return (state.operations.count, state.onAcknowledgement)
+            }
+            var reply = fields.filter { ["instanceId", "deviceId", "bindingGeneration"].contains($0.key) }
+            switch operation {
+            case "inspect" where count == 1:
+                reply["state"] = "pending"
+                reply["inspectionId"] = "10000000-0000-4000-8000-000000000004"
+            case "acknowledge" where count == 2:
+                try onAcknowledgement?()
+                fallthrough
+            case "inspect":
+                // A redundant inspection would see the same refusal after it has latched.
+                reply["state"] = "refused"
+                reply["reason"] = "history-invalid"
+            default:
+                throw URLError(.badServerResponse)
+            }
+            let body = try JSONEncoder().encode(["scriptReadiness": reply])
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+
+    private func requestBody() -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 1_024)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { return body }
+            body.append(contentsOf: buffer.prefix(count))
+        }
+    }
+}
+
+private enum ScriptBootstrapRefusalScenario: CaseIterable, Equatable, Sendable {
+    case refusedInspection, unknownInspection, historyReport, offlineHistoryReport
+
+    var reportsHistory: Bool { self == .historyReport || self == .offlineHistoryReport }
+
+    var currentError: ScriptReplayBootstrapError { reportsHistory ? .history(.historyMissing) : .refused }
+
+    var operations: [String] { reportsHistory ? ["inspect", "refuse"] : ["inspect"] }
+
+    var inspection: [String: String] {
+        switch self {
+        case .refusedInspection: ["state": "refused", "reason": "history-invalid"]
+        case .unknownInspection: ["state": "unknown"]
+        case .historyReport, .offlineHistoryReport: [
+            "state": "eligible", "publicationId": "10000000-0000-4000-8000-000000000006",
+            "inspectionId": "10000000-0000-4000-8000-000000000004",
+        ]
+        }
+    }
+
+    func makePort(fixture: ScriptBootstrapFixture, bindingMoved: Bool) async throws -> ScriptReplayBootstrapPortAdapter {
+        let publicKey = try await fixture.signingKey.publicKeyX963()
+        let moved = try await binding(signingKey: fixture.signingKey, origin: fixture.enrolled.origin, deviceAuthorityVersion: 2)
+        let store = fixture.directory.store
+        let message = try store.signingMessage(for: moved)
+        let signature = try await fixture.signingKey.sign(message, purpose: .deviceEnrollmentCommitmentV1)
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ScriptBootstrapRefusalURLFixture.self]
+        )
+        ScriptBootstrapRefusalURLFixture.prepare { [self] request in
+            let inspecting = request["operation"] == "inspect"
+            let reporting = request["operation"] == "refuse" && request["reason"] == "history-missing"
+            if inspecting && reportsHistory { return inspection }
+            guard inspecting || (reporting && reportsHistory) else { throw URLError(.badServerResponse) }
+
+            // Move only the signed record, not the actor's cached session or generation.
+            try store.withScriptBootstrapBinding(verifyingWith: publicKey) { _, _ in }
+            ScriptBootstrapRefusalURLFixture.markLeasesChecked()
+            if bindingMoved {
+                try FileManager.default.removeItem(at: fixture.directory.v4URL)
+                try store.persist(moved, signature: signature, verifyingWith: publicKey)
+            }
+            if self == .offlineHistoryReport { throw URLError(.resourceUnavailable) }
+            return inspecting ? inspection : ["state": "refused", "reason": "history-missing"]
+        }
+        return ScriptReplayBootstrapPortAdapter(transport: transport)
+    }
+}
+
+/// Isolated URLSession responder for the last await on each refusal path.
+private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
+    typealias Reply = @Sendable ([String: String]) throws -> [String: String]
+
+    private struct State: Sendable {
+        let reply: Reply?
+        var operations: [String] = []
+        var checkedBothLeases = false
+    }
+
+    private static let state = Mutex(State(reply: nil))
+
+    static var operations: [String] { state.withLock { $0.operations } }
+    static var checkedBothLeases: Bool { state.withLock { $0.checkedBothLeases } }
+
+    static func prepare(_ reply: Reply?) { state.withLock { $0 = State(reply: reply) } }
+    static func markLeasesChecked() { state.withLock { $0.checkedBothLeases = true } }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: requestBody())
+            guard let fields = envelope["scriptReadiness"], let operation = fields["operation"],
+                  let url = request.url, url.path == "/agent/v1/scripts/results", request.httpMethod == "POST",
+                  let response = HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"]
+                  ) else { throw URLError(.badServerResponse) }
+            let handler = Self.state.withLock { state in
+                state.operations.append(operation)
+                return state.reply
+            }
+            guard let handler else { throw URLError(.badServerResponse) }
+            let echo = fields.filter { ["instanceId", "deviceId", "bindingGeneration"].contains($0.key) }
+            let reply = try echo.merging(handler(fields)) { _, value in value }
+            let body = try JSONEncoder().encode(["scriptReadiness": reply])
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+
+    private func requestBody() -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 1_024)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { return body }
+            body.append(contentsOf: buffer.prefix(count))
+        }
+    }
+}
+
 private func configuration(
-    approvalOrigin: String? = nil
+    approvalOrigin: String? = nil,
+    origin: String = "https://brewmdm.uk"
 ) throws -> BrewMDMEnrollmentConfiguration {
     BrewMDMEnrollmentConfiguration(
-        origin: try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!),
+        origin: try EnrollmentOrigin(URL(string: origin)!),
         approvalOrigin: try approvalOrigin.map { try EnrollmentApprovalOrigin($0) },
         proposedDeviceName: "Build Mac",
         proposedPlacement: "engineering/macos"
     )
 }
 
-private func binding(signingKey: SigningKeyFixture) async throws -> BrewMDMEnrollmentBinding {
+private func binding(
+    signingKey: SigningKeyFixture,
+    origin: String = "https://brewmdm.uk",
+    deviceAuthorityVersion: UInt64 = 1
+) async throws -> BrewMDMEnrollmentBinding {
     try BrewMDMEnrollmentBinding(
-        origin: "https://brewmdm.uk",
+        origin: origin,
         instanceID: instanceID,
         deviceID: deviceID,
         keyID: keyID,
         keyFingerprint: Data(SHA256.hash(data: try await signingKey.publicKeyX963())),
-        deviceAuthorityVersion: 1,
+        deviceAuthorityVersion: deviceAuthorityVersion,
         expectedPolicyKeyEpoch: 1,
         platform: "macos",
         homebrewPrefix: "/opt/homebrew"

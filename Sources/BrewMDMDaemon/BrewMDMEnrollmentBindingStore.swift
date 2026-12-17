@@ -1,4 +1,5 @@
 import BrewMDMEnrollmentTransport
+import BrewMDMMacOSProcess
 import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMReportingTransport
@@ -152,11 +153,13 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let containmentGate: DarwinHomebrewContainmentInvocationGate
 
     package init() {
         directory = Self.productionDirectory
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        containmentGate = DarwinHomebrewContainmentInvocationGate()
     }
 
     package init(
@@ -167,6 +170,22 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        containmentGate = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: testDirectory, expectedOwnerID: expectedOwnerID, expectedGroupID: expectedGroupID
+        )
+    }
+
+    /// Containment, then the existing binding writer lock, then local disk I/O.
+    /// The synchronous callback cannot suspend while either descriptor is held.
+    func withScriptBootstrapBinding<Value>(
+        verifyingWith publicKeyX963: Data,
+        _ body: (BrewMDMEnrollmentBinding, String) throws -> Value
+    ) throws -> Value {
+        let containment = try containmentGate.acquire()
+        defer { containment.release() }
+        return try withExclusiveLock(nonblocking: true) {
+            try body(read(verifyingWith: publicKeyX963), directory)
+        }
     }
 
     package func read(verifyingWith publicKeyX963: Data) throws -> BrewMDMEnrollmentBinding {
@@ -298,7 +317,9 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         }
     }
 
-    private func withExclusiveLock<Result>(_ body: () throws -> Result) throws -> Result {
+    private func withExclusiveLock<Result>(
+        nonblocking: Bool = false, _ body: () throws -> Result
+    ) throws -> Result {
         try withDirectory { directory in
             let descriptor = openat(
                 directory,
@@ -317,7 +338,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                   status.st_gid == expectedGroupID,
                   (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO))
                     == S_IRUSR | S_IWUSR,
-                  flock(descriptor, LOCK_EX) == 0
+                  flock(descriptor, nonblocking ? LOCK_EX | LOCK_NB : LOCK_EX) == 0
             else {
                 throw BrewMDMEnrollmentBindingError.unsafeRecord
             }

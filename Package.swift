@@ -189,6 +189,8 @@ let package = Package(
                 "BrewMDMHomebrewPreparation.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewMDMScriptReplayBootstrap.swift",
+                "ScriptReplayBootstrapPortAdapter.swift",
             ],
             swiftSettings: variantSwiftSettings
         ),
@@ -232,6 +234,8 @@ let package = Package(
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
+                "BrewMDMScriptReplayBootstrap.swift",
+                "ScriptReplayBootstrapPortAdapter.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -270,6 +274,8 @@ let package = Package(
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
+                "BrewMDMScriptReplayBootstrap.swift",
+                "ScriptReplayBootstrapPortAdapter.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]
