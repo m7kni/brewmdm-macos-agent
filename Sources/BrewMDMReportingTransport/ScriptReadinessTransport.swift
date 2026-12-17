@@ -282,8 +282,9 @@ private struct ScriptReadinessReplyJSON {
       }
       cursor += 1
     }
-    guard cursor < bytes.count else { throw AgentHTTPTransportError.invalidResponse }
-    let text = String(decoding: bytes[start..<cursor], as: UTF8.self)
+    guard cursor < bytes.count, let text = String(bytes: bytes[start..<cursor], encoding: .ascii) else {
+      throw AgentHTTPTransportError.invalidResponse
+    }
     cursor += 1
     return text
   }
