@@ -961,7 +961,9 @@ struct HomebrewRemoteOperationCompositionTests {
         await publisher.publish()
         await publisher.publish()
 
-        #expect(await eventually { await probe.reportCount == 2 })
+        // The success log follows the status write; the report count precedes both.
+        #expect(await eventually { logger.records.contains { $0.event == .inventoryPublished } })
+        #expect(await probe.reportCount == 2)
         let snapshot = statusStore.daemonStatus()
         #expect(snapshot.state.rawValue == "enrolled")
         #expect(snapshot.blockingReason == nil)
