@@ -90,16 +90,42 @@ struct BrewMDMCompanionNoticesTests {
     #expect(await client.events == [.displayed])
     #expect(await client.displayedMessage == message.id)
     #expect(model.acknowledgedIDs.isEmpty)
+
+    let label = "Acknowledge message: Maintenance tonight"
+    let button = try #require(Self.noticeButton(in: host, labelled: label))
+    // Invoke the mounted control in-process. Do not send input to the desktop.
+    try #require(button.accessibilityPerformPress())
+    try await Self.waitForFixture("Pressing Acknowledge did not send a receipt for this notice") {
+      await client.acknowledgedMessage == message.id
+    }
+    #expect(await client.events == [.displayed, .acknowledged])
+    try await Self.waitForFixture("The mounted notice still offers Acknowledge after confirmation") {
+      Self.noticeButton(in: host, labelled: label) == nil
+    }
   }
 
-  private static func waitForFixture(_ condition: @MainActor () async -> Bool) async throws {
+  private static func noticeButton(in node: Any, labelled label: String) -> (any NSAccessibilityProtocol)? {
+    guard let element = node as? any NSAccessibilityProtocol else { return nil }
+    if element.accessibilityRole() == .button, element.accessibilityLabel() == label {
+      return element
+    }
+    for child in element.accessibilityChildren() ?? [] {
+      if let button = noticeButton(in: child, labelled: label) { return button }
+    }
+    return nil
+  }
+
+  private static func waitForFixture(
+    _ failure: String = "Offscreen host did not mount or deliver the expected receipt",
+    _ condition: @MainActor () async -> Bool
+  ) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now + .seconds(3)
     while clock.now < deadline {
       if await condition() { return }
       try await Task.sleep(for: .milliseconds(20))
     }
-    try #require(await condition(), "Offscreen host did not mount or deliver the expected receipt")
+    try #require(await condition(), Comment(rawValue: failure))
   }
 
   private static func model(client: NoticeClientFixture, center: NoticeCenterFixture) throws
