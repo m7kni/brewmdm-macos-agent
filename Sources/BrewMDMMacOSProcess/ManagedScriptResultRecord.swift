@@ -44,7 +44,11 @@ package enum ManagedScriptResultRecordV1 {
             record["stderr"] = NSNull()
         }
         let bytes = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .withoutEscapingSlashes])
-        guard bytes.count <= bounds.resultIngressBytes else { throw ManagedScriptResultRecordError.outOfBounds }
+        // The signed stream caps can be tighter than the protocol. Keep both
+        // checks: the wire decoder also enforces UUIDs and safe integers.
+        guard bytes.count <= bounds.resultIngressBytes,
+              (try? decodeManagedScriptResultV1(bytes)) != nil
+        else { throw ManagedScriptResultRecordError.outOfBounds }
         return bytes
     }
 
