@@ -685,6 +685,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             operation = .validate(publicationID: publicationID)
             fence = recoveryFence
         case .refused, .unknown:
+            try await recheckScriptBootstrapBinding(context)
             throw ScriptReplayBootstrapError.refused
         }
         let publicationID = try await checkScriptBootstrapStorage(operation, context: context, using: port)
@@ -715,10 +716,19 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             }
         } catch let reason as ScriptReplayBootstrapStorage.Refusal {
             try requireScriptBootstrapContext(context)
-            // Report best effort after releasing both locks; local failure stays a refusal even offline.
+            // Report best effort after releasing both locks. The local failure stays a refusal
+            // even offline, but only for the binding that was checked.
             try? await port.refuse(reason, authority: context.authority, session: context.session)
+            try await recheckScriptBootstrapBinding(context)
             throw ScriptReplayBootstrapError.history(reason)
         }
+    }
+
+    // Recheck the original signed binding after the port has returned, without touching its ledger.
+    private func recheckScriptBootstrapBinding(_ context: ScriptBootstrapContext) async throws {
+        try requireScriptBootstrapContext(context)
+        try await withScriptBootstrapBinding(context) { _, _ in }
+        try requireScriptBootstrapContext(context)
     }
 
     private func withScriptBootstrapBinding<Value: Sendable>(
@@ -767,11 +777,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw CancellationError()
         } catch ScriptReplayBootstrapError.refused {
             guard let context else { throw ScriptReplayBootstrapError.retry }
-            // A terminal acknowledgement belongs only to the context that sent it. Recheck
-            // the original on-disk binding after the network call, without touching its ledger.
-            try requireScriptBootstrapContext(context)
-            try await withScriptBootstrapBinding(context) { _, _ in }
-            try requireScriptBootstrapContext(context)
+            try await recheckScriptBootstrapBinding(context)
             throw ScriptReplayBootstrapError.refused
         } catch {
             throw ScriptReplayBootstrapError.retry
