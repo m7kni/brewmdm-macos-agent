@@ -51,6 +51,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let endpointLogStreamConfigurationPath =
     "/agent/v1/endpoint-log-stream/configuration"
   private static let endpointLogBatchPath = "/agent/v1/endpoint-log-stream/batches"
+  private static let scriptReadinessPath = "/agent/v1/scripts/results"
   private static let containmentPath = "/agent/v1/policy/homebrew/containment-reports"
   private static let commandAnalyticsPath = "/agent/v1/command-analytics"
   private static let userOriginCommandAnalyticsPath = "/agent/v1/command-analytics/user-origin"
@@ -1005,6 +1006,23 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  func sendScriptReadiness(
+    body: Data, origin: String, credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard baseOrigin.absoluteString == origin else {
+      throw AgentHTTPTransportError.invalidOrigin
+    }
+    return try await send(
+      body: body,
+      bodyLimit: ScriptReadinessWire.bodyLimit,
+      responseBodyLimit: ScriptReadinessWire.bodyLimit,
+      path: Self.scriptReadinessPath,
+      idempotencyKey: nil,
+      credential: credential,
+      scriptReadiness: true
+    )
+  }
+
   static func makeConfiguration(
     protocolClasses: [AnyClass]? = nil,
     requestTimeoutInterval: TimeInterval = 30,
@@ -1036,7 +1054,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     credential: DeviceSessionCredential?,
     timeoutInterval: TimeInterval = 30,
     resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval,
-    policyDeliveryID: PolicyDeliveryID? = nil
+    policyDeliveryID: PolicyDeliveryID? = nil,
+    scriptReadiness: Bool = false
   ) async throws -> AgentHTTPResponse {
     guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge
@@ -1045,8 +1064,13 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       throw AgentHTTPTransportError.cancelled
     }
 
-    var request = URLRequest(url: endpoint(path: path, queryItems: queryItems))
+    let requestURL = endpoint(path: path, queryItems: queryItems)
+    var request = URLRequest(url: requestURL)
     request.httpMethod = method
+    if scriptReadiness {
+      request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+      request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    }
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.timeoutInterval = timeoutInterval
     if sendsJSON {
@@ -1096,6 +1120,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else {
           throw AgentHTTPTransportError.invalidResponse
+        }
+        if scriptReadiness {
+          try ScriptReadinessWire.validateHeaders(response, expectedURL: requestURL)
         }
         if response.expectedContentLength > responseBodyLimit {
           throw AgentHTTPTransportError.responseTooLarge

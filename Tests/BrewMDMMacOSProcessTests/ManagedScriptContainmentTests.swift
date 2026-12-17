@@ -75,9 +75,9 @@ struct ManagedScriptContainmentTests {
         #expect(try await fixture.runDueScripts().count == 1)
         try FileManager.default.removeItem(atPath: directory.path + "/managed-script-runs.v1.json")
         let reopened = try await Fixture(scripts: [entry], ledgerDirectory: directory, policyStore: fixture.policyStore)
-        await #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) { try await reopened.runDueScripts() }
+        await #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) { try await reopened.runDueScripts() }
         #expect(await reopened.runner.ran.isEmpty)
-        #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) {
             try reopened.ledger.recordStart(of: "a", ManagedScriptRunRecord(revision: 1, startedAt: 1000), current: ["a"])
         }
     }
@@ -117,7 +117,7 @@ struct ManagedScriptContainmentTests {
     func unrecordedStartIsNotLaunched() async throws {
         let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .once)])
         fixture.setLedgerDirectoryMode(0o500)
-        await #expect(throws: DarwinManagedScriptRunLedgerError.persistenceFailure) {
+        await #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) {
             try await fixture.runDueScripts()
         }
         #expect(await fixture.runner.ran.isEmpty)
@@ -165,19 +165,222 @@ struct ManagedScriptContainmentTests {
     func ledgerIsDurableAndStrict() throws {
         let directory = try PrivateDirectory(seedLedger: true)
         let record = ManagedScriptRunRecord(revision: 7, startedAt: 12)
-        try DarwinManagedScriptRunLedger(directory: directory.path).recordStart(of: "a", record, current: ["a"])
-        #expect(try DarwinManagedScriptRunLedger(directory: directory.path).records() == ["a": record])
+        try directory.ledger().recordStart(of: "a", record, current: ["a"])
+        #expect(try directory.ledger().records() == ["a": record])
 
         let file = directory.path + "/managed-script-runs.v1.json"
         #expect(chmod(file, 0o644) == 0)
-        #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
-            try DarwinManagedScriptRunLedger(directory: directory.path).records()
-        }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger().records() }
         #expect(chmod(file, 0o600) == 0)
         try Data("not json".utf8).write(to: URL(filePath: file))
-        #expect(throws: DarwinManagedScriptRunLedgerError.unreadable) {
-            try DarwinManagedScriptRunLedger(directory: directory.path).records()
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger().records() }
+    }
+
+    @Test("the ledger accepts only a canonical enrolment origin and UUID pair")
+    func canonicalLedgerIdentity() throws {
+        let directory = try PrivateDirectory()
+        for origin in [
+            "http://control.example", "https://control.example/", "https://control.example?other",
+            "https://CONTROL.example", "https://control.example:443", "https://control.example:08443",
+        ] {
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger(origin: origin) }
         }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger(instanceID: "unknown") }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger(deviceID: "") }
+        let publication = try directory.ledger(origin: "https://control.example:8443", pending: true).prepareForFreshPending()
+        try directory.ledger(origin: "https://control.example:8443", publication: publication).validateExisting()
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) {
+            try directory.ledger(origin: "https://control.example", publication: publication).validateExisting()
+        }
+    }
+
+    @Test("only fresh pending creates; a lost acknowledgement cannot erase reservations")
+    func ledgerReadiness() throws {
+        let directory = try PrivateDirectory()
+        defer { withExtendedLifetime(directory) {} }
+        let file = URL(filePath: directory.path + "/managed-script-runs.v1.json")
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) { try directory.ledger().validateExisting() }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let pending = try directory.ledger(pending: true)
+        let publication = try pending.prepareForFreshPending()
+        #expect(UUID(uuidString: publication)?.uuidString.lowercased() == publication)
+        let eligible = try directory.ledger(publication: publication)
+        try eligible.validateExisting()
+        #expect(try eligible.records().isEmpty)
+        let start = ManagedScriptRunRecord(revision: 2, startedAt: 5)
+        try eligible.recordStart(of: "first", start, current: ["first"])
+        let prior = try Data(contentsOf: file)
+        #expect(try pending.prepareForFreshPending() == publication)
+        try directory.ledger(publication: publication).validateExisting()
+        #expect(try Data(contentsOf: file) == prior)
+        #expect(try eligible.records() == ["first": start])
+        for pendingForeign in try [
+            directory.ledger(origin: "https://foreign.example", pending: true),
+            directory.ledger(instanceID: "20000000-0000-4000-8000-000000000009", pending: true),
+            directory.ledger(deviceID: "30000000-0000-4000-8000-000000000009", pending: true),
+        ] {
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try pendingForeign.prepareForFreshPending() }
+            #expect(try Data(contentsOf: file) == prior)
+        }
+        for foreign in try [
+            directory.ledger(origin: "https://foreign.example", publication: publication),
+            directory.ledger(instanceID: "20000000-0000-4000-8000-000000000009", publication: publication),
+            directory.ledger(deviceID: "30000000-0000-4000-8000-000000000009", publication: publication),
+        ] {
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try foreign.validateExisting() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try foreign.records() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) {
+                try foreign.recordStart(of: "next", start, current: ["next"])
+            }
+            #expect(try Data(contentsOf: file) == prior)
+        }
+    }
+
+    @Test("the acknowledged publication cannot be replaced under the same enrolment")
+    func ledgerPublicationMismatch() throws {
+        let directory = try PrivateDirectory()
+        defer { withExtendedLifetime(directory) {} }
+        let file = URL(filePath: directory.path + "/managed-script-runs.v1.json")
+        let pending = try directory.ledger(pending: true)
+        let first = try pending.prepareForFreshPending()
+        let eligible = try directory.ledger(publication: first)
+        let start = ManagedScriptRunRecord(revision: 1, startedAt: 22)
+        try eligible.recordStart(of: "original", start, current: ["original"])
+        try FileManager.default.removeItem(at: file)
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) { try eligible.validateExisting() }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try eligible.prepareForFreshPending() }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        // Model a second pending publication before the first acknowledgement
+        // becomes visible. It must never satisfy the first acknowledgement.
+        let second = try pending.prepareForFreshPending()
+        #expect(first != second)
+        let replacement = try Data(contentsOf: file)
+        for rejected in try [eligible, pending, directory.ledger(publication: "")] {
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try rejected.validateExisting() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try rejected.records() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) {
+                try rejected.recordStart(of: "next", start, current: ["next"])
+            }
+        }
+        #expect(try Data(contentsOf: file) == replacement)
+        try directory.ledger(publication: second).validateExisting()
+        #expect(try pending.prepareForFreshPending() == second)
+        #expect(try Data(contentsOf: file) == replacement)
+    }
+
+    @Test("a short read cannot latch invalid history or permit a replacement")
+    func interruptedLedgerRead() throws {
+        let directory = try PrivateDirectory(seedLedger: true)
+        let file = URL(filePath: directory.path + "/managed-script-runs.v1.json")
+        let start = ManagedScriptRunRecord(revision: 7, startedAt: 12)
+        try directory.ledger().recordStart(of: "first", start, current: ["first"])
+        let prior = try Data(contentsOf: file)
+        let partial = try directory.ledger(interruption: .earlyEOF)
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) { try partial.validateExisting() }
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try directory.ledger(pending: true, interruption: .earlyEOF).prepareForFreshPending()
+        }
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try partial.recordStart(of: "next", start, current: ["next"])
+        }
+        #expect(try Data(contentsOf: file) == prior)
+        try directory.ledger().validateExisting()
+        #expect(try directory.ledger().records() == ["first": start])
+        try Data(prior.dropLast()).write(to: file)
+        try #require(chmod(file.path, 0o600) == 0)
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger().validateExisting() }
+    }
+
+    @Test("a sync failure cannot report readiness or a successful reservation")
+    func interruptedLedgerPublication() throws {
+        let directory = try PrivateDirectory()
+        let file = URL(filePath: directory.path + "/managed-script-runs.v1.json")
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try directory.ledger(pending: true, interruption: .temporaryFileSync).prepareForFreshPending()
+        }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) { try directory.ledger().validateExisting() }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try directory.ledger(pending: true, interruption: .publicationDirectorySync).prepareForFreshPending()
+        }
+        let installed = try Data(contentsOf: file)
+        let publication = try directory.ledger(pending: true).prepareForFreshPending()
+        #expect(try Data(contentsOf: file) == installed)
+        let eligible = try directory.ledger(publication: publication)
+        try eligible.validateExisting()
+        #expect(try eligible.records().isEmpty)
+
+        let before = try directory.ledger(publication: publication, interruption: .temporaryFileSync)
+        let after = try directory.ledger(publication: publication, interruption: .publicationDirectorySync)
+        let start = ManagedScriptRunRecord(revision: 3, startedAt: 42)
+        try eligible.recordStart(of: "first", start, current: ["first"])
+        let prior = try Data(contentsOf: file)
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try before.recordStart(of: "next", start, current: ["next"])
+        }
+        #expect(try Data(contentsOf: file) == prior)
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try after.recordStart(of: "next", start, current: ["next"])
+        }
+        try directory.ledger(publication: publication).validateExisting()
+        #expect(try eligible.records() == ["first": start, "next": start])
+    }
+
+    @Test("unavailable storage is retryable, not evidence of a missing history")
+    func unavailableStorage() throws {
+        let directory = try PrivateDirectory()
+        defer { withExtendedLifetime(directory) {} }
+        let temporary = directory.path + "/.managed-script-runs.v1.json.tmp"
+        try FileManager.default.createDirectory(atPath: temporary, withIntermediateDirectories: false)
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) { try directory.ledger(pending: true).prepareForFreshPending() }
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyMissing) { try directory.ledger().validateExisting() }
+        try FileManager.default.removeItem(atPath: temporary)
+        let publication = try directory.ledger(pending: true).prepareForFreshPending()
+        let eligible = try directory.ledger(publication: publication)
+        try eligible.validateExisting()
+        let start = ManagedScriptRunRecord(revision: 5, startedAt: 7)
+        try eligible.recordStart(of: "first", start, current: ["first"])
+        try FileManager.default.createDirectory(atPath: temporary, withIntermediateDirectories: false)
+        #expect(throws: DarwinManagedScriptRunLedgerError.storageUnavailable) {
+            try eligible.recordStart(of: "second", start, current: ["second"])
+        }
+        #expect(try eligible.records() == ["first": start])
+    }
+
+    @Test("neither legacy maps, unknown formats nor unsafe links can be adopted or reset")
+    func rejectUnknownHistory() throws {
+        let directory = try PrivateDirectory(seedLedger: true)
+        defer { withExtendedLifetime(directory) {} }
+        let file = URL(filePath: directory.path + "/managed-script-runs.v1.json")
+        let original = try String(contentsOf: file, encoding: .utf8)
+        let pending = try directory.ledger(pending: true)
+        let field = "\"publicationID\":\"\(directory.publicationID)\","
+        try #require(original.contains(field))
+        for raw in ["{}", #"{"a":{"revision":1,"startedAt":2}}"#,
+                    original.replacingOccurrences(of: field, with: ""),
+                    original.replacingOccurrences(of: directory.publicationID, with: "invalid"),
+                    original.replacingOccurrences(of: directory.publicationID, with: "00000000-0000-0000-0000-000000000000"),
+                    original.replacingOccurrences(of: directory.publicationID, with: "AAAAAAAA-0000-4000-8000-000000000001"),
+                    original.replacingOccurrences(of: #""version":1"#, with: #""version":2"#),
+                    original.replacingOccurrences(of: #""records":{}"#, with: #""records":{},"records":{}"#)] {
+            let bytes = Data(raw.utf8)
+            try bytes.write(to: file)
+            try #require(chmod(file.path, 0o600) == 0)
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try pending.prepareForFreshPending() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger().validateExisting() }
+            #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try directory.ledger().records() }
+            #expect(try Data(contentsOf: file) == bytes)
+        }
+        try Data(original.utf8).write(to: file)
+        try #require(chmod(file.path, 0o600) == 0)
+        let copy = directory.path + "/copy"
+        try #require(link(file.path, copy) == 0)
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try pending.prepareForFreshPending() }
+        try FileManager.default.removeItem(at: file)
+        try #require(symlink(copy, file.path) == 0)
+        #expect(throws: DarwinManagedScriptRunLedgerError.historyInvalid) { try pending.prepareForFreshPending() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
     }
 
     @Test("a withdrawn script that returns does not run again")
@@ -193,7 +396,7 @@ struct ManagedScriptContainmentTests {
     @Test("withdrawal churn and restart cannot make a recorded once revision due")
     func ledgerRetainsWithdrawnScripts() async throws {
         let directory = try PrivateDirectory(seedLedger: true)
-        let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
+        let ledger = try directory.ledger()
         let earlier = (0...256).map { "withdrawn-\($0)" }
         for (offset, identity) in earlier.enumerated() {
             try ledger.recordStart(
@@ -222,19 +425,26 @@ struct ManagedScriptContainmentTests {
     func fullLedgerPreservesHistory() throws {
         let directory = try PrivateDirectory()
         defer { withExtendedLifetime(directory) {} }
-        let ledger = DarwinManagedScriptRunLedger(directory: directory.path)
+        let ledger = try directory.ledger()
         let start = ManagedScriptRunRecord(revision: 3, startedAt: 1)
         let next = "20000000-0000-4000-8000-000000000001"
         let entryBytes = try JSONEncoder().encode([next: start]).count - 1
-        let capacity = (1_048_576 - 1) / entryBytes
+        let prefix = #"{"identity":{"deviceID":"30000000-0000-4000-8000-000000000003","#
+            + #""instanceID":"20000000-0000-4000-8000-000000000002","origin":"https://control.brewmdm.example"},"#
+            + #""publicationID":"40000000-0000-4000-8000-000000000004","records":"#
+        let suffix = #","version":1}"#
+        let capacity = (1_048_576 - prefix.utf8.count - suffix.utf8.count - 1) / entryBytes
         let old = Dictionary(uniqueKeysWithValues: (0..<capacity).map { index in
             (String(format: "10000000-0000-4000-8000-%012d", index), start)
         })
-        let data = try JSONEncoder().encode(old)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try Data(prefix.utf8) + encoder.encode(old) + Data(suffix.utf8)
         try #require(data.count <= 1_048_576)
         let path = directory.path + "/managed-script-runs.v1.json"
         try data.write(to: URL(filePath: path))
         try #require(chmod(path, 0o600) == 0)
+        try #require(try ledger.records() == old)
         #expect(throws: DarwinManagedScriptRunLedgerError.persistenceFailure) {
             try ledger.recordStart(of: next, start, current: [next])
         }
@@ -420,7 +630,7 @@ private struct Fixture: Sendable {
         authority = ScriptAuthority(scripts)
         gateDirectory = try PrivateDirectory()
         ledgerDirectory = try directory ?? PrivateDirectory(seedLedger: true)
-        let ledger = DarwinManagedScriptRunLedger(directory: ledgerDirectory.path)
+        let ledger = try ledgerDirectory.ledger()
         self.ledger = ledger
         runner = RecordingScriptRunner(ledger: ledger)
         let provider: any HomebrewPolicyEnforcementContextProviding
@@ -549,6 +759,7 @@ private struct UnusedContainmentPorts: HomebrewDependencyPlanPredicting, Homebre
 
 private final class PrivateDirectory: Sendable {
     let path: String
+    let publicationID: String
 
     init(seedLedger: Bool = false) throws {
         path = "/private/tmp/brewmdm-managed-script-\(UUID().uuidString)"
@@ -557,10 +768,32 @@ private final class PrivateDirectory: Sendable {
             throw ManagedScriptTestError.unavailable
         }
         if seedLedger {
-            let file = path + "/managed-script-runs.v1.json"
-            try Data("{}".utf8).write(to: URL(filePath: file))
-            try #require(chmod(file, 0o600) == 0)
+            let binding = try ManagedScriptLedgerIdentity(
+                origin: "https://control.brewmdm.example", instanceID: "20000000-0000-4000-8000-000000000002",
+                deviceID: "30000000-0000-4000-8000-000000000003"
+            )
+            publicationID = try DarwinManagedScriptRunLedger(directory: path, binding: binding).prepareForFreshPending()
+        } else {
+            publicationID = "40000000-0000-4000-8000-000000000004"
         }
+    }
+
+    func ledger(
+        origin: String = "https://control.brewmdm.example",
+        instanceID: String = "20000000-0000-4000-8000-000000000002",
+        deviceID: String = "30000000-0000-4000-8000-000000000003",
+        pending: Bool = false, publication: String? = nil,
+        interruption: DarwinManagedScriptRunLedger.Interruption? = nil
+    ) throws -> DarwinManagedScriptRunLedger {
+        let binding = try ManagedScriptLedgerIdentity(origin: origin, instanceID: instanceID, deviceID: deviceID)
+        let expected = publication ?? publicationID
+        if let interruption {
+            return DarwinManagedScriptRunLedger(
+                directory: path, binding: binding, expectedPublicationID: pending ? nil : expected, interruption: interruption
+            )
+        }
+        if pending { return DarwinManagedScriptRunLedger(directory: path, binding: binding) }
+        return DarwinManagedScriptRunLedger(directory: path, binding: binding, expectedPublicationID: expected)
     }
 
     deinit {
