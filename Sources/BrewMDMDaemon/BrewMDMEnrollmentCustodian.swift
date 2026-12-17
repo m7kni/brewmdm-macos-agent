@@ -619,165 +619,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         else { throw DeviceSessionAcquisitionError.retryable(retryAfter: nil) }
     }
 
-    private struct ScriptBootstrapContext: Sendable {
-        let authority: ScriptReplayBootstrapAuthority
-        let binding: BrewMDMEnrollmentBinding
-        let session: DeviceSessionCredential
-    }
-
-    /// Passive until a reviewed transport and admission composition bind this result to the current enrolment.
-    package func reconcileScriptReplayBootstrap<Port: ScriptReplayBootstrapReconciling>(
-        using port: Port
-    ) async throws -> ScriptReplayBootstrapAcknowledgement {
-        guard !scriptBootstrapInProgress else { throw ScriptReplayBootstrapError.retry }
-        scriptBootstrapInProgress = true
-        defer {
-            scriptBootstrapGeneration = nil
-            scriptBootstrapInProgress = false
-        }
-        // Retry the entire decision once after movement, contention or an ambiguous reply.
-        for _ in 0..<2 {
-            try Task.checkCancellation()
-            do {
-                return try await reconcileScriptReplayOnce(using: port)
-            } catch ScriptReplayBootstrapError.retry {
-                continue
-            }
-        }
-        throw ScriptReplayBootstrapError.retry
-    }
-
-    private func reconcileScriptReplayOnce<Port: ScriptReplayBootstrapReconciling>(
-        using port: Port
-    ) async throws -> ScriptReplayBootstrapAcknowledgement {
-        let session = try await acquireSession()
-        guard activeSession === session, let binding = activeSessionBinding else {
-            throw ScriptReplayBootstrapError.retry
-        }
-        let generation = UUID()
-        scriptBootstrapGeneration = generation
-        let authority = ScriptReplayBootstrapAuthority(
-            origin: binding.origin, instanceID: binding.instanceID, deviceID: binding.deviceID,
-            generation: generation
-        )
-        let context = ScriptBootstrapContext(authority: authority, binding: binding, session: session)
-        try await withScriptBootstrapBinding(context) { _, _ in }
-        try requireScriptBootstrapContext(context)
-        let inspection = try await scriptBootstrapRequest {
-            try await port.inspect(authority: authority, session: session)
-        }
-        try requireScriptBootstrapContext(context)
-        guard inspection.authority == authority else { throw ScriptReplayBootstrapError.refused }
-        return try await finishScriptBootstrap(inspection.disposition, context: context, using: port)
-    }
-
-    private func finishScriptBootstrap<Port: ScriptReplayBootstrapReconciling>(
-        _ disposition: ScriptReplayBootstrapDisposition<Port.Fence>,
-        context: ScriptBootstrapContext, using port: Port
-    ) async throws -> ScriptReplayBootstrapAcknowledgement {
-        let operation: ScriptReplayBootstrapStorage.Operation
-        let fence: Port.Fence?
-        switch disposition {
-        case .pending(let committedInspection):
-            operation = .preparePending
-            fence = committedInspection
-        case .eligible(let publicationID, let recoveryFence):
-            operation = .validate(publicationID: publicationID)
-            fence = recoveryFence
-        case .refused, .unknown:
-            throw ScriptReplayBootstrapError.refused
-        }
-        let publicationID = try await checkScriptBootstrapStorage(operation, context: context, using: port)
-        let proposal = ScriptReplayBootstrapAcknowledgement(authority: context.authority, publicationID: publicationID)
-        try requireScriptBootstrapContext(context)
-        guard let fence else { return proposal }
-        let committed = try await scriptBootstrapRequest(acknowledging: context) {
-            try await port.acknowledge(fence, proposal: proposal, session: context.session)
-        }
-        try requireScriptBootstrapContext(context)
-        guard committed == proposal else { throw ScriptReplayBootstrapError.refused }
-        // Compare the same verified binding/session again and read back the committed publication.
-        _ = try await checkScriptBootstrapStorage(.validate(publicationID: publicationID), context: context, using: port)
-        try requireScriptBootstrapContext(context)
-        return committed
-    }
-
-    private func checkScriptBootstrapStorage<Port: ScriptReplayBootstrapReconciling>(
-        _ operation: ScriptReplayBootstrapStorage.Operation,
-        context: ScriptBootstrapContext, using port: Port
-    ) async throws -> String {
-        do {
-            return try await withScriptBootstrapBinding(context) { binding, directory in
-                try ScriptReplayBootstrapStorage.reconcile(
-                    operation, directory: directory, origin: binding.origin,
-                    instanceID: binding.instanceID, deviceID: binding.deviceID
-                )
-            }
-        } catch let reason as ScriptReplayBootstrapStorage.Refusal {
-            try requireScriptBootstrapContext(context)
-            // Report best effort after releasing both locks; local failure stays a refusal even offline.
-            try? await port.refuse(reason, authority: context.authority, session: context.session)
-            throw ScriptReplayBootstrapError.history(reason)
-        }
-    }
-
-    private func withScriptBootstrapBinding<Value: Sendable>(
-        _ context: ScriptBootstrapContext,
-        _ check: (BrewMDMEnrollmentBinding, String) throws -> Value
-    ) async throws -> Value {
-        guard let disk = bindingStore as? DarwinBrewMDMEnrollmentBindingStore else {
-            throw ScriptReplayBootstrapError.refused
-        }
-        let signingKey = try await keyProvider.loadOrCreateSigningKey()
-        let publicKey = try await signingKey.publicKeyX963()
-        try requireScriptBootstrapContext(context)
-        do {
-            return try disk.withScriptBootstrapBinding(verifyingWith: publicKey) { binding, directory in
-                let configuration = try configurationReader.read()
-                guard binding == context.binding, binding.origin == configuration.origin.url.absoluteString,
-                      binding.keyFingerprint == Data(SHA256.hash(data: publicKey)) else {
-                    throw ScriptReplayBootstrapError.retry
-                }
-                try Self.requireCurrentPlatformPrefix(binding)
-                return try check(binding, directory)
-            }
-        } catch let reason as ScriptReplayBootstrapStorage.Refusal {
-            throw reason
-        } catch {
-            throw ScriptReplayBootstrapError.retry
-        }
-    }
-
-    private func requireScriptBootstrapContext(_ context: ScriptBootstrapContext) throws {
-        try Task.checkCancellation()
-        guard runState == .established, scriptBootstrapGeneration == context.authority.generation,
-              activeSession === context.session, activeSessionBinding == context.binding else {
-            throw ScriptReplayBootstrapError.retry
-        }
-    }
-
-    private func scriptBootstrapRequest<Value: Sendable>(
-        acknowledging context: ScriptBootstrapContext? = nil,
-        _ request: () async throws -> Value
-    ) async throws -> Value {
-        try Task.checkCancellation()
-        do {
-            return try await request()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch ScriptReplayBootstrapError.refused {
-            guard let context else { throw ScriptReplayBootstrapError.retry }
-            // A terminal acknowledgement belongs only to the context that sent it. Recheck
-            // the original on-disk binding after the network call, without touching its ledger.
-            try requireScriptBootstrapContext(context)
-            try await withScriptBootstrapBinding(context) { _, _ in }
-            try requireScriptBootstrapContext(context)
-            throw ScriptReplayBootstrapError.refused
-        } catch {
-            throw ScriptReplayBootstrapError.retry
-        }
-    }
-
     private let lifecycleBoundary: @Sendable (String) throws -> Void
 
     /// When the cached session was last handed to a consumer, which is also the
@@ -1555,6 +1396,167 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         case .sessionUnavailable: .sessionUnavailable
         case nil:
             error is CancellationError ? .cancelled : .enrollmentFailed
+        }
+    }
+}
+
+extension BrewMDMEnrollmentCustodian {
+    private struct ScriptBootstrapContext: Sendable {
+        let authority: ScriptReplayBootstrapAuthority
+        let binding: BrewMDMEnrollmentBinding
+        let session: DeviceSessionCredential
+    }
+
+    /// Passive until a reviewed transport and admission composition bind this result to the current enrolment.
+    package func reconcileScriptReplayBootstrap<Port: ScriptReplayBootstrapReconciling>(
+        using port: Port
+    ) async throws -> ScriptReplayBootstrapAcknowledgement {
+        guard !scriptBootstrapInProgress else { throw ScriptReplayBootstrapError.retry }
+        scriptBootstrapInProgress = true
+        defer {
+            scriptBootstrapGeneration = nil
+            scriptBootstrapInProgress = false
+        }
+        // Retry the entire decision once after movement, contention or an ambiguous reply.
+        for _ in 0..<2 {
+            try Task.checkCancellation()
+            do {
+                return try await reconcileScriptReplayOnce(using: port)
+            } catch ScriptReplayBootstrapError.retry {
+                continue
+            }
+        }
+        throw ScriptReplayBootstrapError.retry
+    }
+
+    private func reconcileScriptReplayOnce<Port: ScriptReplayBootstrapReconciling>(
+        using port: Port
+    ) async throws -> ScriptReplayBootstrapAcknowledgement {
+        let session = try await acquireSession()
+        guard activeSession === session, let binding = activeSessionBinding else {
+            throw ScriptReplayBootstrapError.retry
+        }
+        let generation = UUID()
+        scriptBootstrapGeneration = generation
+        let authority = ScriptReplayBootstrapAuthority(
+            origin: binding.origin, instanceID: binding.instanceID, deviceID: binding.deviceID,
+            generation: generation
+        )
+        let context = ScriptBootstrapContext(authority: authority, binding: binding, session: session)
+        try await withScriptBootstrapBinding(context) { _, _ in }
+        try requireScriptBootstrapContext(context)
+        let inspection = try await scriptBootstrapRequest {
+            try await port.inspect(authority: authority, session: session)
+        }
+        try requireScriptBootstrapContext(context)
+        guard inspection.authority == authority else { throw ScriptReplayBootstrapError.refused }
+        return try await finishScriptBootstrap(inspection.disposition, context: context, using: port)
+    }
+
+    private func finishScriptBootstrap<Port: ScriptReplayBootstrapReconciling>(
+        _ disposition: ScriptReplayBootstrapDisposition<Port.Fence>,
+        context: ScriptBootstrapContext, using port: Port
+    ) async throws -> ScriptReplayBootstrapAcknowledgement {
+        let operation: ScriptReplayBootstrapStorage.Operation
+        let fence: Port.Fence?
+        switch disposition {
+        case .pending(let committedInspection):
+            operation = .preparePending
+            fence = committedInspection
+        case .eligible(let publicationID, let recoveryFence):
+            operation = .validate(publicationID: publicationID)
+            fence = recoveryFence
+        case .refused, .unknown:
+            throw ScriptReplayBootstrapError.refused
+        }
+        let publicationID = try await checkScriptBootstrapStorage(operation, context: context, using: port)
+        let proposal = ScriptReplayBootstrapAcknowledgement(authority: context.authority, publicationID: publicationID)
+        try requireScriptBootstrapContext(context)
+        guard let fence else { return proposal }
+        let committed = try await scriptBootstrapRequest(acknowledging: context) {
+            try await port.acknowledge(fence, proposal: proposal, session: context.session)
+        }
+        try requireScriptBootstrapContext(context)
+        guard committed == proposal else { throw ScriptReplayBootstrapError.refused }
+        // Compare the same verified binding/session again and read back the committed publication.
+        _ = try await checkScriptBootstrapStorage(.validate(publicationID: publicationID), context: context, using: port)
+        try requireScriptBootstrapContext(context)
+        return committed
+    }
+
+    private func checkScriptBootstrapStorage<Port: ScriptReplayBootstrapReconciling>(
+        _ operation: ScriptReplayBootstrapStorage.Operation,
+        context: ScriptBootstrapContext, using port: Port
+    ) async throws -> String {
+        do {
+            return try await withScriptBootstrapBinding(context) { binding, directory in
+                try ScriptReplayBootstrapStorage.reconcile(
+                    operation, directory: directory, origin: binding.origin,
+                    instanceID: binding.instanceID, deviceID: binding.deviceID
+                )
+            }
+        } catch let reason as ScriptReplayBootstrapStorage.Refusal {
+            try requireScriptBootstrapContext(context)
+            // Report best effort after releasing both locks; local failure stays a refusal even offline.
+            try? await port.refuse(reason, authority: context.authority, session: context.session)
+            throw ScriptReplayBootstrapError.history(reason)
+        }
+    }
+
+    private func withScriptBootstrapBinding<Value: Sendable>(
+        _ context: ScriptBootstrapContext,
+        _ check: (BrewMDMEnrollmentBinding, String) throws -> Value
+    ) async throws -> Value {
+        guard let disk = bindingStore as? DarwinBrewMDMEnrollmentBindingStore else {
+            throw ScriptReplayBootstrapError.refused
+        }
+        let signingKey = try await keyProvider.loadOrCreateSigningKey()
+        let publicKey = try await signingKey.publicKeyX963()
+        try requireScriptBootstrapContext(context)
+        do {
+            return try disk.withScriptBootstrapBinding(verifyingWith: publicKey) { binding, directory in
+                let configuration = try configurationReader.read()
+                guard binding == context.binding, binding.origin == configuration.origin.url.absoluteString,
+                      binding.keyFingerprint == Data(SHA256.hash(data: publicKey)) else {
+                    throw ScriptReplayBootstrapError.retry
+                }
+                try Self.requireCurrentPlatformPrefix(binding)
+                return try check(binding, directory)
+            }
+        } catch let reason as ScriptReplayBootstrapStorage.Refusal {
+            throw reason
+        } catch {
+            throw ScriptReplayBootstrapError.retry
+        }
+    }
+
+    private func requireScriptBootstrapContext(_ context: ScriptBootstrapContext) throws {
+        try Task.checkCancellation()
+        guard runState == .established, scriptBootstrapGeneration == context.authority.generation,
+              activeSession === context.session, activeSessionBinding == context.binding else {
+            throw ScriptReplayBootstrapError.retry
+        }
+    }
+
+    private func scriptBootstrapRequest<Value: Sendable>(
+        acknowledging context: ScriptBootstrapContext? = nil,
+        _ request: () async throws -> Value
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        do {
+            return try await request()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch ScriptReplayBootstrapError.refused {
+            guard let context else { throw ScriptReplayBootstrapError.retry }
+            // A terminal acknowledgement belongs only to the context that sent it. Recheck
+            // the original on-disk binding after the network call, without touching its ledger.
+            try requireScriptBootstrapContext(context)
+            try await withScriptBootstrapBinding(context) { _, _ in }
+            try requireScriptBootstrapContext(context)
+            throw ScriptReplayBootstrapError.refused
+        } catch {
+            throw ScriptReplayBootstrapError.retry
         }
     }
 }
