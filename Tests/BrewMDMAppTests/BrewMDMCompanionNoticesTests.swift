@@ -92,14 +92,67 @@ struct BrewMDMCompanionNoticesTests {
     #expect(model.acknowledgedIDs.isEmpty)
   }
 
-  private static func waitForFixture(_ condition: @MainActor () async -> Bool) async throws {
+  @Test("pressing the mounted notice acknowledges that notice and removes its button")
+  func mountedPressAcknowledgesNotice() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .denied)
+    let model = try Self.model(client: client, center: center)
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    let viewport = NoticeViewportFixture()
+    let host = NSHostingView(
+      rootView: NoticeViewport(model: model, fixture: viewport).buttonStyle(NoticePressStyle()))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 480),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+
+    try await Self.waitForFixture { viewport.mounted }
+    viewport.position.scrollTo(y: NoticeViewport.spacerHeight)
+    try await Self.waitForFixture {
+      host.layoutSubtreeIfNeeded()
+      let displayed = await client.displayedMessage
+      return displayed == message.id && Self.pressControls(in: host).count == 3
+    }
+    #expect(await client.events == [.displayed])
+    #expect(model.acknowledgedIDs.isEmpty)
+
+    // The single notice's button sits above Set up notifications and Refresh.
+    let acknowledge = try #require(Self.pressControls(in: host).max {
+      $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY
+    })
+    try #require(acknowledge.isEnabled)
+    acknowledge.performClick(nil)
+    try await Self.waitForFixture("Pressing Acknowledge did not send a receipt for this notice") {
+      await client.acknowledgedMessage == message.id
+    }
+    #expect(await client.events == [.displayed, .acknowledged])
+    try await Self.waitForFixture("The mounted notice did not remove the confirmed button") {
+      host.layoutSubtreeIfNeeded()
+      let remaining = Self.pressControls(in: host)
+      return model.acknowledgedIDs.contains(message.id)
+        && remaining.count == 2 && !remaining.contains { $0 === acknowledge }
+    }
+  }
+
+  private static func pressControls(in view: NSView) -> [NoticePressControl] {
+    if let control = view as? NoticePressControl { return [control] }
+    return view.subviews.flatMap { pressControls(in: $0) }
+  }
+
+  private static func waitForFixture(
+    _ failure: String = "Offscreen host did not mount or deliver the expected receipt",
+    _ condition: @MainActor () async -> Bool
+  ) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now + .seconds(3)
     while clock.now < deadline {
       if await condition() { return }
       try await Task.sleep(for: .milliseconds(20))
     }
-    try #require(await condition(), "Offscreen host did not mount or deliver the expected receipt")
+    try #require(await condition(), Comment(rawValue: failure))
   }
 
   private static func model(client: NoticeClientFixture, center: NoticeCenterFixture) throws
@@ -134,6 +187,45 @@ private struct NoticeViewport: View {
     }
     .scrollPosition($fixture.position)
     .task { fixture.mounted = true }
+  }
+}
+
+// Render the original Button label and route a local AppKit press through the
+// Button's mounted SwiftUI configuration. The runner needs no accessibility service.
+private struct NoticePressStyle: PrimitiveButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .background { NoticePressButton { configuration.trigger() } }
+  }
+}
+
+private struct NoticePressButton: NSViewRepresentable {
+  @Environment(\.isEnabled) private var isEnabled
+  let trigger: @MainActor () -> Void
+
+  func makeNSView(context: Context) -> NoticePressControl {
+    let control = NoticePressControl(frame: .zero)
+    control.title = ""
+    control.setButtonType(.momentaryPushIn)
+    control.target = control
+    control.action = #selector(NoticePressControl.pressMountedSwiftUIButton(_:))
+    return control
+  }
+
+  func updateNSView(_ control: NoticePressControl, context: Context) {
+    control.trigger = trigger
+    control.isEnabled = isEnabled
+  }
+}
+
+@MainActor
+private final class NoticePressControl: NSButton {
+  var trigger: (@MainActor () -> Void)?
+
+  @objc func pressMountedSwiftUIButton(_ sender: NSButton) {
+    trigger?()
   }
 }
 
