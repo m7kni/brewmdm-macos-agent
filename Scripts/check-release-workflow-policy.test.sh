@@ -446,6 +446,11 @@ perl -0pi -e 's/^          security find-identity -v -p codesigning "\$signing_k
 expect_failure report-replaces-identity-gate "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's#^(          "\$openssl_bin" version \| grep [^\n]+ >/dev/null)$#$1 || true#m' \
+    "$temporary_root/workflow.yml"
+expect_failure tolerated-openssl-version-check "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/if: always\(\)/if: success()/' "$temporary_root/workflow.yml"
 expect_failure conditional-cleanup "$temporary_root/workflow.yml" "$packager"
 

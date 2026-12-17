@@ -245,7 +245,7 @@ fi
 # /usr/bin/openssl is LibreSSL and silently lacks -legacy; depending on PATH made
 # the step work on a hosted runner and fail on the self-hosted one.
 test "$(grep -Fxc '          openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl' "$workflow")" -eq 1 || fail
-test "$(grep -Fc "          \"\$openssl_bin\" version | grep '^OpenSSL 3\.' >/dev/null" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          \"\$openssl_bin\" version | grep '^OpenSSL 3\.' >/dev/null" "$workflow")" -eq 1 || fail
 if grep -Eq '^[[:space:]]+openssl pkcs12' "$workflow"; then
     fail
 fi
