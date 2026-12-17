@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
@@ -91,73 +90,56 @@ struct BrewMDMCompanionNoticesTests {
     #expect(await client.events == [.displayed])
     #expect(await client.displayedMessage == message.id)
     #expect(model.acknowledgedIDs.isEmpty)
+  }
 
-    // Ask AppKit for this test process's role to initialise SwiftUI's accessibility tree.
-    let pid = ProcessInfo.processInfo.processIdentifier
-    let accessibilityStatus = await Task.detached {
-      let application = AXUIElementCreateApplication(pid)
-      _ = AXUIElementSetMessagingTimeout(application, 2)
-      var role: CFTypeRef?
-      return AXUIElementCopyAttributeValue(application, kAXRoleAttribute as CFString, &role)
-        .rawValue
-    }.value
+  @Test("pressing the mounted notice acknowledges that notice and removes its button")
+  func mountedPressAcknowledgesNotice() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .denied)
+    let model = try Self.model(client: client, center: center)
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    let viewport = NoticeViewportFixture()
+    let host = NSHostingView(
+      rootView: NoticeViewport(model: model, fixture: viewport).buttonStyle(NoticePressStyle()))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 480),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
 
-    let label = "Acknowledge message: Maintenance tonight"
-    try await Self.waitForFixture(
-      "Mounted Acknowledge button missing (application AX status \(accessibilityStatus))"
-    ) {
+    try await Self.waitForFixture { viewport.mounted }
+    viewport.position.scrollTo(y: NoticeViewport.spacerHeight)
+    try await Self.waitForFixture {
       host.layoutSubtreeIfNeeded()
-      return Self.noticeButton(in: host, labelled: label) != nil
+      let displayed = await client.displayedMessage
+      return displayed == message.id && Self.pressControls(in: host).count == 3
     }
-    let button = try #require(Self.noticeButton(in: host, labelled: label))
-    // Send a real press to the mounted button without opening the window or posting desktop input.
-    try #require(Self.press(button), "Mounted Acknowledge button refused its press")
+    #expect(await client.events == [.displayed])
+    #expect(model.acknowledgedIDs.isEmpty)
+
+    // The single notice's button sits above Set up notifications and Refresh.
+    let acknowledge = try #require(Self.pressControls(in: host).max {
+      $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY
+    })
+    try #require(acknowledge.isEnabled)
+    acknowledge.performClick(nil)
     try await Self.waitForFixture("Pressing Acknowledge did not send a receipt for this notice") {
       await client.acknowledgedMessage == message.id
     }
     #expect(await client.events == [.displayed, .acknowledged])
-    try await Self.waitForFixture("The mounted notice did not confirm acknowledgement") {
+    try await Self.waitForFixture("The mounted notice did not remove the confirmed button") {
       host.layoutSubtreeIfNeeded()
+      let remaining = Self.pressControls(in: host)
       return model.acknowledgedIDs.contains(message.id)
-        && Self.noticeButton(in: host, labelled: label) == nil
-        && Self.noticeButton(in: host, labelled: "Set up notifications") != nil
+        && remaining.count == 2 && !remaining.contains { $0 === acknowledge }
     }
   }
 
-  // SwiftUI can expose virtual children through AppKit's selectors without declaring
-  // NSAccessibilityProtocol conformance on the backing objects.
-  private static func noticeButton(in root: NSObject, labelled label: String) -> NSObject? {
-    let childrenSelector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-    let roleSelector = #selector(NSAccessibilityProtocol.accessibilityRole)
-    let labelSelector = #selector(NSAccessibilityProtocol.accessibilityLabel)
-    let titleSelector = #selector(NSAccessibilityProtocol.accessibilityTitle)
-    var pending = [root]
-    var visited = Set<ObjectIdentifier>()
-    while let element = pending.popLast() {
-      guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
-      if accessibilityAttribute(roleSelector, of: element) as? String == NSAccessibility.Role.button.rawValue,
-        accessibilityAttribute(labelSelector, of: element) as? String == label
-          || accessibilityAttribute(titleSelector, of: element) as? String == label
-      {
-        return element
-      }
-      let children = accessibilityAttribute(childrenSelector, of: element) as? [NSObject] ?? []
-      pending.append(contentsOf: children)
-    }
-    return nil
-  }
-
-  private static func accessibilityAttribute(_ selector: Selector, of element: NSObject) -> Any? {
-    guard element.responds(to: selector) else { return nil }
-    return element.perform(selector)?.takeUnretainedValue()
-  }
-
-  private static func press(_ element: NSObject) -> Bool {
-    let selector = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
-    guard element.responds(to: selector) else { return false }
-    typealias PressImplementation = @convention(c) (AnyObject, Selector) -> Bool
-    let implementation = unsafeBitCast(element.method(for: selector), to: PressImplementation.self)
-    return implementation(element, selector)
+  private static func pressControls(in view: NSView) -> [NoticePressControl] {
+    if let control = view as? NoticePressControl { return [control] }
+    return view.subviews.flatMap { pressControls(in: $0) }
   }
 
   private static func waitForFixture(
@@ -205,6 +187,45 @@ private struct NoticeViewport: View {
     }
     .scrollPosition($fixture.position)
     .task { fixture.mounted = true }
+  }
+}
+
+// Render the original Button label and route a local AppKit press through the
+// Button's mounted SwiftUI configuration. The runner needs no accessibility service.
+private struct NoticePressStyle: PrimitiveButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .background { NoticePressButton(trigger: configuration.trigger) }
+  }
+}
+
+private struct NoticePressButton: NSViewRepresentable {
+  @Environment(\.isEnabled) private var isEnabled
+  let trigger: @MainActor () -> Void
+
+  func makeNSView(context: Context) -> NoticePressControl {
+    let control = NoticePressControl(frame: .zero)
+    control.title = ""
+    control.setButtonType(.momentaryPushIn)
+    control.target = control
+    control.action = #selector(NoticePressControl.pressMountedSwiftUIButton(_:))
+    return control
+  }
+
+  func updateNSView(_ control: NoticePressControl, context: Context) {
+    control.trigger = trigger
+    control.isEnabled = isEnabled
+  }
+}
+
+@MainActor
+private final class NoticePressControl: NSButton {
+  var trigger: (@MainActor () -> Void)?
+
+  @objc func pressMountedSwiftUIButton(_ sender: NSButton) {
+    trigger?()
   }
 }
 
