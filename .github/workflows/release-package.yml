@@ -174,7 +174,7 @@ jobs:
 
           require_pair() {
             local target=$1 consumer=$2 title=$3 keys=$4
-            if ! printf '%s\n' "$keys" | grep -Fqx "$title"; then
+            if ! printf '%s\n' "$keys" | grep -Fx "$title" >/dev/null; then
               echo "::error::deploy-key preflight failed: missing read-only registration target=$target consumer=$consumer"
               exit 1
             fi
@@ -405,7 +405,7 @@ jobs:
           # major version rather than trusting whichever binary PATH finds.
           openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl
           test -x "$openssl_bin"
-          "$openssl_bin" version | grep -q '^OpenSSL 3\.'
+          "$openssl_bin" version | grep '^OpenSSL 3\.' >/dev/null
           BREWMDM_CERTIFICATE_PASSWORD="$BREWMDM_SIGNING_CERTIFICATES_PASSWORD" \
             "$openssl_bin" pkcs12 -legacy -in "$signing_directory/certificates.p12" -nodes \
               -passin env:BREWMDM_CERTIFICATE_PASSWORD -out "$signing_directory/certificates.pem"
@@ -463,9 +463,9 @@ jobs:
             "$BREWMDM_APPLICATION_SIGNING_IDENTITY" "$BREWMDM_SIGNING_IDENTITY" || true
           security find-identity -v -p codesigning "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
-            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
+            | grep "$BREWMDM_APPLICATION_SIGNING_IDENTITY" >/dev/null
           security find-certificate -a -Z "$signing_keychain" \
-            | grep -q "$BREWMDM_SIGNING_IDENTITY"
+            | grep "$BREWMDM_SIGNING_IDENTITY" >/dev/null
           printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
           printf '%s' "$endpoint_update_release_private_key_base64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
@@ -489,7 +489,7 @@ jobs:
             /System/Library/Keychains/SystemRootCertificates.keychain
           security unlock-keychain -p '' "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
-            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
+            | grep "$BREWMDM_APPLICATION_SIGNING_IDENTITY" >/dev/null
           package_root="$RUNNER_TEMP/package-root"
           package_output="$RUNNER_TEMP/package-output"
           artifact_output="$RUNNER_TEMP/release-artifact"
@@ -507,7 +507,7 @@ jobs:
             /System/Library/Keychains/SystemRootCertificates.keychain
           security unlock-keychain -p '' "$signing_keychain"
           security find-identity -v -p codesigning "$signing_keychain" \
-            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"
+            | grep "$BREWMDM_APPLICATION_SIGNING_IDENTITY" >/dev/null
           printf '%s\n' '[release-package] Prepare agent installer package'
           BREWMDM_VERSION="$BREWMDM_VERSION_INPUT" \
           BREWMDM_SIGNING_KEYCHAIN="$signing_keychain" \

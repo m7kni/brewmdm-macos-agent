@@ -245,7 +245,7 @@ fi
 # /usr/bin/openssl is LibreSSL and silently lacks -legacy; depending on PATH made
 # the step work on a hosted runner and fail on the self-hosted one.
 test "$(grep -Fxc '          openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl' "$workflow")" -eq 1 || fail
-test "$(grep -Fc "\"\$openssl_bin\" version | grep -q '^OpenSSL 3" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          \"\$openssl_bin\" version | grep '^OpenSSL 3\.' >/dev/null" "$workflow")" -eq 1 || fail
 if grep -Eq '^[[:space:]]+openssl pkcs12' "$workflow"; then
     fail
 fi
@@ -281,8 +281,8 @@ first_find_identity_line=$(grep -nF 'security find-identity' "$workflow" | head 
 test "$((trust_report_line + 2))" -eq "$first_find_identity_line" || fail
 test "$trust_report_line" -gt "$(grep -nFx '          security import Packaging/apple-developer-id-g2-ca.pem -k "$signing_keychain"' "$workflow" | cut -d: -f1)" || fail
 test "$(grep -Fxc '          security find-identity -v -p codesigning "$signing_keychain" \' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '            | grep -q "$BREWMDM_APPLICATION_SIGNING_IDENTITY"' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '            | grep -q "$BREWMDM_SIGNING_IDENTITY"' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            | grep "$BREWMDM_APPLICATION_SIGNING_IDENTITY" >/dev/null' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '            | grep "$BREWMDM_SIGNING_IDENTITY" >/dev/null' "$workflow")" -eq 1 || fail
 # A host that cannot chain the pinned identities is refused before it is handed
 # them: the preflight comes after the checkout and before the gate and every
 # OpenBao read, and nothing makes it optional.
