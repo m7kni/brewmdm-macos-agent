@@ -1,0 +1,35 @@
+name: Never merge - D65 changed SwiftLint diagnosis
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-diagnostic:
+    name: Compare exact D65 SwiftLint rule deltas
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'run-20261216-1/m-passive-readiness-d65-lint-proof'
+    runs-on: macos-pool
+    timeout-minutes: 8
+    steps:
+      - name: Check out exact diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare rule identifiers without changing the gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7a91a7dff3a983958ff7bf37151a67a3d3d945a4
+          held=100a1e2c08bdc70709580c7b5a3db6b037e58ffa
+          candidate=78b9c814c334e8e72a113382cfc899b4bdd8293a
+          test "$(git rev-parse HEAD^2^)" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$held"
+          git merge-base --is-ancestor "$base" "$held"
+          bash Scripts/d65-swiftlint-diagnostic.bash "$base" "$held" "$candidate"
