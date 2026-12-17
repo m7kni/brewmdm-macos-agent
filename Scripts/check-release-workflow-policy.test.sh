@@ -223,6 +223,21 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e "s#refs/heads/main#refs/heads/release#" "$temporary_root/workflow.yml"
 expect_failure changed-branch "$temporary_root/workflow.yml" "$packager"
 
+# Keep both dispatch routes exclusive and the preflight job closed to any
+# extra action or command that could touch signing material.
+for mutation in \
+    's/ && !inputs\.production_signing_preflight//' \
+    's/ && inputs\.production_signing_preflight//' \
+    "s/ && inputs\\.build_variant == 'production'//" \
+    's/(production_signing_preflight:\n[^\n]*\n[^\n]*\n +default:) false/$1 true/' \
+    's/      - name: Check public identity and profile/      - name: Extra diagnostic step\n        run: true\n      - name: Check public identity and profile/' \
+    's/group: protected-package-build/group: separate-package-build/' \
+    's/          ulimit -c 0\n//'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure diagnostic-boundary "$temporary_root/workflow.yml" "$packager"
+done
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/contents: read/contents: write/' "$temporary_root/workflow.yml"
 expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
@@ -297,8 +312,7 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
 expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
 
-# Eight pinned actions is the supply-chain bound on a job holding the Apple
-# signing identity. A ninth must fail even when it is itself SHA-pinned.
+# An extra action in the package job must fail even when it is itself SHA-pinned.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/^      - name: Run complete repository gate$/      - name: Sneak in an extra action\n        uses: actions\/cache\@0000000000000000000000000000000000000000\n\n      - name: Run complete repository gate/m' \

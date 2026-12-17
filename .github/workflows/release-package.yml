@@ -51,6 +51,10 @@ on:
         options:
           - test
           - production
+      production_signing_preflight:
+        description: Check the production signing profile instead of releasing (requires production).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,7 +74,7 @@ jobs:
   # named actor, and Scripts/check-release-workflow-policy.sh pins its shape.
   package:
     name: Sign and notarise package
-    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion'
+    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && !inputs.production_signing_preflight
     # Self-hosted. GitHub-hosted runners are not used in this org, and the
     # OpenBao role binds runner_environment=self-hosted, so a hosted job is
     # rejected at login rather than merely scoped down.
@@ -592,3 +596,18 @@ jobs:
           fi
           security delete-keychain "$signing_keychain" >/dev/null 2>&1 || true
           rm -rf -- "$RUNNER_TEMP/brewmdm-signing"
+
+  production-signing-preflight:
+    name: Check production signing profile
+    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && inputs.production_signing_preflight && inputs.build_variant == 'production'
+    runs-on: brewmdm-signing
+    steps:
+      - name: Check out repository for profile check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public identity and profile
+        shell: bash
+        run: |
+          ulimit -c 0
+          exec python3 -I -B -S Packaging/check-production-signing-profile.py 2>/dev/null

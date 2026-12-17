@@ -59,7 +59,48 @@ fi
 if grep -Eq '^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)$' "$workflow"; then
     fail
 fi
-test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'rknightion'" "$workflow")" -eq 1 || fail
+test "$(grep -Ec '^[[:space:]]*concurrency:' "$workflow")" -eq 1 || fail
+shared_concurrency='concurrency:
+  group: protected-package-build
+  cancel-in-progress: false'
+test "$(grep -FxA 2 'concurrency:' "$workflow")" = "$shared_concurrency" || fail
+
+job_names=$(/usr/bin/awk '/^jobs:$/ { jobs = 1; next } jobs && /^  [^ #]/ { print }' "$workflow")
+test "$job_names" = '  package:
+  production-signing-preflight:' || fail
+actor_ref_gate="github.ref == 'refs/heads/main' && github.actor == 'rknightion'"
+package_gate=$(/usr/bin/awk '/^  package:$/ { package = 1; next }
+    package && /^  [^ #]/ { exit }
+    package && /^    if:/ { print }' "$workflow")
+test "$package_gate" = "    if: $actor_ref_gate && !inputs.production_signing_preflight" || fail
+preflight_input='      production_signing_preflight:
+        description: Check the production signing profile instead of releasing (requires production).
+        type: boolean
+        default: false'
+test "$(grep -FxA 3 '      production_signing_preflight:' "$workflow")" = "$preflight_input" || fail
+
+# Pin the whole diagnostic job so it cannot inherit release work, use the
+# ordinary secret reader, acquire another record or upload any data.
+preflight_job=$(/usr/bin/awk '/^  production-signing-preflight:$/ { job = 1 } job { print }' "$workflow")
+preflight_expected=$(cat <<EOF
+  production-signing-preflight:
+    name: Check production signing profile
+    if: $actor_ref_gate && inputs.production_signing_preflight && inputs.build_variant == 'production'
+    runs-on: brewmdm-signing
+    steps:
+      - name: Check out repository for profile check
+        uses: $checkout_action # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public identity and profile
+        shell: bash
+        run: |
+          ulimit -c 0
+          exec python3 -I -B -S Packaging/check-production-signing-profile.py 2>/dev/null
+EOF
+)
+test "$preflight_job" = "$preflight_expected" || fail
+test -f "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py" || fail
 # Self-hosted AND host-specific. The OpenBao role binds only
 # runner_environment=self-hosted and refs/heads/main, neither of which
 # identifies a machine, so the broker cannot tell one self-hosted runner from
@@ -96,7 +137,7 @@ test "$(grep -Fxc "    if: github.ref == 'refs/heads/main' && github.actor == 'r
 # was given it. A purpose-named label cannot drift that way. macos-labmac is NOT a
 # substitute for either: despite the name it is a pool label that the lab host answers
 # too, so it says nothing about signing capability.
-test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 2 || fail
 
 # Reachability must be the first executable step, before checkout or any
 # repository work. It is deliberately credential-free: this probe only proves
@@ -137,7 +178,7 @@ test "$(first_step_count "            --write-out '%{http_code}' \\")" -eq 1 || 
 test "$(first_step_count '            echo "::error::OpenBao reachability preflight failed: cause=unreachable-host runner=${RUNNER_NAME:-unknown} host=$openbao_host curl_exit=$curl_exit"')" -eq 1 || fail
 test "$(first_step_count '              echo "::error::OpenBao reachability preflight failed: cause=unhealthy-response runner=${RUNNER_NAME:-unknown} host=$openbao_host http_status=${http_status:-unknown}"')" -eq 1 || fail
 
-test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
+test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 4 || fail
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail
 # The deploy-key preflight is the only broker consumer in this release job. Its
 # token is constrained to Administration:read on the two private dependency
@@ -161,13 +202,10 @@ test "$(grep -n '      - name: Verify private dependency deploy-key registration
 # Three uses: the shared Apple material, and each variant's release key from its
 # own path. All pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail
-# Exactly nine pinned actions: three checkout, one preflight broker token,
-# one setup-just, one upload-artifact, and three bao-secret.
-# This is the supply-chain bound on a job that holds the Apple signing identity;
-# raising it is a deliberate decision, not a convenience.
+# Nine pinned actions for packaging. The diagnostic adds one checkout only.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          just-version: '1.59.0'" "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 9 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
@@ -181,7 +219,7 @@ test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || f
 # All three secret reads and the preflight token stay off the tailnet join path;
 # this runner is already on it.
 test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 4 || fail
-test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          ref: $protocol_revision" "$workflow")" -eq 1 || fail
