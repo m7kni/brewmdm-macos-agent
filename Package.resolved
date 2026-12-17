@@ -1,13 +1,13 @@
 {
-  "originHash" : "0614bbfc5b34dcc6e20d9a8b07f9ad5767f61262fde8792104cbe30f173bedb8",
+  "originHash" : "c211ffc711fcc744c544a60e2f3492287a67be47dcccea69528df7faf4df382b",
   "pins" : [
     {
       "identity" : "brewmdm-agent-core",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/m7kni/brewmdm-agent-core.git",
       "state" : {
-        "branch" : "v0.1.29",
-        "revision" : "610e82570e569eb41d59b9ed6b476058701525ab"
+        "branch" : "v0.1.30",
+        "revision" : "ea853654acd0e284e76af054bb211da195362085"
       }
     },
     {
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/m7kni/brewmdm-protocol.git",
       "state" : {
-        "revision" : "acbfaf74c122b0686f076ec86a6ed4b674b26a24"
+        "revision" : "6b5b9a17a3e9b655142e6eaa36c2ba1dd17df614"
       }
     },
     {
@@ -32,8 +32,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-crypto.git",
       "state" : {
-        "revision" : "b0b1963823fe828065ef49c09c8c9489f43cf7be",
-        "version" : "5.2.0"
+        "revision" : "c6588776c40292b7f35e58d98dd38366e5585a04",
+        "version" : "5.3.0"
       }
     }
   ],
