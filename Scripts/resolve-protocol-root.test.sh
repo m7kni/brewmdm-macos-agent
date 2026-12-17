@@ -78,6 +78,42 @@ fi
 test ! -s "$temporary_root/ambiguous.stdout"
 test -s "$temporary_root/ambiguous.stderr"
 
+# Older SwiftPM lockfiles use object.pins and name the dependency with package.
+new_fixture legacy_lockfile
+printf '{"object":{"pins":[{"package":"brewmdm-protocol","state":{"revision":"%s"}}]},"version":1}\n' \
+    "$pinned" > "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+test "$("$fixture/Scripts/resolve-protocol-root.sh")" \
+    = "$fixture/.private-dependencies/protocol-$pinned"
+
+# The JSON string itself must be an exact revision. Command substitution
+# discards trailing newlines, so checking only what reaches the shell can
+# accept a malformed value as a valid pin.
+new_fixture malformed_revision
+printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s\\n"}}],"version":3}\n' \
+    "$pinned" > "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+if "$fixture/Scripts/resolve-protocol-root.sh" \
+    > "$temporary_root/malformed.stdout" 2> "$temporary_root/malformed.stderr"; then
+    echo 'resolver accepted a protocol revision with a trailing newline' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/malformed.stdout"
+test -s "$temporary_root/malformed.stderr"
+
+# A lockfile is one JSON document, even when both documents would agree.
+new_fixture multiple_documents
+printf '{"pins":[{"identity":"brewmdm-protocol","state":{"revision":"%s"}}],"version":3}\n' \
+    "$pinned" >> "$fixture/Package.resolved"
+add_checkout "$fixture/.private-dependencies/protocol-$pinned"
+if "$fixture/Scripts/resolve-protocol-root.sh" \
+    > "$temporary_root/multiple.stdout" 2> "$temporary_root/multiple.stderr"; then
+    echo 'resolver accepted a lockfile with multiple JSON documents' >&2
+    exit 1
+fi
+test ! -s "$temporary_root/multiple.stdout"
+test -s "$temporary_root/multiple.stderr"
+
 # A checkout carrying the schema at the WRONG revision must not be accepted:
 # silently testing against unpinned protocol schema is the failure this guards.
 new_fixture wrong_revision
