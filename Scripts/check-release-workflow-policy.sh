@@ -141,6 +141,7 @@ EOF
 )
 test "$preflight_job" = "$preflight_expected" || fail
 test -f "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py" || fail
+test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"' "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py")" -eq 1 || fail
 # Self-hosted AND host-specific. The OpenBao role binds only
 # runner_environment=self-hosted and refs/heads/main, neither of which
 # identifies a machine, so the broker cannot tell one self-hosted runner from
@@ -292,7 +293,6 @@ test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 2 || fail
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \
-    BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64 \
     BREWMDM_NOTARY_KEY_BASE64 \
     BREWMDM_NOTARY_KEY_ID \
     BREWMDM_NOTARY_ISSUER
@@ -302,16 +302,32 @@ do
     test "$(grep -Fxc "          test -n \"\$$secret\"" "$workflow")" -eq 1 || fail
 done
 
-# The two release signing keys are variant-scoped and therefore asserted through
-# the case statement rather than a bare test -n, so they are checked separately:
-# never repository secrets, and never referenced outside their own branch.
+# Both profile fields share the Apple record. Each variant must use only
+# its own field, and each release key still has its own path and role.
 for secret in \
+    BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64 \
+    BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64 \
     BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_TEST_BASE64 \
     BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_PRODUCTION_BASE64
 do
     grep -Fq "secrets.$secret" "$workflow" && fail
     test "$(grep -Fc "\$$secret" "$workflow")" -eq 1 || fail
 done
+profile_selector=$(sed -n '/^          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"$/,/^          test -n "$BREWMDM_NOTARY_KEY_BASE64"$/p' "$workflow")
+expected_profile_selector=$(cat <<'EOF'
+          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
+          case "$BREWMDM_BUILD_VARIANT" in
+            test) daemon_profile_base64="$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
+            production) daemon_profile_base64="$BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
+            *) exit 1 ;;
+          esac
+          test -n "$daemon_profile_base64"
+          test -n "$BREWMDM_NOTARY_KEY_BASE64"
+EOF
+)
+test "$profile_selector" = "$expected_profile_selector" || fail
+test "$(grep -Fc 'daemon_profile_base64' "$workflow")" -eq 4 || fail
+test "$(grep -Fxc '          printf '\''%s'\'' "$daemon_profile_base64" | base64 --decode > "$signing_directory/daemon.provisionprofile"' "$workflow")" -eq 1 || fail
 # The unscoped name must not come back - it is what made a production build
 # capable of signing with the test key.
 grep -Fq 'BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY_BASE64' "$workflow" && fail

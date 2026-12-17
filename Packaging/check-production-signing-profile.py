@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 BAO_ADDR = "https://openbao.saga-turtle.ts.net"
 BAO_ROLE = "brewmdm-macos-agent"
 KV_PATH = "brewmdm/macos-agent"
-PROFILE_KEY = "BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64"
+PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"
 LEGACY_RESPONSE = "/tmp/bao-kv.json"
 OIDC_URL = "ACTIONS_ID_TOKEN_REQUEST_URL"
 OIDC_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"

@@ -383,7 +383,12 @@ jobs:
           set -euo pipefail
           test -n "$BREWMDM_SIGNING_CERTIFICATES_P12_BASE64"
           test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
-          test -n "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64"
+          case "$BREWMDM_BUILD_VARIANT" in
+            test) daemon_profile_base64="$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
+            production) daemon_profile_base64="$BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
+            *) exit 1 ;;
+          esac
+          test -n "$daemon_profile_base64"
           test -n "$BREWMDM_NOTARY_KEY_BASE64"
           # The release signing key is chosen by variant and the two are held in
           # separate OpenBao paths, so the name itself is the check: a build that
@@ -468,7 +473,7 @@ jobs:
             | grep "$BREWMDM_APPLICATION_SIGNING_IDENTITY" >/dev/null
           security find-certificate -a -Z "$signing_keychain" \
             | grep "$BREWMDM_SIGNING_IDENTITY" >/dev/null
-          printf '%s' "$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
+          printf '%s' "$daemon_profile_base64" | base64 --decode > "$signing_directory/daemon.provisionprofile"
           printf '%s' "$BREWMDM_NOTARY_KEY_BASE64" | base64 --decode > "$signing_directory/notary-key.p8"
           printf '%s' "$endpoint_update_release_private_key_base64" | base64 --decode > "$signing_directory/endpoint-update-release-key.pem"
 

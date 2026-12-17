@@ -172,7 +172,7 @@ preflight_shell=$(command -v bash)
 selector="$temporary_root/select-profile.bash"
 sed -n '/^          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"$/,/^          test -n "$BREWMDM_NOTARY_KEY_BASE64"$/p' "$workflow" > "$selector"
 cat >> "$selector" <<'EOF'
-test "$daemon_profile_base64" = "$1"
+if [ "$1" != refuse ]; then test "$daemon_profile_base64" = "$1"; fi
 EOF
 select_profile() {
     env -i BREWMDM_SIGNING_CERTIFICATES_PASSWORD=fixture BREWMDM_NOTARY_KEY_BASE64=fixture \
@@ -184,9 +184,9 @@ select_profile production test-profile production-profile production-profile
 select_profile test test-profile production-profile test-profile
 select_profile test test-profile '' test-profile
 select_profile production '' production-profile production-profile
-if select_profile test '' production-profile production-profile ||
-    select_profile production test-profile '' test-profile ||
-    select_profile unknown test-profile production-profile production-profile; then
+if select_profile test '' production-profile refuse ||
+    select_profile production test-profile '' refuse ||
+    select_profile unknown test-profile production-profile refuse; then
     echo 'release profile selector accepted a fallback' >&2
     exit 1
 fi
