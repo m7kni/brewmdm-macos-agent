@@ -308,9 +308,39 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/runner=\$\{RUNNER_NAME:-unknown\}/runner=unknown/g' "$temporary_root/workflow.yml"
 expect_failure preflight-runner-context "$temporary_root/workflow.yml" "$packager"
 
+# Both consumers need their own grant, and the default must stay read-only.
+# Moving lines into env can fool permission and ID-token line counts.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
-expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
+perl -0pi -e 's/(^  package:\n(?:    [^\n]*\n)*?    permissions:\n      contents: read\n)      id-token: write\n/$1/m' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-package-id-token "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(^  production-signing-preflight:\n(?:    [^\n]*\n)*?    permissions:\n      contents: read\n)      id-token: write\n/$1/m' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-preflight-id-token "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(^permissions:\n  contents: read\n)/$1  id-token: write\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure restored-workflow-id-token "$temporary_root/workflow.yml" "$packager"
+
+perl -0pe '
+    s/(^  package:\n(?:    [^\n]*\n)*?)    permissions:\n      contents: read\n      id-token: write\n/$1/m
+        or die "missing package permission pin\n";
+    s/(^    env:\n)/$1      permissions: fixture-only\n      contents: read\n      id-token: write\n/m
+        or die "missing package environment pin\n";
+' "$workflow" > "$temporary_root/workflow.yml"
+expect_failure package-permissions-in-env "$temporary_root/workflow.yml" "$packager"
+
+# Only an existing package comment gains a CR before its newline. No YAML
+# keys, values or commands are added by the mutation.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e '
+    s/^(    # Self-hosted\. GitHub-hosted runners are not used in this org, and the)(\n)/$1\r$2/m
+        or die "canonical workflow comment missing\n";
+' "$temporary_root/workflow.yml"
+expect_failure noncanonical-workflow-line-ending "$temporary_root/workflow.yml" "$packager"
 
 # An extra action in the package job must fail even when it is itself SHA-pinned.
 cp "$workflow" "$temporary_root/workflow.yml"

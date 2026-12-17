@@ -14,6 +14,10 @@ test -f "$workflow" || fail
 test -f "$packager" || fail
 test -f "$preinstall" || fail
 
+# Require LF line endings before scanning. YAML also treats a carriage return
+# as a line break, whereas the record-based checks below split only on LF.
+LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail
+
 protocol_revision='6b5b9a17a3e9b655142e6eaa36c2ba1dd17df614'
 core_revision='ea853654acd0e284e76af054bb211da195362085'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -45,15 +49,48 @@ test "$(grep -Fxc '    27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$preinstall")" 
 test "$(grep -Fxc "        /usr/bin/logger -s -t \"__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.installer\" 'preinstall: BrewMDM requires macOS 27 or later.'" "$preinstall")" -eq 1 || fail
 test "$(grep -Fxc '        exit 65' "$preinstall")" -ge 2 || fail
 
-test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
-# id-token: write is the ONLY write permission permitted, and only because the
-# OpenBao OIDC login cannot work without it. It confers no repository write.
-# Every other write permission still fails, and id-token must appear exactly
-# once so it cannot be smuggled in twice with a broader sibling.
-test "$(grep -Fxc '  id-token: write' "$workflow")" -eq 1 || fail
+# Read the maps in scope, not just their counts. Restrict root and direct job
+# keys to the literal workflow syntax so aliases or quoted keys cannot define
+# another permission map. Step bodies are outside these metadata scopes.
+permission_layout=$(/usr/bin/awk '
+    /^[^[:space:]#]/ {
+        in_jobs = ($0 == "jobs:")
+        job = ""
+        in_permissions = ($0 == "permissions:")
+        if (in_permissions) print
+        else if ($0 !~ /^(name: .+|on:|concurrency:|jobs:)$/) exit 1
+        next
+    }
+    in_jobs && /^  [^[:space:]#]/ {
+        job = $0
+        in_permissions = 0
+        next
+    }
+    in_jobs && /^    [^[:space:]#]/ {
+        in_permissions = ($0 == "    permissions:")
+        if (in_permissions) { print job; print }
+        else if ($0 !~ /^    ((name|if|runs-on|timeout-minutes): .+|(env|steps):)$/) exit 1
+        next
+    }
+    in_permissions && !/^[[:space:]]*(#.*)?$/ { print }
+' "$workflow") || fail
+test "$permission_layout" = 'permissions:
+  contents: read
+  package:
+    permissions:
+      contents: read
+      id-token: write
+  production-signing-preflight:
+    permissions:
+      contents: read
+      id-token: write' || fail
+
+# The two OpenBao consumers need OIDC. No other scopes can grant it, and no
+# other write permission is permitted.
+test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '      id-token: write' "$workflow")" -eq 2 || fail
 if grep -E '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+(write|write-all)$' "$workflow" \
-    | grep -Fxvq '  id-token: write'; then
+    | grep -Fxvq '      id-token: write'; then
     fail
 fi
 if grep -Eq '^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)$' "$workflow"; then
@@ -86,6 +123,9 @@ preflight_expected=$(cat <<EOF
   production-signing-preflight:
     name: Check production signing profile
     if: $actor_ref_gate && inputs.production_signing_preflight && inputs.build_variant == 'production'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: brewmdm-signing
     steps:
       - name: Check out repository for profile check

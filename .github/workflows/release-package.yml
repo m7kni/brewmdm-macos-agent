@@ -58,11 +58,6 @@ on:
 
 permissions:
   contents: read
-  # The ONLY write permission permitted here, and only because the OpenBao
-  # OIDC login needs it: without id-token the token request returns nothing.
-  # It grants no repository write of any kind. The policy script pins this
-  # exact pair, so any other write permission still fails the gate.
-  id-token: write
 
 concurrency:
   group: protected-package-build
@@ -75,6 +70,9 @@ jobs:
   package:
     name: Sign and notarise package
     if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && !inputs.production_signing_preflight
+    permissions:
+      contents: read
+      id-token: write
     # Self-hosted. GitHub-hosted runners are not used in this org, and the
     # OpenBao role binds runner_environment=self-hosted, so a hosted job is
     # rejected at login rather than merely scoped down.
@@ -600,6 +598,9 @@ jobs:
   production-signing-preflight:
     name: Check production signing profile
     if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && inputs.production_signing_preflight && inputs.build_variant == 'production'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: brewmdm-signing
     steps:
       - name: Check out repository for profile check
