@@ -1007,15 +1007,15 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   }
 
   func sendScriptReadiness(
-    body: Data, origin: String, credential: DeviceSessionCredential
+    body: Data, bodyLimit: Int, origin: String, credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
     guard baseOrigin.absoluteString == origin else {
       throw AgentHTTPTransportError.invalidOrigin
     }
     return try await send(
       body: body,
-      bodyLimit: ScriptReadinessWire.bodyLimit,
-      responseBodyLimit: ScriptReadinessWire.bodyLimit,
+      bodyLimit: bodyLimit,
+      responseBodyLimit: bodyLimit,
       path: Self.scriptReadinessPath,
       idempotencyKey: nil,
       credential: credential,

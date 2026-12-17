@@ -86,7 +86,17 @@ package final class ScriptReadinessInspection: Sendable, CustomReflectable {
   }
 }
 
-extension URLSessionAgentHTTPTransport {
+/// The passive readiness exchange, bounded independently of the shared HTTP transport.
+package struct ScriptReadinessTransport: Sendable {
+  private let transport: URLSessionAgentHTTPTransport
+  private let bodyLimit: Int
+
+  package init(transport: URLSessionAgentHTTPTransport, resultIngressBytes: UInt64) {
+    self.transport = transport
+    // The closed readiness alternative is much smaller than a run result. Do not change the run budget.
+    bodyLimit = Int(min(1_024, resultIngressBytes))
+  }
+
   // The caller supplies the normal device session and calls with neither local lease held.
   // There is no automatic reauthentication, retry, or binding read here.
   package func inspectScriptReadiness(
@@ -122,9 +132,11 @@ extension URLSessionAgentHTTPTransport {
     _ operation: ScriptReadinessOperation, binding: ScriptReadinessBinding, credential: DeviceSessionCredential
   ) async throws -> ScriptReadinessReply {
     let body = try ScriptReadinessWire.encode(operation, binding: binding)
-    let response = try await sendScriptReadiness(body: body, origin: binding.origin, credential: credential)
+    let response = try await transport.sendScriptReadiness(
+      body: body, bodyLimit: bodyLimit, origin: binding.origin, credential: credential
+    )
     guard !Task.isCancelled else { throw AgentHTTPTransportError.cancelled }
-    return try ScriptReadinessWire.decode(response.body, binding: binding, operation: operation)
+    return try ScriptReadinessWire.decode(response.body, bodyLimit: bodyLimit, binding: binding, operation: operation)
   }
 }
 
@@ -140,10 +152,6 @@ private struct ScriptReadinessReply {
 }
 
 enum ScriptReadinessWire {
-  // The closed readiness alternative is much smaller than a run result. Do not change the run budget.
-  static let bodyLimit = min(
-    1_024, Int(max(ManagedScriptLimitsV1.adminResultIngressBytes, ManagedScriptLimitsV1.attributeResultIngressBytes))
-  )
   private static let headerLimit = 8_192
   private static let requiredReplyFields: Set<String> = ["instanceId", "deviceId", "bindingGeneration", "state"]
 
@@ -197,7 +205,7 @@ enum ScriptReadinessWire {
   }
 
   fileprivate static func decode(
-    _ body: Data, binding: ScriptReadinessBinding, operation: ScriptReadinessOperation
+    _ body: Data, bodyLimit: Int, binding: ScriptReadinessBinding, operation: ScriptReadinessOperation
   ) throws -> ScriptReadinessReply {
     guard body.count <= bodyLimit else { throw AgentHTTPTransportError.responseTooLarge }
     var parser = ScriptReadinessReplyJSON(bytes: Array(body))
