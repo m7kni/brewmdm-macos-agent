@@ -260,24 +260,48 @@ extension URLSessionAgentHTTPTransportTests {
     }
     try fixture.expectRequest(fixture.request(["operation": "inspect"]))
   }
+
+  @Test("readiness accepts a reply at the injected ingress bound but not one byte over")
+  func scriptReadinessHonoursInjectedIngressBound() async throws {
+    let limit = 512
+    let fixture = try ScriptReadinessFixture(resultIngressBytes: UInt64(limit))
+    let atBound = fixture.pending + String(repeating: " ", count: limit - fixture.pending.utf8.count)
+    defer { AgentHTTPStubURLProtocol.reset() }
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: fixture.http(atBound))
+    let inspection = try await fixture.transport.inspectScriptReadiness(
+      binding: fixture.binding, credential: fixture.credential
+    )
+    #expect(inspection.disposition.state == .pending)
+    try fixture.expectRequest(fixture.request(["operation": "inspect"]))
+
+    AgentHTTPStubURLProtocol.reset(defaultPlan: fixture.http(atBound + " "))
+    await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+      _ = try await fixture.transport.inspectScriptReadiness(binding: fixture.binding, credential: fixture.credential)
+    }
+    try fixture.expectRequest(fixture.request(["operation": "inspect"]))
+  }
 }
 
 private struct ScriptReadinessFixture {
   let binding: ScriptReadinessBinding
-  let transport: URLSessionAgentHTTPTransport
+  let transport: ScriptReadinessTransport
   let credential: DeviceSessionCredential
   let fence = "10000000-0000-4000-8000-000000000004"
   let publication = "10000000-0000-4000-8000-000000000005"
 
-  init() throws {
+  init(resultIngressBytes: UInt64 = 2_048) throws {
     binding = try ScriptReadinessBinding(
       origin: "https://agent.example.invalid:8443",
       instanceID: "10000000-0000-4000-8000-000000000001",
       deviceID: "10000000-0000-4000-8000-000000000002",
       generation: "10000000-0000-4000-8000-000000000003"
     )
-    transport = try URLSessionAgentHTTPTransport(
-      baseOrigin: #require(URL(string: binding.origin)), protocolClasses: [AgentHTTPStubURLProtocol.self]
+    transport = ScriptReadinessTransport(
+      transport: try URLSessionAgentHTTPTransport(
+        baseOrigin: #require(URL(string: binding.origin)), protocolClasses: [AgentHTTPStubURLProtocol.self]
+      ),
+      resultIngressBytes: resultIngressBytes
     )
     credential = try DeviceSessionCredential(bytes: Data(0...31))
   }
