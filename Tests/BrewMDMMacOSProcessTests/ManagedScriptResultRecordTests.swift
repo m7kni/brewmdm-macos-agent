@@ -41,6 +41,20 @@ struct ManagedScriptResultRecordTests {
         #expect(stderr["truncated"] as? Bool == true)
     }
 
+    @Test("invalid device ids and unsafe policy revisions cannot become result records", arguments: [
+        ("not-a-device-id", UInt64(20)),
+        ("30000000-0000-4000-8000-000000000002", UInt64(9_007_199_254_740_992)),
+    ])
+    func refusesMalformedBinding(deviceId: String, revision: UInt64) throws {
+        let limits = try managedScriptManifestLimits()
+        let result = ManagedScriptResult(script: adminScript(), outcome: .refused(.contextUnavailable))
+        let invalid = run(result, deviceId: deviceId, effectiveRevision: revision)
+
+        #expect(throws: ManagedScriptResultRecordError.outOfBounds) {
+            try ManagedScriptResultRecordV1.encode(invalid, limits: limits)
+        }
+    }
+
     @Test("a refused run carries no streams and names the protocol's reason", arguments: [
         (ManagedScriptRefusal.contextUnavailable, "containment-unavailable"),
         (.runningAsRoot, "containment-unavailable"),
@@ -129,12 +143,16 @@ struct ManagedScriptResultRecordTests {
     }
 }
 
-private func run(_ result: ManagedScriptResult) -> ManagedScriptRun {
+private func run(
+    _ result: ManagedScriptResult,
+    deviceId: String = "30000000-0000-4000-8000-000000000002",
+    effectiveRevision: UInt64 = 20
+) -> ManagedScriptRun {
     ManagedScriptRun(
         binding: ManagedScriptRunBinding(
             instanceId: "30000000-0000-4000-8000-000000000001",
-            deviceId: "30000000-0000-4000-8000-000000000002",
-            effectiveRevision: 20,
+            deviceId: deviceId,
+            effectiveRevision: effectiveRevision,
             runId: "40000000-0000-4000-8000-000000000001",
             startedAt: 1_800_000_001
         ),
