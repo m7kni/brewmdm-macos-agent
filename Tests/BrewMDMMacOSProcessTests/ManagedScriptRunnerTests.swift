@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import Darwin
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMMacOSProcess
@@ -9,6 +10,10 @@ import Testing
 /// A child that stops on SIGTERM ends inside this. Two seconds below the grace, so
 /// a child that never got the signal and was killed at the grace fails it.
 private let withinGraceNanoseconds = ManagedScriptProcess.terminationGraceNanoseconds - 2_000_000_000
+
+private final class InterpreterSelection: Sendable {
+    let reached = Mutex(false)
+}
 
 @Suite("managed script runner")
 struct ManagedScriptRunnerTests {
@@ -80,24 +85,35 @@ struct ManagedScriptRunnerTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test("a different non-root uid or gid cannot stand in for the service account")
-    func differentCredentialsFailClosed() async throws {
-        let account = fixtureServiceAccount()
-        let unavailableAccounts = [
-            ManagedScriptServiceAccount(userID: .max, groupID: account.groupID),
-            ManagedScriptServiceAccount(userID: account.userID, groupID: .max),
-        ]
-        for unavailable in unavailableAccounts {
-            let root = try WorkspaceRoot()
-            let runner = MacOSManagedScriptRunner(
-                workspaceRoot: root.path, limits: try limits(), serviceAccount: { unavailable }
-            )
-            let result = await runner.run(makeScript("printf 'started\\n'"))
-
-            #expect(result.outcome == .refused(.contextUnavailable))
-            #expect(result.standardOutput == .empty)
-            #expect(!FileManager.default.fileExists(atPath: root.path))
-        }
+    @Test("each service identity field is checked before interpreter selection", arguments: [
+        ManagedScriptProcessIdentity(realUserID: 502, effectiveUserID: 501, realGroupID: 501, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 502, realGroupID: 501, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 501, realGroupID: 502, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 501, realGroupID: 501, effectiveGroupID: 502),
+        ManagedScriptProcessIdentity(realUserID: 502, effectiveUserID: 502, realGroupID: 501, effectiveGroupID: 501),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 501, realGroupID: 502, effectiveGroupID: 502),
+        ManagedScriptProcessIdentity(realUserID: 501, effectiveUserID: 501, realGroupID: 501, effectiveGroupID: 501),
+    ])
+    func differentCredentialsFailClosed(identity: ManagedScriptProcessIdentity) async throws {
+        let root = try WorkspaceRoot()
+        let selection = InterpreterSelection()
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: root.path, limits: try limits(),
+            serviceAccount: { ManagedScriptServiceAccount(userID: 501, groupID: 501) },
+            processIdentity: { identity },
+            executablePaths: { _, _ in
+                selection.reached.withLock { $0 = true }
+                return [] // Recording boundary: never return an executable.
+            }
+        )
+        let result = await runner.run(makeScript("fixture-marker"))
+        let matches = identity.realUserID == 501 && identity.effectiveUserID == 501
+            && identity.realGroupID == 501 && identity.effectiveGroupID == 501
+        let reachedSelection = selection.reached.withLock { $0 }
+        #expect(reachedSelection == matches)
+        #expect(result.outcome == .refused(matches ? .interpreterUnavailable : .contextUnavailable))
+        #expect(result.standardOutput == .empty)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
     @Test("the signed timeout bounds the run to the millisecond when it is tighter than the runner's")
@@ -126,7 +142,7 @@ struct ManagedScriptRunnerTests {
         let root = try WorkspaceRoot()
         let runner = MacOSManagedScriptRunner(
             workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() },
-            executablePaths: { _ in ["/nonexistent/interpreter"] }
+            executablePaths: { _, _ in ["/nonexistent/interpreter"] }
         )
         let result = await runner.run(makeScript("exit 0"))
         #expect(result.outcome == .refused(.interpreterUnavailable))
@@ -405,7 +421,9 @@ private final class WorkspaceRoot: Sendable {
     /// The fixture outlives the run, so its directory does too.
     func run(_ script: ManagedScript, limits bounds: ManagedScriptLimits? = nil) async throws -> ManagedScriptResult {
         let runner = MacOSManagedScriptRunner(
-            workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() }
+            workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() },
+            // Exercise the process mechanics independently of production admission.
+            executablePaths: { _, interpreter in interpreter.executablePaths }
         )
         let result = await runner.run(script)
         withExtendedLifetime(self) {}

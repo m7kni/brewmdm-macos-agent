@@ -1668,7 +1668,9 @@ package actor HomebrewContainmentCoordinator:
         isOperationInProgress = true
         defer { isOperationInProgress = false }
         let policy = try await policyProvider.enforcementContext()
-        guard let start = try plan.startNext(in: policy, excluding: attempted) else { return nil }
+        guard let start = try await plan.startNext(in: policy, excluding: attempted, provider: policyProvider) else {
+            return nil
+        }
         let binding = ManagedScriptRunBinding(
             instanceId: policy.instanceId,
             deviceId: policy.deviceId,

@@ -6,9 +6,8 @@ import Foundation
 /// durably before launch, so an interrupted run is never repeated by itself.
 package protocol ManagedScriptRunLedger: Sendable {
     func records() throws -> [String: ManagedScriptRunRecord]
-    /// `current` names the scripts the policy carries. A withdrawn script's
-    /// record is kept for a while, so its return does not repeat a run-once
-    /// script, but the number kept is bounded.
+    /// Withdrawal does not revoke the revision high-water mark. Refuse new
+    /// starts rather than discard history if storage is exhausted.
     func recordStart(of identity: String, _ record: ManagedScriptRunRecord, current: Set<String>) throws
 }
 
@@ -17,6 +16,35 @@ struct ManagedScriptStart: Sendable {
     let script: ManagedScript
     /// Unix seconds.
     let startedAt: UInt64
+}
+
+/// A snapshot-only provider cannot serialise admission with publication.
+private protocol ScriptAdmissionProviding: HomebrewPolicyEnforcementContextProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result
+}
+
+package struct ManagedScriptPolicyProvider<Store: PolicyTrustStore>: HomebrewPolicyEnforcementContextProviding {
+    private let manager: PolicyTrustManager<Store>
+    private let authority: PolicyBootstrapAuthority
+
+    package init(store: Store, authority: PolicyBootstrapAuthority) {
+        manager = PolicyTrustManager(store: store)
+        self.authority = authority
+    }
+
+    package func enforcementContext() async throws -> PolicyEnforcementContext {
+        try await manager.enforcementContext(authority: authority)
+    }
+}
+
+extension ManagedScriptPolicyProvider: ScriptAdmissionProviding {
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result {
+        try await manager.withEnforcementContext(authority: authority, decide)
+    }
 }
 
 /// What one coordinator step needs to pick and run a due script.
@@ -39,7 +67,10 @@ package struct ManagedScriptRunPlan: Sendable {
     }
 
     /// The first due script of this policy, with its start already recorded.
-    func startNext(in policy: PolicyEnforcementContext, excluding attempted: Set<String>) throws -> ManagedScriptStart? {
+    func startNext(
+        in policy: PolicyEnforcementContext, excluding attempted: Set<String>,
+        provider: any HomebrewPolicyEnforcementContextProviding
+    ) async throws -> ManagedScriptStart? {
         let records = try ledger.records()
         let startedAt = now()
         let scripts = try authority.scripts(in: policy)
@@ -49,12 +80,35 @@ package struct ManagedScriptRunPlan: Sendable {
             )
         }
         guard let candidate else { return nil }
-        try ledger.recordStart(
-            of: candidate.identity,
-            ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt),
-            current: Set(scripts.map(\.identity))
-        )
-        return ManagedScriptStart(script: candidate, startedAt: startedAt)
+        guard let admission = provider as? any ScriptAdmissionProviding else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let reservation = ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt)
+        try await admission.withAcceptedHead { head in
+            try checkAdmission(candidate, policy: policy, head: head)
+            try ledger.recordStart(of: candidate.identity, reservation, current: Set(scripts.map(\.identity)))
+        }
+        // A withdrawal can win after reservation. Mint the start only inside
+        // the final transaction; execution takes place after it returns.
+        return try await admission.withAcceptedHead { head in
+            try checkAdmission(candidate, policy: policy, head: head)
+            guard try ledger.records()[candidate.identity] == reservation, now() >= startedAt else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            return ManagedScriptStart(script: candidate, startedAt: startedAt)
+        }
+    }
+
+    private func checkAdmission(
+        _ candidate: ManagedScript, policy: PolicyEnforcementContext, head: PolicyEnforcementContext
+    ) throws {
+        guard head.instanceId == policy.instanceId, head.deviceId == policy.deviceId,
+              head.effectiveRevision == policy.effectiveRevision,
+              head.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest,
+              let current = try authority.scripts(in: head).first(where: { $0.identity == candidate.identity }),
+              current == candidate, current.body.utf8.elementsEqual(candidate.body.utf8)
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
+        try Task.checkCancellation()
     }
 }
 
@@ -102,9 +156,6 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     private static let temporaryName = ".managed-script-runs.v1.json.tmp"
     /// A local file cap, not a protocol bound.
     private static let maximumBytes = 1024 * 1024
-    /// Withdrawn scripts whose last start is remembered, newest first. A local
-    /// bound, not a protocol bound.
-    static let withdrawnRecordsKept = 256
     private let directory: String
     private let lock = NSLock()
 
@@ -121,11 +172,11 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     ) throws {
         try lock.withLock {
             var records = try read()
+            guard current.contains(identity), record.revision >= (records[identity]?.revision ?? 0),
+                  record.startedAt >= (records[identity]?.startedAt ?? 0) else {
+                throw DarwinManagedScriptRunLedgerError.persistenceFailure
+            }
             records[identity] = record
-            let withdrawn = records
-                .filter { $0.key != identity && !current.contains($0.key) }
-                .sorted { ($0.value.startedAt, $0.key) > ($1.value.startedAt, $1.key) }
-            for expired in withdrawn.dropFirst(Self.withdrawnRecordsKept) { records[expired.key] = nil }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let bytes = try encoder.encode(records)
@@ -139,10 +190,9 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         guard directoryFD >= 0 else { throw DarwinManagedScriptRunLedgerError.unreadable }
         defer { _ = close(directoryFD) }
         let fileFD = openat(directoryFD, Self.recordName, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-        if fileFD < 0 {
-            if errno == ENOENT { return [:] }
-            throw DarwinManagedScriptRunLedgerError.unreadable
-        }
+        // Only enrolment provisioning can establish an empty history. A
+        // scheduler cannot distinguish first use from a lost replay ledger.
+        guard fileFD >= 0 else { throw DarwinManagedScriptRunLedgerError.unreadable }
         defer { _ = close(fileFD) }
         var status = stat()
         guard fstat(fileFD, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
