@@ -167,6 +167,43 @@ reject_mutation cleanup-command-changed 's/security delete-keychain "\$signing_k
 reject_mutation cleanup-command-appended 's/(rm -rf -- "\$RUNNER_TEMP\/brewmdm-signing")/$1\n          echo extra/'
 reject_mutation cleanup-renamed-keeps-always 's/- name: Remove signing material/- name: Remove signing material (renamed)/'
 preflight_shell=$(command -v bash)
+# Exercise just the profile selector from the signing step with inert values.
+# Stop before the release key selection, file writes and signing tools.
+selector="$temporary_root/select-profile.bash"
+sed -n '/^          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"$/,/^          test -n "$BREWMDM_NOTARY_KEY_BASE64"$/p' "$workflow" > "$selector"
+cat >> "$selector" <<'EOF'
+if [ "$1" != refuse ]; then test "$daemon_profile_base64" = "$1"; fi
+EOF
+select_profile() {
+    env -i BREWMDM_SIGNING_CERTIFICATES_PASSWORD=fixture BREWMDM_NOTARY_KEY_BASE64=fixture \
+        BREWMDM_BUILD_VARIANT="$1" BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64="$2" \
+        BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64="$3" \
+        "$preflight_shell" --noprofile --norc -eu "$selector" "$4"
+}
+select_profile production test-profile production-profile production-profile
+select_profile test test-profile production-profile test-profile
+select_profile test test-profile '' test-profile
+select_profile production '' production-profile production-profile
+if select_profile test '' production-profile refuse ||
+    select_profile production test-profile '' refuse ||
+    select_profile unknown test-profile production-profile refuse; then
+    echo 'release profile selector accepted a fallback' >&2
+    exit 1
+fi
+printf '%s\n' 'release profiles: selected by variant and refused missing profiles'
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64/BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64/g' "$temporary_root/workflow.yml"
+expect_failure production-uses-test-profile "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/\$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64/\$BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64/g' "$temporary_root/workflow.yml"
+expect_failure test-uses-production-profile "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/^          test -n "\$daemon_profile_base64"\n//m' "$temporary_root/workflow.yml"
+expect_failure missing-profile-check "$temporary_root/workflow.yml" "$packager"
+
 mkdir "$temporary_root/probe-bin"
 cat >"$temporary_root/probe-bin/curl" <<'EOF'
 #!/bin/sh
