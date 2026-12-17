@@ -1803,7 +1803,9 @@ extension String {
   }
 }
 
-private struct CapturedAgentHTTPRequest: Sendable {
+struct CapturedAgentHTTPRequest: Sendable {
+  let url: URL?
+  let cachePolicy: URLRequest.CachePolicy
   let method: String?
   let path: String
   let query: String?
@@ -1815,6 +1817,8 @@ private struct CapturedAgentHTTPRequest: Sendable {
   let body: Data
 
   init(_ request: URLRequest) {
+    url = request.url
+    cachePolicy = request.cachePolicy
     method = request.httpMethod
     path = request.url?.path ?? ""
     query = request.url?.query
@@ -2113,8 +2117,8 @@ private struct RefusalFixtureSigningKey: DeviceIdentitySigningKey {
   }
 }
 
-private enum AgentHTTPStubPlan: Sendable {
-  case http(statusCode: Int, headers: [String: String] = [:], bodyChunks: [Data])
+enum AgentHTTPStubPlan: Sendable {
+  case http(statusCode: Int, headers: [String: String] = [:], bodyChunks: [Data], responseURL: URL? = nil)
   case failure(secret: String)
   case blockUntilStopped
   case blockUntilReleased
@@ -2131,7 +2135,7 @@ private struct AgentHTTPStubState: Sendable {
   var blockedFinishers: [ObjectIdentifier: @Sendable () -> Void] = [:]
 }
 
-private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
+final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
   private static let state = Mutex(AgentHTTPStubState())
 
   static func reset(
@@ -2216,10 +2220,10 @@ private final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     switch plan {
-    case .http(let statusCode, let headers, let bodyChunks):
+    case .http(let statusCode, let headers, let bodyChunks, let responseURL):
       guard
         let response = HTTPURLResponse(
-          url: request.url!,
+          url: responseURL ?? request.url!,
           statusCode: statusCode,
           httpVersion: "HTTP/1.1",
           headerFields: headers
