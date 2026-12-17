@@ -223,6 +223,21 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e "s#refs/heads/main#refs/heads/release#" "$temporary_root/workflow.yml"
 expect_failure changed-branch "$temporary_root/workflow.yml" "$packager"
 
+# Keep both dispatch routes exclusive and the preflight job closed to any
+# extra action or command that could touch signing material.
+for mutation in \
+    's/ && !inputs\.production_signing_preflight//' \
+    's/ && inputs\.production_signing_preflight//' \
+    "s/ && inputs\\.build_variant == 'production'//" \
+    's/(production_signing_preflight:\n[^\n]*\n[^\n]*\n +default:) false/$1 true/' \
+    's/      - name: Check public identity and profile/      - name: Extra diagnostic step\n        run: true\n      - name: Check public identity and profile/' \
+    's/group: protected-package-build/group: separate-package-build/' \
+    's/          ulimit -c 0\n//'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure diagnostic-boundary "$temporary_root/workflow.yml" "$packager"
+done
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/contents: read/contents: write/' "$temporary_root/workflow.yml"
 expect_failure write-permission "$temporary_root/workflow.yml" "$packager"
@@ -293,12 +308,41 @@ cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/runner=\$\{RUNNER_NAME:-unknown\}/runner=unknown/g' "$temporary_root/workflow.yml"
 expect_failure preflight-runner-context "$temporary_root/workflow.yml" "$packager"
 
+# Both consumers need their own grant, and the default must stay read-only.
+# Moving lines into env can fool permission and ID-token line counts.
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/^  id-token: write\n//m' "$temporary_root/workflow.yml"
-expect_failure missing-id-token "$temporary_root/workflow.yml" "$packager"
+perl -0pi -e 's/(^  package:\n(?:    [^\n]*\n)*?    permissions:\n      contents: read\n)      id-token: write\n/$1/m' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-package-id-token "$temporary_root/workflow.yml" "$packager"
 
-# Eight pinned actions is the supply-chain bound on a job holding the Apple
-# signing identity. A ninth must fail even when it is itself SHA-pinned.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(^  production-signing-preflight:\n(?:    [^\n]*\n)*?    permissions:\n      contents: read\n)      id-token: write\n/$1/m' \
+    "$temporary_root/workflow.yml"
+expect_failure missing-preflight-id-token "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(^permissions:\n  contents: read\n)/$1  id-token: write\n/m' \
+    "$temporary_root/workflow.yml"
+expect_failure restored-workflow-id-token "$temporary_root/workflow.yml" "$packager"
+
+perl -0pe '
+    s/(^  package:\n(?:    [^\n]*\n)*?)    permissions:\n      contents: read\n      id-token: write\n/$1/m
+        or die "missing package permission pin\n";
+    s/(^    env:\n)/$1      permissions: fixture-only\n      contents: read\n      id-token: write\n/m
+        or die "missing package environment pin\n";
+' "$workflow" > "$temporary_root/workflow.yml"
+expect_failure package-permissions-in-env "$temporary_root/workflow.yml" "$packager"
+
+# Only an existing package comment gains a CR before its newline. No YAML
+# keys, values or commands are added by the mutation.
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e '
+    s/^(    # Self-hosted\. GitHub-hosted runners are not used in this org, and the)(\n)/$1\r$2/m
+        or die "canonical workflow comment missing\n";
+' "$temporary_root/workflow.yml"
+expect_failure noncanonical-workflow-line-ending "$temporary_root/workflow.yml" "$packager"
+
+# An extra action in the package job must fail even when it is itself SHA-pinned.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
     's/^      - name: Run complete repository gate$/      - name: Sneak in an extra action\n        uses: actions\/cache\@0000000000000000000000000000000000000000\n\n      - name: Run complete repository gate/m' \
