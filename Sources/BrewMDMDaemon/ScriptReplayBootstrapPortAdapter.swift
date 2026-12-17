@@ -7,10 +7,12 @@ import BrewMDMReportingTransport
 package struct ScriptReplayBootstrapPortAdapter: ScriptReplayBootstrapReconciling {
     package typealias Fence = ScriptReadinessInspection
 
-    private let transport: URLSessionAgentHTTPTransport
+    private let transport: ScriptReadinessTransport
 
     package init(transport: URLSessionAgentHTTPTransport) {
-        self.transport = transport
+        self.transport = ScriptReadinessTransport(
+            transport: transport, resultIngressBytes: ScriptResultIngress.maximumRecordBytes
+        )
     }
 
     package func inspect(
