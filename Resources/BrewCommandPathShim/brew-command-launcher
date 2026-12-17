@@ -6,6 +6,8 @@
 # forms, not perform a different change. Never scan a read command's operands.
 for brewmdm_argument in "$@"; do
     case "$brewmdm_argument" in
+        # A first-argument -S is the native search command.
+        -S) [ "$1" = -S ] && break ;;
         -*) continue ;;
         update | up | upgrade | install | instal | reinstall | uninstall | uninstal | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate | postinstall | post_install | fetch | update-reset | services)
             exec /usr/local/bin/brewmdm brew "$@"
