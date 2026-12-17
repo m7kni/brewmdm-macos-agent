@@ -202,7 +202,8 @@ private struct ScriptReplayPortFixture {
 
     func expectRequests(_ expected: [[String: [String: String]]]) {
         let recorded = BootstrapRequestRecorder.requests
-        #expect(recorded.allSatisfy(\.isReadinessPost))
+        let allReadinessPosts = recorded.allSatisfy(\.isReadinessPost)
+        #expect(allReadinessPosts)
         #expect(recorded.map(\.body) == expected.map { Optional($0) })
     }
 }
