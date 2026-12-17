@@ -67,7 +67,7 @@ struct BrewMDMNoticesView: View {
         Label("Acknowledged", systemImage: "checkmark.circle")
       } else {
         Button("Acknowledge") {
-          Task { await model.acknowledge(message.id) }
+          Task { await model.messageAppeared(message.id) }
         }
         .accessibilityLabel("Acknowledge message: \(message.title)")
         .disabled(model.acknowledgementInFlight.contains(message.id))
