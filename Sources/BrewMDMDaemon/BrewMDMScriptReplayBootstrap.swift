@@ -1,5 +1,5 @@
+import BrewMDMDeviceIdentity
 import BrewMDMMacOSProcess
-import BrewMDMReportingTransport
 import Foundation
 
 /// Logical only. The transport must verify the echo and configured origin on its authenticated reply.
