@@ -76,38 +76,27 @@ if [ ! -f "$resolved" ]; then
     exit 1
 fi
 
+if ! command -v jq >/dev/null; then
+    echo 'protocol-pinned-revision: jq is required to read Package.resolved' >&2
+    exit 1
+fi
+
 if ! pinned_revision=$(
-    /usr/bin/python3 - "$resolved" "$canonical" "$mirror_stem" <<'PYTHON'
-import json
-import re
-import sys
-
-document = json.load(open(sys.argv[1]))
-pins = document.get("pins") or document.get("object", {}).get("pins", [])
-# Accept the canonical identity and the mirror-rewritten `<stem>-<40 hex>` form,
-# and nothing else. Anchored at both ends on purpose.
-identity = re.compile(
-    r"\A(%s|%s-[0-9a-f]{40})\Z" % (re.escape(sys.argv[2]), re.escape(sys.argv[3]))
-)
-
-
-def names(pin):
-    for key in ("identity", "package"):
-        value = pin.get(key)
-        if isinstance(value, str):
-            yield value
-
-
-revisions = {
-    pin.get("state", {}).get("revision")
-    for pin in pins
-    if any(identity.match(name) for name in names(pin))
-}
-revisions.discard(None)
-if len(revisions) != 1:
-    raise SystemExit(1)
-print(revisions.pop())
-PYTHON
+    jq -ers --arg canonical "$canonical" --arg mirror_stem "$mirror_stem" '
+        # Slurp to reject empty input or multiple JSON documents.
+        select(length == 1 and (.[0] | type) == "object") | .[0]
+        | (if .pins == null or .pins == [] then .object.pins else .pins end)
+        | select(type == "array")
+        | ("\\A" + $mirror_stem + "-[0-9a-f]{40}\\z") as $mirror
+        | [ .[]
+            | select(any(.identity, .package;
+                type == "string" and (. == $canonical or test($mirror))))
+            | .state.revision | select(. != null)
+          ]
+        | unique
+        | select(length == 1) | .[0]
+        | select(type == "string" and test("\\A[0-9a-f]{40}\\z"))
+    ' < "$resolved"
 ); then
     echo "protocol-pinned-revision: $resolved does not pin exactly one $package revision under identity '$canonical' or the mirror-rewritten '$mirror_stem-<revision>'" >&2
     exit 1

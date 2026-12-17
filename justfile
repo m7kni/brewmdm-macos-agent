@@ -19,6 +19,7 @@ setup:
     @command -v swiftlint >/dev/null || echo 'missing swiftlint: brew install swiftlint' >&2
     @command -v actionlint >/dev/null || echo 'missing actionlint: brew install actionlint' >&2
     @command -v rg >/dev/null || echo 'missing ripgrep: brew install ripgrep' >&2
+    @command -v jq >/dev/null || echo 'missing jq: brew install jq' >&2
 
 # format the justfile in place; this repo configures no Swift formatter
 [group('check')]
