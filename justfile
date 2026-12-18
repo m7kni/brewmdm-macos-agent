@@ -156,6 +156,7 @@ policy:
 # run the policy checkers that need macOS tools (plutil, xcrun, codesign)
 [group('check')]
 policy-macos:
+    Scripts/check-release-workflow-policy.test.sh
     Scripts/check-package-policy.test.sh
     Scripts/check-build-variant-consistency.test.sh
     Scripts/check-endpoint-update-authority-policy.test.sh
