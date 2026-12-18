@@ -314,17 +314,16 @@ do
     test "$(grep -Fc "\$$secret" "$workflow")" -eq 1 || fail
 done
 profile_selector=$(sed -n '/^          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"$/,/^          test -n "$BREWMDM_NOTARY_KEY_BASE64"$/p' "$workflow")
-expected_profile_selector=$(cat <<'EOF'
-          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
+# macOS sh parses the case terminators in a here-document inside $(...).
+# A literal keeps the same exact block without command substitution.
+expected_profile_selector='          test -n "$BREWMDM_SIGNING_CERTIFICATES_PASSWORD"
           case "$BREWMDM_BUILD_VARIANT" in
             test) daemon_profile_base64="$BREWMDM_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
             production) daemon_profile_base64="$BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64" ;;
             *) exit 1 ;;
           esac
           test -n "$daemon_profile_base64"
-          test -n "$BREWMDM_NOTARY_KEY_BASE64"
-EOF
-)
+          test -n "$BREWMDM_NOTARY_KEY_BASE64"'
 test "$profile_selector" = "$expected_profile_selector" || fail
 test "$(grep -Fc 'daemon_profile_base64' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '          printf '\''%s'\'' "$daemon_profile_base64" | base64 --decode > "$signing_directory/daemon.provisionprofile"' "$workflow")" -eq 1 || fail
