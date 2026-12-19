@@ -204,12 +204,14 @@ package struct HomebrewVerifiedMirrorAdmission: Equatable, Sendable {
     private let offer: HomebrewMirrorArtefactAdmissionV1
     private let grant: HomebrewMirrorArtefactAdmissionGrantV1
     private let checkCurrent: @Sendable () throws -> Void
+    private let nowAtLaunch: @Sendable () throws -> UInt64
 
     fileprivate init(
         boundary: HomebrewMirrorNetworkBoundary,
         request: HomebrewMirrorAdmissionRequest,
         offer: HomebrewMirrorArtefactAdmissionV1,
         grant: HomebrewMirrorArtefactAdmissionGrantV1,
+        nowAtLaunch: @escaping @Sendable () throws -> UInt64,
         checkCurrent: @escaping @Sendable () throws -> Void
     ) throws {
         try checkCurrent()
@@ -218,10 +220,20 @@ package struct HomebrewVerifiedMirrorAdmission: Equatable, Sendable {
         self.offer = offer
         self.grant = grant
         self.checkCurrent = checkCurrent
+        self.nowAtLaunch = nowAtLaunch
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.boundary == rhs.boundary && lhs.request == rhs.request && lhs.offer == rhs.offer && lhs.grant == rhs.grant
+    }
+
+    /// The policy lock may have waited for publication. Recheck expiry with
+    /// the locked trust, without recursively opening the policy store.
+    func revalidateAtSpawn(pinned: PolicyPinnedTrustV2) throws {
+        let seconds = try nowAtLaunch()
+        guard (try? HomebrewMirrorArtefactAdmissionGrantProtocolV1.verify(
+            grant, pinned: pinned, nowUnixSeconds: seconds
+        )) == true else { throw HomebrewMirrorLaunchRefusal.refused }
     }
 
     func revalidate(for request: HomebrewMirrorAdmissionRequest) throws {
@@ -508,6 +520,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         do {
             return try .admitted(HomebrewVerifiedMirrorAdmission(
                 boundary: boundary, request: request, offer: offer.value, grant: grant,
+                nowAtLaunch: { try clock.observe() },
                 checkCurrent: {
                     _ = try clock.observe()
                     let pinned: PolicyPinnedTrustV2

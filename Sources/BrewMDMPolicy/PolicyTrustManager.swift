@@ -45,7 +45,24 @@ package enum PolicyTrustBootstrapRequirement: Equatable, Sendable {
   case authorityChanged
 }
 
+/// A launch must still have the policy admitted by the coordinator. Only the
+/// durable store can hold publication across the synchronous spawn call.
+package struct PolicyLaunchGuard: Sendable {
+  fileprivate let store: DarwinAtomicPolicyTrustStore?
+  fileprivate let verify: @Sendable (PolicyTrustStoreRecord) throws -> PolicyPinnedTrustV2
+
+  package enum Refusal: Error, Equatable { case packageDenied, localWritesDenied, unavailable }
+
+  package func withCurrentPolicy<Result: Sendable>(
+    _ spawn: (PolicyPinnedTrustV2) throws -> Result
+  ) throws -> Result {
+    guard let store else { throw Refusal.unavailable }
+    return try store.withCurrentRecord { record in try spawn(verify(record)) }
+  }
+}
+
 package struct PolicyEnforcementContext: Sendable {
+  package let launchGuard: PolicyLaunchGuard
   package let evaluator: OfflinePolicyEvaluator
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
@@ -280,7 +297,18 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   ) async throws -> Result {
     try await store.transaction { record in
       let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
+      let digest = lastKnownGood.authenticatedEnvelopeDigest
+      let launchGuard = PolicyLaunchGuard(store: store as? DarwinAtomicPolicyTrustStore) { record in
+        guard let (current, policy) = try? Self.enforcementAuthority(record, authority: authority),
+              current == pinned else { throw PolicyLaunchGuard.Refusal.unavailable }
+        guard policy.authenticatedEnvelopeDigest == digest else {
+          if policy.localHomebrewWrites == .deny { throw PolicyLaunchGuard.Refusal.localWritesDenied }
+          throw PolicyLaunchGuard.Refusal.packageDenied
+        }
+        return current
+      }
       return .noChange(try decide(PolicyEnforcementContext(
+        launchGuard: launchGuard,
         evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
         effectiveRevision: lastKnownGood.effectiveRevision,
         authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,

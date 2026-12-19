@@ -2731,6 +2731,16 @@ package actor HomebrewContainmentCoordinator:
                     caskUpgradePolicy: caskUpgradePolicy
                 )
                 executionSucceeded = true
+            } catch let refusal as PolicyLaunchGuard.Refusal {
+                // No process started. Finish the reserved report rather than
+                // misreporting a policy transition as a failed brew child.
+                let result = try await record(
+                    outcome: refusal == .unavailable ? .containmentUnknown : .targetDenied,
+                    executionID: executionID, operation: operation, target: target, policy: policy,
+                    planDigest: planDigest, preState: preState, reservedReport: reservedReport
+                )
+                guard forwardedLocal, refusal == .localWritesDenied, !result.reportDeliveryPending else { return result }
+                return HomebrewContainmentExecutionResult(outcome: result.outcome, report: result.report, localWritesDenied: true)
             } catch {
                 executionSucceeded = false
             }
@@ -3016,10 +3026,14 @@ package actor HomebrewContainmentCoordinator:
     private func executorForPlan(
         _ plan: HomebrewDependencyPlanV2, policy: PolicyEnforcementContext
     ) async -> (any HomebrewFixedOperationExecuting)? {
-        guard let ceilings = policy.versionCeilings, plan.operation != .uninstall else { return executor }
-        // Never send a constrained install or upgrade to a legacy executor.
-        guard let native = executor as? MacOSHomebrewFixedOperationExecutor else { return nil }
-        return try? await native.admitting(plan: plan, ceilings: ceilings) { [policyProvider] in
+        // Bind even an unconstrained admission: a first ceiling may arrive
+        // during setup. Non-native executors cannot resolve capped versions.
+        guard let native = executor as? MacOSHomebrewFixedOperationExecutor else {
+            return policy.versionCeilings == nil || plan.operation == .uninstall ? executor : nil
+        }
+        let bound = native.binding(policy.launchGuard)
+        guard let ceilings = policy.versionCeilings, plan.operation != .uninstall else { return bound }
+        return try? await bound.admitting(plan: plan, ceilings: ceilings) { [policyProvider] in
             let latest = try await policyProvider.enforcementContext()
             guard latest.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest else {
                 throw HomebrewMutationProcessError.invalidDependencyPlan

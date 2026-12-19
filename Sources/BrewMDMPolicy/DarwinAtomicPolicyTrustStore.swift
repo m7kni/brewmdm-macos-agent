@@ -89,6 +89,14 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
         try withExclusiveLock { try readRecord() }
     }
 
+    /// Keep publication out between the final policy decision and posix_spawn.
+    /// The synchronous body must not re-enter the store or wait for the child.
+    func withCurrentRecord<Result: Sendable>(
+        _ body: (PolicyTrustStoreRecord) throws -> Result
+    ) throws -> Result {
+        try withExclusiveLock { try body(readRecord()) }
+    }
+
     /// Display only: reads a complete, atomically published record without creating a lock file or
     /// waiting for a writer. This does not re-authorise the policy or report convergence.
     package func appliedPolicyRevisionForDiagnostics() -> UInt64? {
@@ -199,7 +207,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     }
 
     private func withExclusiveLock<Result: Sendable>(
-        _ body: @Sendable () throws -> Result
+        _ body: () throws -> Result
     ) throws -> Result {
         try Self.processLock.withLock { _ in
             try withExclusiveLockUnlocked(body)
@@ -207,7 +215,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     }
 
     private func withExclusiveLockUnlocked<Result: Sendable>(
-        _ body: @Sendable () throws -> Result
+        _ body: () throws -> Result
     ) throws -> Result {
         try withDirectory { directoryDescriptor in
             let descriptor = openat(

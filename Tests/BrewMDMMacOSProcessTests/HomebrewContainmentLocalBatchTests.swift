@@ -331,7 +331,7 @@ private actor RecordingLocalUpdater: HomebrewLocalUpdateRunning {
         self.succeeds = succeeds
     }
 
-    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection) async throws {
+    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection, launchGuard _: PolicyLaunchGuard?) async throws {
         recorded.append(deny)
         guard succeeds else { throw MacOSHomebrewProcessError.launchFailed }
     }

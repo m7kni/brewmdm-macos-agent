@@ -1,4 +1,5 @@
 import BrewMDMInventoryCollector
+import BrewMDMPolicy
 import BrewMDMProtocol
 import Darwin
 import Foundation
@@ -118,6 +119,16 @@ struct HomebrewProcessSpecification: Sendable {
     let stdoutLimit: Int
     let stderrLimit: Int
     let timeout: Duration
+    var launchGuard: PolicyLaunchGuard?
+    var mirrorGrant: HomebrewVerifiedMirrorAdmission?
+
+    func withLaunchPolicy(_ spawn: () -> Int32) throws -> Int32 {
+        guard let launchGuard else { return spawn() }
+        return try launchGuard.withCurrentPolicy { pinned in
+            try mirrorGrant?.revalidateAtSpawn(pinned: pinned)
+            return spawn()
+        }
+    }
 
     init(command: HomebrewCommand) {
         stderrLimit = 64 * 1024
@@ -215,12 +226,16 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = Self.mutationTimeout
     }
 
-    init(dependencyPlanFor target: HomebrewPackageReferenceV1) throws {
+    init(dependencyPlanFor target: HomebrewPackageReferenceV1, stableCandidate: Bool = false) throws {
         try Self.validate(target)
         guard target.kind == .formula else {
             throw HomebrewMutationProcessError.invalidDependencyPlan
         }
-        arguments = ["deps", "--full-name", "--formula", target.identity]
+        // cmd/deps.rb disables receipt-based runtime_dependencies for
+        // --include-implicit, --include-build and --include-optional. Never
+        // use --missing: an installed keg can already exceed the ceiling.
+        let flags = stableCandidate ? ["--include-implicit", "--include-build", "--include-optional"] : []
+        arguments = ["deps", "--full-name", "--formula"] + flags + [target.identity]
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
@@ -1049,14 +1064,18 @@ struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
                     beforeLaunchObservation()
                     let preObservation = launchObservation?.observe()
                     try beforeSpawn?()
-                    let result = posix_spawn(
-                        &processIdentifier,
-                        executablePath,
-                        &fileActions,
-                        &attributes,
-                        argumentPointers,
-                        environmentPointers
-                    )
+                    // Grant callbacks can read the trust store, so run them
+                    // before taking the final policy lock, never inside it.
+                    let result = try specification.withLaunchPolicy {
+                        posix_spawn(
+                            &processIdentifier,
+                            executablePath,
+                            &fileActions,
+                            &attributes,
+                            argumentPointers,
+                            environmentPointers
+                        )
+                    }
                     return (result, preObservation)
                 }
             }
@@ -1337,19 +1356,22 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         }
         // Each child gets an empty HOME. Keep the same service cache, API
         // domain and bottle settings, never the probe's writable home.
-        let probeHome = try makePackageExecutionHome()
-        var probe = environment
-        for name in ["HOME", "HOMEBREW_USER_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
-            probe[name] = probeHome.path
-        }
-        let data = try await executor.execute(specification: ceiling.query, environment: probe) { [probe, brewEnvironment] in
-            try check()
-            try probeHome.validateImmediatelyBeforeSpawn()
-            guard brewEnvironment.refusal(childEnvironment: probe, protectedNames: names) == nil else {
-                throw MacOSHomebrewProcessError.launchFailed
+        func resolve(_ query: HomebrewProcessSpecification) async throws -> Data {
+            let probeHome = try makePackageExecutionHome()
+            var probe = environment
+            for name in ["HOME", "HOMEBREW_USER_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+                probe[name] = probeHome.path
+            }
+            return try await executor.execute(specification: query, environment: probe) { [probe, brewEnvironment] in
+                try check()
+                try probeHome.validateImmediatelyBeforeSpawn()
+                guard brewEnvironment.refusal(childEnvironment: probe, protectedNames: names) == nil else {
+                    throw MacOSHomebrewProcessError.launchFailed
+                }
             }
         }
-        try ceiling.validate(data)
+        try ceiling.validate(await resolve(ceiling.query))
+        try ceiling.validateCandidate(await resolve(ceiling.candidateQuery))
         try await ceiling.revalidatePolicy()
         return check
     }
@@ -1373,7 +1395,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
     /// the shared containment lease. No request sets service paths, argv or
     /// environment; brew.env may not replace the deny lists or any other
     /// protected setting, and a retained customer mirror refuses the run.
-    package func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection) async throws {
+    package func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection, launchGuard: PolicyLaunchGuard? = nil) async throws {
         let service = try localUpdateService()
         let executionHome = try makePackageExecutionHome()
         var environment = HomebrewProcessEnvironment.localUpdateProtected(
@@ -1419,7 +1441,8 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         try Task.checkCancellation()
         try executionHome.validateImmediatelyBeforeSpawn()
         // Do not return raw output or use it as package/refresh evidence.
-        let specification = HomebrewProcessSpecification(localUpdate: ())
+        var specification = HomebrewProcessSpecification(localUpdate: ())
+        specification.launchGuard = launchGuard
         if let verifyProxy = managedProxyPrecondition(applied: boundary.managedProxyApplied, environment: environment) {
             _ = try await executor.execute(specification: specification, environment: environment) {
                 [brewEnvironment, environment, protectedNames] in
@@ -1480,6 +1503,13 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
 {
     private let runner: MacOSHomebrewProcessRunner
     private var ceiling: HomebrewVersionCeiling?
+    private var launchGuard: PolicyLaunchGuard?
+
+    func binding(_ guardAtSpawn: PolicyLaunchGuard) -> Self {
+        var bound = self
+        bound.launchGuard = guardAtSpawn
+        return bound
+    }
 
     func admitting(
         plan: HomebrewDependencyPlanV2, ceilings: [VersionCeilingV1],
@@ -1488,6 +1518,8 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         let constraint = try HomebrewVersionCeiling(plan: plan, ceilings: ceilings, revalidatePolicy: revalidatePolicy)
         let metadata = try await runner.execute(specification: constraint.query)
         try constraint.validate(metadata)
+        let candidate = try await runner.execute(specification: constraint.candidateQuery)
+        try constraint.validateCandidate(candidate)
         var bound = self
         bound.ceiling = constraint
         return bound
@@ -1527,12 +1559,12 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         let launch = MacOSHomebrewProcessRunner.LaunchTarget(operation: operation, target: target)
         // This path has no remote admission. The launch must not inherit a
         // mirror selected after local or scheduled authorization.
+        var specification = try HomebrewProcessSpecification(
+            operation: operation, target: target, caskUpgradePolicy: caskUpgradePolicy
+        )
+        specification.launchGuard = launchGuard
         _ = try await runner.execute(
-            specification: HomebrewProcessSpecification(
-                operation: operation,
-                target: target,
-                caskUpgradePolicy: caskUpgradePolicy
-            ),
+            specification: specification,
             expectedBoundary: launch.requiresFormulaAdmission ? .publicDefault : nil, ceiling: ceiling
         )
     }
@@ -1581,13 +1613,15 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
     caskUpgradePolicy: HomebrewCaskUpgradePolicyV1?,
     secretContext: HomebrewEndpointSecretContext
   ) async -> HomebrewOperationOutputCapture {
-    let specification: HomebrewProcessSpecification
+    var specification: HomebrewProcessSpecification
     do {
       specification = try HomebrewProcessSpecification(
         operation: operation,
         target: target,
         caskUpgradePolicy: caskUpgradePolicy
       )
+      specification.launchGuard = launchGuard
+      specification.mirrorGrant = secretContext.mirrorAdmission
       let context = try CurrentMacOSHost.context()
       try MacOSHostSupport.validate(
         effectiveUserID: context.effectiveUserID,
@@ -1664,12 +1698,14 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         greedyCaskArtifactWitness: .notRequired
       )
     }
-    let specification: HomebrewProcessSpecification
+    var specification: HomebrewProcessSpecification
     do {
       guard ceiling == nil else { throw HomebrewMutationProcessError.invalidDependencyPlan }
       specification = try HomebrewProcessSpecification(
         operation: operation, target: target, caskUpgradePolicy: caskUpgradePolicy
       )
+      specification.launchGuard = launchGuard
+      specification.mirrorGrant = secretContext.mirrorAdmission
       let context = try CurrentMacOSHost.context()
       try MacOSHostSupport.validate(
         effectiveUserID: context.effectiveUserID, architecture: context.architecture,

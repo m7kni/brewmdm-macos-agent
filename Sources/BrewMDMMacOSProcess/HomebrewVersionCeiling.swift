@@ -8,6 +8,7 @@ import Foundation
 struct HomebrewVersionCeiling: Sendable {
     private let plan: HomebrewDependencyPlanV2
     private let maxima: [String: String]
+    private let uncheckedFormulae: Set<String>
     let protectedEnvironment: [String: String]
     let revalidatePolicy: @Sendable () async throws -> Void
 
@@ -37,6 +38,7 @@ struct HomebrewVersionCeiling: Sendable {
             }
         }
         self.maxima = maxima
+        uncheckedFormulae = Set(formulae)
         // Homebrew may otherwise also upgrade installed dependents. Refuse
         // any capped package outside the checked closure in Homebrew itself.
         guard let deny = HomebrewLocalUpdateDenyProjection(prohibitedFormulae: formulae, prohibitedCasks: casks)
@@ -46,6 +48,20 @@ struct HomebrewVersionCeiling: Sendable {
             "HOMEBREW_FORBIDDEN_FORMULAE": deny.formulae,
             "HOMEBREW_FORBIDDEN_CASKS": deny.casks,
         ]
+    }
+
+    var candidateQuery: HomebrewProcessSpecification {
+        get throws { try HomebrewProcessSpecification(dependencyPlanFor: plan.target, stableCandidate: true) }
+    }
+
+    /// The ordinary plan may be an installed receipt. Ask for a conservative
+    /// superset of the stable closure, including satisfied dependencies. An
+    /// off-plan cap has no version evidence, even if no new keg would be poured.
+    func validateCandidate(_ data: Data) throws {
+        let candidate = try HomebrewDependencyPlanOutput.decode(data, operation: plan.operation, target: plan.target)
+        guard candidate.references.allSatisfy({
+            $0.identity.hasPrefix("homebrew/core/") && !uncheckedFormulae.contains($0.identity)
+        }) else { throw HomebrewMutationProcessError.invalidDependencyPlan }
     }
 
     var query: HomebrewProcessSpecification {
