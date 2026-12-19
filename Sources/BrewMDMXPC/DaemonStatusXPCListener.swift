@@ -10,15 +10,69 @@ protocol BrewMDMDaemonMutationPeerAuthorizing: Sendable {
     func permitsMutation(for connection: NSXPCConnection) -> Bool
 }
 
-private struct BrewMDMSystemDaemonMutationPeerAuthorizer:
+protocol BrewMDMDaemonStatusPeerAuditTokenSourcing: Sendable {
+    func auditToken(for connection: NSXPCConnection) -> Data?
+}
+
+struct BrewMDMSystemDaemonStatusPeerAuditTokenSource:
+    BrewMDMDaemonStatusPeerAuditTokenSourcing
+{
+    func auditToken(for connection: NSXPCConnection) -> Data? {
+        guard connection.responds(to: NSSelectorFromString("auditToken")),
+              let value = connection.value(forKey: "auditToken") as? NSValue
+        else {
+            return nil
+        }
+        var size = 0
+        NSGetSizeAndAlignment(value.objCType, &size, nil)
+        guard size == MemoryLayout<audit_token_t>.size else {
+            return nil
+        }
+        var token = audit_token_t()
+        value.getValue(&token, size: MemoryLayout<audit_token_t>.size)
+        let data = withUnsafeBytes(of: &token) { Data($0) }
+        guard data.count == MemoryLayout<audit_token_t>.size,
+              data.contains(where: { $0 != 0 })
+        else {
+            return nil
+        }
+        return data
+    }
+}
+
+struct BrewMDMSystemDaemonMutationPeerAuthorizer:
     BrewMDMDaemonMutationPeerAuthorizing
 {
-    let identity: BrewMDMCodeSigningIdentity
+    let designatedRequirement: String
+    let auditTokenSource: any BrewMDMDaemonStatusPeerAuditTokenSourcing
+
+    init(
+        identity: BrewMDMCodeSigningIdentity,
+        auditTokenSource: any BrewMDMDaemonStatusPeerAuditTokenSourcing =
+            BrewMDMSystemDaemonStatusPeerAuditTokenSource()
+    ) {
+        self.designatedRequirement = identity.designatedRequirement
+        self.auditTokenSource = auditTokenSource
+    }
+
+    init(
+        designatedRequirement: String,
+        auditTokenSource: any BrewMDMDaemonStatusPeerAuditTokenSourcing =
+            BrewMDMSystemDaemonStatusPeerAuditTokenSource()
+    ) {
+        self.designatedRequirement = designatedRequirement
+        self.auditTokenSource = auditTokenSource
+    }
 
     func permitsMutation(for connection: NSXPCConnection) -> Bool {
-        guard connection.processIdentifier > 0 else { return false }
+        guard let auditTokenData = auditTokenSource.auditToken(for: connection),
+              auditTokenData.count == MemoryLayout<audit_token_t>.size,
+              auditTokenData.contains(where: { $0 != 0 })
+        else {
+            return false
+        }
         let attributes = [
-            kSecGuestAttributePid: NSNumber(value: connection.processIdentifier),
+            kSecGuestAttributeAudit: auditTokenData as CFData,
         ] as CFDictionary
         var guest: SecCode?
         guard SecCodeCopyGuestWithAttributes(nil, attributes, SecCSFlags(), &guest)
@@ -29,7 +83,7 @@ private struct BrewMDMSystemDaemonMutationPeerAuthorizer:
         }
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(
-                identity.designatedRequirement as CFString,
+                designatedRequirement as CFString,
                 SecCSFlags(),
                 &requirement
               ) == errSecSuccess,
