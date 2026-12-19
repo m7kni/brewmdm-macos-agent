@@ -165,7 +165,8 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
     ) {
         localAdmission = {
             let context = try await policyProvider.enforcementContext()
-            guard context.localHomebrewWrites != .deny else { return nil }
+            // Native update can reinstall or migrate packages without a versioned plan.
+            guard context.localHomebrewWrites != .deny, context.versionCeilings == nil else { return nil }
             guard let policy = HomebrewLocalUpdatePolicy(context: context) else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }

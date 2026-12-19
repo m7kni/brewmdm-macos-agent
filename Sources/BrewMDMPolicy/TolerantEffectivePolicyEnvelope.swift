@@ -6,6 +6,7 @@ import Foundation
 package enum MacEffectivePolicyReader {
   package static let capabilities = [
     localHomebrewWritesReaderCapabilityV1, ReaderCapabilitiesProtocolV1.upgradeSafetyReader,
+    versionCeilingsEnforcementCapabilityV1,
   ]
   static let v9Capabilities = Set(capabilities)
 }
@@ -167,7 +168,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     guard capabilities.contains(localHomebrewWritesReaderCapabilityV1),
           payload.upgradeSafety == nil || capabilities.contains(ReaderCapabilitiesProtocolV1.upgradeSafetyReader),
           payload.versionLockAssignment == nil || capabilities.contains(VersionLockProtocolV1.capability),
-          payload.versionCeilings == nil, payload.managedScripts == nil
+          payload.versionCeilings == nil || capabilities.contains(versionCeilingsEnforcementCapabilityV1),
+          payload.managedScripts == nil
     else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
     return KnownPayloadProjection(
       payload: EffectivePolicyPayloadV2(
@@ -176,7 +178,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
         forbiddenPackages: payload.forbiddenPackages, allowedTaps: payload.allowedTaps,
         administratorContact: payload.administratorContact, upgradeSafety: payload.upgradeSafety
       ),
-      versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: payload.localHomebrewWrites
+      versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: payload.localHomebrewWrites,
+      versionCeilings: payload.versionCeilings
     )
   }
 
@@ -237,6 +240,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     package let payload: EffectivePolicyPayloadV2
     package let versionLockAssignment: VersionLockAssignmentV1?
     package let localHomebrewWrites: LocalHomebrewWritesV1?
+    package let versionCeilings: [VersionCeilingV1]?
   }
 
   package static func projectKnownPayload(
@@ -262,7 +266,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
         payload: try EffectivePolicyProtocolV2.decodePayload(
           from: canonicalJSON(projectV2Payload(object))
         ),
-        versionLockAssignment: nil, localHomebrewWrites: nil
+        versionLockAssignment: nil, localHomebrewWrites: nil, versionCeilings: nil
       )
     case 3:
       let payload = try JSONDecoder().decode(EffectivePolicyPayloadV3.self, from: canonicalBytes)
@@ -276,7 +280,7 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
           forbiddenPackages: payload.forbiddenPackages, allowedTaps: payload.allowedTaps,
           administratorContact: payload.administratorContact, upgradeSafety: payload.upgradeSafety
         ),
-        versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: nil
+        versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: nil, versionCeilings: nil
       )
     case UInt8(effectivePolicyProtocolVersionV9):
       let payload = try EffectivePolicyProtocolV9.decodeCanonicalPayloadV9(canonicalBytes)
@@ -289,7 +293,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
   private static func projectV2Payload(_ object: [String: Any]) throws -> [String: Any] {
     // These terms need their own negotiated envelopes. Never acknowledge a
     // policy that would silently discard one of them.
-    guard !object.keys.contains("tapTrust"), !object.keys.contains("localHomebrewWrites") else {
+    guard !object.keys.contains("tapTrust"), !object.keys.contains("localHomebrewWrites"),
+          !object.keys.contains("versionCeilings") else {
       throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope
     }
     return object.filter { knownV2PayloadKeys.contains($0.key) }

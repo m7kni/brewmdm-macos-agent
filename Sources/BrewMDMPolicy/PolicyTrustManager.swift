@@ -53,6 +53,7 @@ package struct PolicyEnforcementContext: Sendable {
   package let upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety?
   /// Applies only to mutations forwarded from the local brew command.
   package let localHomebrewWrites: LocalHomebrewWritesV1?
+  package let versionCeilings: [VersionCeilingV1]?
   /// The pinned enrolment the policy is bound to, for evidence that must name it.
   package let instanceId: String
   package let deviceId: String
@@ -286,6 +287,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         catalogueFormulaIdentities: Self.catalogueFormulaIdentities(lastKnownGood.payload.formulae),
         upgradeSafety: lastKnownGood.payload.upgradeSafety,
         localHomebrewWrites: lastKnownGood.localHomebrewWrites,
+        versionCeilings: lastKnownGood.versionCeilings,
         instanceId: pinned.instanceId,
         deviceId: pinned.deviceId
       )))
