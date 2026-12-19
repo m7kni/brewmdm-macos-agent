@@ -91,6 +91,52 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         #expect(await native.dispatches == ["install \(tool)"])
     }
 
+    @Test("a fleet ban published during failed initial ceiling resolution takes precedence")
+    func fleetDenialDuringInitialResolution() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        let tool = "homebrew/core/wget"
+        let limits = [VersionCeilingV1(package: .init(kind: .formula, identity: tool), maximumVersion: "1.24")]
+        try await fixture.accept(fixture.bundle(revision: 31, localHomebrewWrites: nil, ceilings: limits), expecting: .accepted)
+        let deny = try fixture.bundle(revision: 32, localHomebrewWrites: .deny, ceilings: limits)
+        let native = LocalWritesNativeFixture()
+        let process = ResolutionProcess(native: native, change: "initialFleet") {
+            try await fixture.accept(deny, expecting: .accepted)
+        }
+        let commands = fixture.commands(native: native, executor: fixture.executor(process))
+        let result = try await commands.targeted.run(commandArguments: ["install", "formula", tool], executionID: UUID())
+        #expect(try await commands.policy.enforcementContext().localHomebrewWrites == .deny)
+        #expect(await process.reads == 1)
+        #expect(await native.dispatches.isEmpty)
+        #expect(result.outcome == .targetDenied)
+        #expect(result.localWritesDenied)
+        #expect(HomebrewContainmentCommandPresentation(result: result).standardOutput == "fleet-local-homebrew-writes-denied\n")
+        #expect(await native.reports.isEmpty)
+    }
+
+    @Test("an unrelated first ceiling makes uninstall authorisation stale, not prohibited")
+    func unrelatedCeilingAtUninstallFence() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        try await fixture.accept(fixture.bundle(revision: 31, localHomebrewWrites: nil), expecting: .accepted)
+        let next = try fixture.bundle(revision: 32, localHomebrewWrites: nil, ceilings: [
+            .init(package: .init(kind: .formula, identity: "homebrew/core/other"), maximumVersion: "1"),
+        ])
+        let process = PublishingProcess { try await fixture.accept(next, expecting: .accepted) }
+        let tool = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let native = LocalWritesNativeFixture(outdated: tool)
+        let commands = fixture.commands(native: native, executor: fixture.executor(process))
+        let result = try await commands.targeted.run(commandArguments: ["uninstall", "formula", tool.identity], executionID: UUID())
+        #expect(try await commands.policy.enforcementContext().effectiveRevision == 32)
+        #expect(await process.launched.isEmpty)
+        #expect(result.outcome == .policyUnavailableOrCorrupt)
+        #expect(!result.localWritesDenied)
+        #expect(await native.reports.map(\.outcome) == [.policyUnavailableOrCorrupt])
+        #expect(HomebrewContainmentCommandPresentation(result: result).standardOutput == "policy-unavailable-or-corrupt\n")
+    }
+
     @Test("the first ceiling published during launch prevents a package child", arguments: ["install", "upgrade", "update", "scheduled"])
     func firstCeilingAtSpawn(action: String) async throws {
         let fixture = try LocalWritesPolicyFixture()
@@ -575,7 +621,7 @@ private actor ResolutionProcess: HomebrewProcessExecuting {
         let data = try await native.execute(specification: specification, environment: environment)
         if specification.arguments.first == "info" {
             reads += 1
-            if reads == 1 && change == "reauthorised" || reads == 2 && ["fleet", "pending", "stale"].contains(change) {
+            if reads == 1 && ["reauthorised", "initialFleet"].contains(change) || reads == 2 && ["fleet", "pending", "stale"].contains(change) {
                 try await publish()
             }
             if reads == 2 && ["keg", "fleet", "pending"].contains(change) {

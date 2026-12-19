@@ -108,6 +108,23 @@ struct BrewMDMLocalBrewCLITests {
         #expect(await client.actions() == [.upgrade, .upgrade])
     }
 
+    @Test("a retryable policy stop does not imply earlier upgrades were rolled back")
+    func staleUpgradePreservesProgress() async {
+        let client = LocalBrewClientFixture(outcomes: [.policyUnavailable, .succeeded, .policyUnavailable])
+        let cli = BrewMDMLocalBrewCLI(client: client)
+        let batch = await cli.run(arguments: ["upgrade"])
+        let named = await cli.run(arguments: ["upgrade", "fixture-first", "fixture-second", "fixture-third"])
+        #expect(named.standardOutput.hasPrefix("BrewMDM upgraded fixture-first.\n"))
+        for result in [batch, named] {
+            #expect(result.exitStatus == EXIT_FAILURE)
+            #expect(result.standardOutput.contains("package policy"))
+            #expect(result.standardOutput.contains("completed upgrades remain in place"))
+            #expect(result.standardOutput.contains("Try again later"))
+            #expect(!result.standardOutput.contains("nothing was changed"))
+        }
+        #expect(await client.actions() == [.upgradeAll, .upgrade, .upgrade])
+    }
+
     @Test("the local brew refusal names the fleet policy, not a package restriction")
     func fleetRefusalNamesLocalWritesPolicy() async {
         let client = LocalBrewClientFixture(outcomes: [.refusedByFleetLocalWritesPolicy])
