@@ -396,21 +396,51 @@ struct BrewMDMEnrollmentCustodianTests {
         ])
     }
 
+    struct ClaimDiagnosticCase: Sendable {
+        let apiOrigin: String
+        let approvalOrigin: String?
+        let status: Int
+        let cause: String
+    }
+
     @Test(
         "only interactive initiation not found on an explicitly split origin gets the split-origin diagnostic",
         arguments: [
-            ("https://device.example", "https://approve.example", 404, "enrollment-split-origin-claim-not-found"),
-            ("https://device.example:8443", "https://device.example", 404, "enrollment-split-origin-claim-not-found"),
-            ("https://device.example", nil, 404, "enrollment-terminal"),
-            ("https://DEVICE.example:443", "https://device.example", 404, "enrollment-terminal"),
-            ("https://device.example", "https://approve.example", 403, "enrollment-terminal"),
-            ("https://device.example", "https://approve.example", 201, "enrollment-terminal"),
-            ("https://device.example", "https://approve.example", 503, "enrollment-retryable-preapproval"),
-        ] as [(String, String?, Int, String)]
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 404, cause: "enrollment-split-origin-claim-not-found"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example:8443", approvalOrigin: "https://device.example",
+                status: 404, cause: "enrollment-split-origin-claim-not-found"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: nil,
+                status: 404, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://DEVICE.example:443", approvalOrigin: "https://device.example",
+                status: 404, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 403, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 201, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 503, cause: "enrollment-retryable-preapproval"
+            ),
+        ]
     )
-    func splitOriginClaimDiagnostics(
-        apiOrigin: String, approvalOrigin: String?, statusCode: Int, expectedCause: String
-    ) async throws {
+    func splitOriginClaimDiagnostics(_ example: ClaimDiagnosticCase) async throws {
+        let apiOrigin = example.apiOrigin
+        let approvalOrigin = example.approvalOrigin
+        let statusCode = example.status
+        let expectedCause = example.cause
         let logger = EndpointLogRecorder()
         let custodian = BrewMDMEnrollmentCustodian(
             configurationReader: ConfigurationReaderFixture(
