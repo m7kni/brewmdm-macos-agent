@@ -560,9 +560,9 @@ expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
     printf 'publisher policy refused %s\n' "$mutation_name"
   }
 
-  reject_publisher_mutation publisher-extra-runner 's/^jobs:\n/jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n/m'
-  reject_publisher_mutation publisher-matrix 's/^    runs-on: ubuntu-24\.04$/    strategy:\n      matrix:\n        slot: [one, two]\n    runs-on: ubuntu-24.04/m'
-  reject_publisher_mutation publisher-signing-runner 's/^    runs-on: ubuntu-24\.04$/    runs-on: brewmdm-signing/m'
+  reject_publisher_mutation publisher-extra-runner 's/^jobs:\n/jobs:\n  extra:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n/m'
+  reject_publisher_mutation publisher-matrix 's/^    runs-on: ubuntu-26\.04$/    strategy:\n      matrix:\n        slot: [one, two]\n    runs-on: ubuntu-26.04/m'
+  reject_publisher_mutation publisher-signing-runner 's/^    runs-on: ubuntu-26\.04$/    runs-on: brewmdm-signing/m'
   # A step guard still lets GitHub allocate the runner; the guard belongs to the job.
   reject_publisher_mutation publisher-guard-moved-to-step '
     s/^(    if: >-\n(?:      [^\n]*\n)+)(    runs-on:.*?^      - name: [^\n]*\n)/
