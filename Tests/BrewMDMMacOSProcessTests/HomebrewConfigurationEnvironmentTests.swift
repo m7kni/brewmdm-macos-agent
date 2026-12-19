@@ -294,6 +294,10 @@ func malformedPublicProxyDoesNotReplaceEffective(bytes: Data) async throws {
     #"{"http_proxy":"http://127.0.0.1:8080"}"#,
     #"{"http_proxy":"http://169.254.0.1:8080"}"#,
     #"{"http_proxy":"http://192.0.2.1:8080"}"#,
+    proxyAtIPv4NetworkBase([192, 31, 196, 0]), // AS112-v4
+    proxyAtIPv4NetworkBase([192, 52, 193, 0]), // AMT
+    proxyAtIPv4NetworkBase([192, 175, 48, 0]), // Direct Delegation AS112
+    #"{"no_proxy":"2620:4f:8000::"}"#, // Direct Delegation AS112
     #"{"all_proxy":"socks5h://[fc00::1]:1080"}"#,
     #"{"all_proxy":"socks5h://[fe80::1]:1080"}"#,
     #"{"all_proxy":"socks5h://[::ffff:a00:1]:1080"}"#,
@@ -306,6 +310,12 @@ func malformedPublicProxyDoesNotReplaceEffective(bytes: Data) async throws {
 ])
 func nonPublicProxyDoesNotReplaceEffective(proxy: String) async throws {
     try await expectPublicProxyRefusal(bytes: PublicProxyConfigurationFixture.bytes(proxy: proxy))
+}
+
+// Use registry network bases, not the address of any particular service host.
+private func proxyAtIPv4NetworkBase(_ octets: [UInt8]) -> String {
+    let address = octets.map { String($0) }.joined(separator: ".")
+    return #"{"http_proxy":"http://\#(address):8080"}"#
 }
 
 private func expectPublicProxyRefusal(bytes: Data) async throws {
