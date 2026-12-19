@@ -77,15 +77,48 @@ fake_launchctl() {
   esac
 }
 
+fake_id() {
+  if [ "$#" -eq 1 ] && [ "$1" = -u ]; then
+    printf '0\n'
+    return 0
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = -u ] && [ "$2" = brewmdm ]; then
+    if [ "${BREWMDM_TEST_DAEMON_USER_ABSENT:-0}" = 1 ]; then
+      return 1
+    fi
+    printf '502\n'
+    return 0
+  fi
+  return 99
+}
+
 fake_pgrep() {
+  pgrep_user=
+  if [ "$#" -ge 2 ] && [ "$1" = -u ]; then
+    pgrep_user=$2
+    shift 2
+  fi
+  [ "$#" -eq 2 ] || return 99
   [ "$1" = -f ] || return 99
   [ "$2" = "${BREWMDM_TEST_EXPECTED_PGREP_PATTERN:?}" ] || return 99
+  if [ -n "$pgrep_user" ]; then
+    if [ "$pgrep_user" != brewmdm ]; then
+      return 99
+    fi
+    if [ "${BREWMDM_TEST_DAEMON_USER_ABSENT:-0}" = 1 ]; then
+      return 2
+    fi
+  fi
   if [ -n "${BREWMDM_TEST_PGREP_STATUS:-}" ]; then
     return "$BREWMDM_TEST_PGREP_STATUS"
   fi
   [ -e "${BREWMDM_TEST_LATE_WRITER_SIGNAL:?}" ] || return 1
   late_writer_pid=${BREWMDM_TEST_LATE_WRITER_PID:-}
   [ -n "$late_writer_pid" ] || return 1
+  late_writer_user=${BREWMDM_TEST_LATE_WRITER_USER:-brewmdm}
+  if [ -n "$pgrep_user" ] && [ "$late_writer_user" != "$pgrep_user" ]; then
+    return 1
+  fi
   kill -0 "$late_writer_pid" >/dev/null 2>&1
 }
 
@@ -155,7 +188,7 @@ transform_uninstaller() {
     -e "s|/bin/rmdir|logged_rmdir|g" \
     -e "s|/bin/rm|logged_rm|g" \
     -e "s|/usr/sbin/pkgutil|$fake_pkgutil|g" \
-    -e "s|/usr/bin/id -u|printf 0|g" \
+    -e "s|/usr/bin/id|fake_id|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
     -f "$pathmap" \
     "$repo_root/Installer/brewmdm-uninstall" > "$output.body"
@@ -411,6 +444,64 @@ unset late_writer_pid
 [ "$quiescence_timeout_status" -eq 75 ] || { echo "quiescence timeout exited $quiescence_timeout_status" >&2; exit 1; }
 ! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after quiescence timeout' >&2; exit 1; }
 ! grep -q '^rm ' "$events" || { echo 'removal ran after quiescence timeout' >&2; exit 1; }
+
+# A non-brewmdm local process matching daemon_process_pattern must not stall
+# wait_for_daemon_exit. An unscoped pgrep mutant must stall until exit 75.
+assert_non_brewmdm_process_does_not_stall_wait() {
+  script=$1
+  : > "$events"
+  reset_services
+  make_assets
+  : > "$late_writer_signal"
+  late_writer_pid=$$
+  set +e
+  BREWMDM_TEST_FAST_SLEEP=1 BREWMDM_TEST_LATE_WRITER_USER=501 run_uninstaller "$script" 0
+  non_brewmdm_status=$?
+  set -e
+  unset late_writer_pid
+  [ "$non_brewmdm_status" -eq 0 ] || return 1
+  grep -Fx 'lifecycle uninstall' "$events" >/dev/null || return 1
+}
+
+unscoped_pgrep_mutant="$temporary_root/brewmdm-uninstall-unscoped-pgrep-mutant"
+sed 's|fake_pgrep -u brewmdm -f|fake_pgrep -f|' "$uninstaller" > "$unscoped_pgrep_mutant"
+chmod 700 "$unscoped_pgrep_mutant"
+cmp -s "$unscoped_pgrep_mutant" "$uninstaller" && { echo 'unscoped-pgrep mutant changed nothing' >&2; exit 1; }
+if assert_non_brewmdm_process_does_not_stall_wait "$unscoped_pgrep_mutant"; then
+  echo 'unscoped-pgrep mutant unexpectedly passed' >&2
+  exit 1
+fi
+echo 'red: unscoped-pgrep mutant stalled on non-brewmdm process and was rejected'
+assert_non_brewmdm_process_does_not_stall_wait "$uninstaller" || { echo 'non-brewmdm process stalled wait_for_daemon_exit' >&2; exit 1; }
+echo 'green: non-brewmdm process matching daemon_process_pattern does not stall uninstall'
+
+# On a partially removed host where the brewmdm account is already absent,
+# wait_for_daemon_exit must return immediately instead of letting pgrep -u brewmdm
+# exit 2 and trigger a false exit 75.
+assert_missing_brewmdm_user_does_not_fail_wait() {
+  script=$1
+  : > "$events"
+  reset_services
+  make_assets
+  set +e
+  BREWMDM_TEST_DAEMON_USER_ABSENT=1 run_uninstaller "$script" 0
+  missing_user_status=$?
+  set -e
+  [ "$missing_user_status" -eq 0 ] || return 1
+  grep -Fx 'lifecycle uninstall' "$events" >/dev/null || return 1
+}
+
+missing_user_guard_mutant="$temporary_root/brewmdm-uninstall-missing-user-guard-mutant"
+sed '/if ! fake_id -u brewmdm/,/fi/d' "$uninstaller" > "$missing_user_guard_mutant"
+chmod 700 "$missing_user_guard_mutant"
+cmp -s "$missing_user_guard_mutant" "$uninstaller" && { echo 'missing-user-guard mutant changed nothing' >&2; exit 1; }
+if assert_missing_brewmdm_user_does_not_fail_wait "$missing_user_guard_mutant"; then
+  echo 'missing-user-guard mutant unexpectedly passed' >&2
+  exit 1
+fi
+echo 'red: missing-user-guard mutant failed on absent brewmdm user and was rejected'
+assert_missing_brewmdm_user_does_not_fail_wait "$uninstaller" || { echo 'absent brewmdm user caused wait_for_daemon_exit failure' >&2; exit 1; }
+echo 'green: absent brewmdm user skips pgrep and does not trigger exit 75'
 
 # A bootout failure must stop before lifecycle and removals, preserving its
 # native non-zero status instead of continuing into destructive cleanup.

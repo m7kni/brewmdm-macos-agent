@@ -758,7 +758,8 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'for suffix in apply containment root-helper daemon' "$path" >/dev/null
     /usr/bin/grep -Fx "daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'" "$path" >/dev/null
     /usr/bin/grep -Fx 'wait_for_daemon_exit() {' "$path" >/dev/null
-    /usr/bin/grep -Fx '        /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1' "$path" >/dev/null
+    /usr/bin/grep -Fx '    if ! /usr/bin/id -u brewmdm >/dev/null 2>&1; then' "$path" >/dev/null
+    /usr/bin/grep -Fx '        /usr/bin/pgrep -u brewmdm -f "$daemon_process_pattern" >/dev/null 2>&1' "$path" >/dev/null
     /usr/bin/grep -Fx '    launchd_target="system/$label"' "$path" >/dev/null
     /usr/bin/grep -Fx '        0) /bin/launchctl bootout "$launchd_target" ;;' "$path" >/dev/null
     /usr/bin/grep -Fx '        113) ;;' "$path" >/dev/null

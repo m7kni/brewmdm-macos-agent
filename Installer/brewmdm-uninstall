@@ -18,10 +18,13 @@ receipt_identifier="$identifier_prefix.agent.$receipt_variant"
 daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'
 
 wait_for_daemon_exit() {
+    if ! /usr/bin/id -u brewmdm >/dev/null 2>&1; then
+        return 0
+    fi
     waited_seconds=0
     while :; do
         set +e
-        /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1
+        /usr/bin/pgrep -u brewmdm -f "$daemon_process_pattern" >/dev/null 2>&1
         daemon_probe_status=$?
         set -e
         case "$daemon_probe_status" in
