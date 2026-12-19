@@ -37,7 +37,9 @@ struct EffectivePolicyLocalHomebrewWritesTests {
             #expect(result.outcome == .targetDenied, "\(arguments)")
             #expect(!result.reportDeliveryPending)
         }
-        #expect(try await commands.update.run().outcome == .targetDenied)
+        let banned = try await commands.update.run()
+        #expect(banned.outcome == .targetDenied)
+        #expect(HomebrewContainmentCommandPresentation(result: banned).standardOutput == "fleet-local-homebrew-writes-denied\n")
         let batch = try await commands.upgradeAll.run()
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch).outcome == .targetDenied)
         #expect(await native.observations == 0)
@@ -75,7 +77,10 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         let arguments = ["install", "formula", tool]
         let denied = try await commands.targeted.run(commandArguments: arguments, executionID: UUID())
         #expect(denied.outcome == .predictedMemberDenied)
-        #expect(try await commands.update.run().outcome == .targetDenied)
+        let refused = try await commands.update.run()
+        #expect(refused.outcome == .targetDenied)
+        #expect(!refused.localWritesDenied)
+        #expect(HomebrewContainmentCommandPresentation(result: refused).standardOutput == HomebrewContainmentOutcomeV1.targetDenied.rawValue + "\n")
         #expect(await native.dispatches.isEmpty)
         let clear = try fixture.bundle(revision: 32, localHomebrewWrites: nil)
         try await fixture.refuseNewerLegacyPolicy(clear, placeholder: constrained.signatures)
@@ -83,6 +88,43 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         let allowed = try await commands.targeted.run(commandArguments: arguments, executionID: UUID())
         #expect(allowed.outcome == .executedContained)
         #expect(await native.dispatches == ["install \(tool)"])
+    }
+
+    @Test("the first ceiling published during launch prevents a package child", arguments: ["install", "upgrade", "update"])
+    func firstCeilingAtSpawn(action: String) async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        try await fixture.accept(fixture.bundle(revision: 31, localHomebrewWrites: nil), expecting: .accepted)
+        let tool = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
+        let next = try fixture.bundle(revision: 32, localHomebrewWrites: nil, ceilings: [
+            .init(package: .init(kind: .formula, identity: tool.identity), maximumVersion: "1"),
+        ])
+        let process = PublishingProcess { try await fixture.accept(next, expecting: .accepted) }
+        let root = fixture.directory
+        let runner = MacOSHomebrewProcessRunner(
+            executor: process, makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: root) },
+            localUpdateService: { .init(name: "fixture-service", homeDirectory: root) },
+            brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(
+                locations: .init(systemFile: root + "/brew.env", prefix: root, usrLocalBrew: root + "/brew"),
+                reporter: RecordingBrewEnvironmentRefusals()
+            )
+        )
+        let native = LocalWritesNativeFixture(outdated: action == "upgrade" ? tool : nil)
+        let commands = fixture.commands(native: native, executor: MacOSHomebrewFixedOperationExecutor(runner: runner), updater: runner)
+        switch action {
+        case "update":
+            let result = try await commands.update.run()
+            #expect(result.outcome == .targetDenied)
+            #expect(!result.localWritesDenied)
+        case "upgrade":
+            let batch = try await commands.upgradeAll.run()
+            #expect(batch.attempts.map(\.target) == [tool])
+        default:
+            _ = try await commands.targeted.run(commandArguments: [action, "formula", tool.identity], executionID: UUID())
+        }
+        #expect(try await commands.policy.enforcementContext().effectiveRevision == 32)
+        #expect(await process.launched.isEmpty)
     }
 
     @Test("the signed maximum reaches the native formula executor on both sides of the limit")
@@ -256,7 +298,10 @@ private struct LocalWritesPolicyFixture {
         }
     }
 
-    func commands(native: LocalWritesNativeFixture, executor: (any HomebrewFixedOperationExecuting)? = nil) -> LocalWritesCommands {
+    func commands(
+        native: LocalWritesNativeFixture, executor: (any HomebrewFixedOperationExecuting)? = nil,
+        updater: (any HomebrewLocalUpdateRunning)? = nil
+    ) -> LocalWritesCommands {
         let manager = PolicyTrustManager(store: store)
         let authority = PolicyBootstrapAuthority(
             instanceId: instance, deviceId: device,
@@ -276,13 +321,13 @@ private struct LocalWritesPolicyFixture {
                 mirrorAdmission: NoHomebrewMirrorAdmission()
             ),
             update: HomebrewContainmentLocalUpdateRunner(
-                policyProvider: provider, stateCollector: native, updater: native, reportLatch: latch, invocationGate: gate
+                policyProvider: provider, stateCollector: native, updater: updater ?? native, reportLatch: latch, invocationGate: gate
             ),
             upgradeAll: HomebrewContainmentLocalUpgradeAllRunner(
                 stateCollector: native,
                 operationRunner: HomebrewContainmentCoordinator(
                     policyProvider: provider, predictor: native, stateCollector: native,
-                    executor: native, reportSink: native, reportLatch: latch, mirrorAdmission: NoHomebrewMirrorAdmission()
+                    executor: executor ?? native, reportSink: native, reportLatch: latch, mirrorAdmission: NoHomebrewMirrorAdmission()
                 ),
                 invocationGate: gate
             )
@@ -291,6 +336,30 @@ private struct LocalWritesPolicyFixture {
 
     private func hash(_ bytes: Data) -> String {
         EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: bytes)))
+    }
+}
+
+/// Publish after runner setup. Exercise the real spawn guard with an inert child,
+/// never the host's Homebrew, and no sleeps or synchronisation with another task.
+private actor PublishingProcess: HomebrewProcessExecuting {
+    let publish: @Sendable () async throws -> Void
+    private(set) var launched = [[String]]()
+
+    init(publish: @escaping @Sendable () async throws -> Void) { self.publish = publish }
+
+    func execute(specification: HomebrewProcessSpecification, environment: [String: String]) async throws -> Data {
+        try await execute(specification: specification, environment: environment, beforeSpawn: {})
+    }
+
+    func execute(
+        specification: HomebrewProcessSpecification, environment: [String: String],
+        beforeSpawn: @escaping @Sendable () throws -> Void
+    ) async throws -> Data {
+        try await publish()
+        let child = POSIXHomebrewProcessExecutor(spawner: FixedHomebrewProcessSpawner(executablePath: "/usr/bin/true"))
+        let output = try await child.execute(specification: specification, environment: environment, beforeSpawn: beforeSpawn)
+        launched.append(specification.arguments)
+        return output
     }
 }
 

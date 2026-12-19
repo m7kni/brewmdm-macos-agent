@@ -16,7 +16,8 @@ struct HomebrewVersionCeilingTests {
         let bound = try await executor(process).admitting(plan: plan, ceilings: ceilings, revalidatePolicy: {})
         try await bound.execute(operation: .install, target: target)
         let query = ["info", "--json=v2", "--formula", dependency.identity, target.identity]
-        #expect(await process.commands == [query, query, ["install", "--formula", "--force-bottle", target.identity]])
+        let deps = ["deps", "--full-name", "--formula", "--include-implicit", "--include-build", "--include-optional", target.identity]
+        #expect(await process.commands == [query, deps, query, deps, ["install", "--formula", "--force-bottle", target.identity]])
         let environment = await process.launchEnvironment
         #expect(environment["HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK"] == "1")
         #expect(environment["HOMEBREW_FORBIDDEN_FORMULAE"] == "other")
@@ -32,6 +33,7 @@ struct HomebrewVersionCeilingTests {
         #expect(await early.launchEnvironment.isEmpty)
         for changed in try [
             metadata(revision: 4), metadata(dependencyVersion: "2.10"), metadata(dependencyVersion: "latest"),
+            metadata(installedDependency: "2.10"),
             metadata(dependencyVersion: "1.2-beta"), metadata(dependencyVersion: "1_1"),
             HomebrewFormulaMetadataFixture.json(bottles: [:]),
         ] {
@@ -42,6 +44,34 @@ struct HomebrewVersionCeilingTests {
             }
             #expect(await process.launchEnvironment.isEmpty)
         }
+    }
+
+    @Test("a stable upgrade must not reuse a capped keg missing from the old receipt", arguments: [false, true])
+    func dependencyMissingFromReceipt(changesAtLaunch: Bool) async throws {
+        let answer = try metadata()
+        let process = CeilingProcess(
+            answers: [answer, answer],
+            candidateDependencies: changesAtLaunch ? ["libidn2\n", "libidn2\nother\n"] : ["libidn2\nother\n"]
+        )
+        let runner = MacOSHomebrewProcessRunner(
+            executor: process,
+            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) }
+        )
+        let receipt = try await MacOSHomebrewDependencyPlanPredictor(runner: runner).predict(
+            operation: .upgrade, target: target
+        )
+        #expect(receipt.references == [dependency, target])
+        if changesAtLaunch {
+            let bound = try await executor(process).admitting(plan: receipt, ceilings: ceilings, revalidatePolicy: {})
+            await #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+                try await bound.execute(operation: .upgrade, target: target)
+            }
+        } else {
+            await #expect(throws: HomebrewMutationProcessError.invalidDependencyPlan) {
+                try await executor(process).admitting(plan: receipt, ceilings: ceilings, revalidatePolicy: {})
+            }
+        }
+        #expect(await process.launchEnvironment.isEmpty)
     }
 
     @Test("a policy change during final resolution prevents a formula upgrade")
@@ -96,7 +126,7 @@ struct HomebrewVersionCeilingTests {
         ))
     }
 
-    private func metadata(revision: Int = 3, dependencyVersion: String = "2.8") throws -> Data {
+    private func metadata(revision: Int = 3, dependencyVersion: String = "2.8", installedDependency: String? = nil) throws -> Data {
         func row(_ name: String) throws -> [String: Any] {
             let bytes = try HomebrewFormulaMetadataFixture.json(name: name, bottles: [:])
             let root = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
@@ -108,6 +138,7 @@ struct HomebrewVersionCeilingTests {
         var library = try row("libidn2")
         library["versions"] = ["stable": dependencyVersion]
         library["dependencies"] = [String]()
+        if let installedDependency { library["installed"] = [["version": installedDependency]] }
         return try JSONSerialization.data(withJSONObject: ["formulae": [wget, library], "casks": [Any]()])
     }
 }
@@ -117,10 +148,25 @@ private actor CeilingProcess: HomebrewProcessExecuting {
     private(set) var commands = [[String]]()
     private(set) var launchEnvironment = [String: String]()
 
-    init(answers: [Data]) { self.answers = answers }
+    private var candidateDependencies: [String]
+
+    init(answers: [Data], candidateDependencies: [String] = ["libidn2\n", "libidn2\n"]) {
+        self.answers = answers
+        self.candidateDependencies = candidateDependencies
+    }
 
     func execute(specification: HomebrewProcessSpecification, environment: [String: String]) throws -> Data {
         commands.append(specification.arguments)
+        if specification.arguments.first == "deps" {
+            // Full-name and formula alone select the receipt on an installed target.
+            if specification.arguments == ["deps", "--full-name", "--formula", "homebrew/core/wget"] {
+                return Data("libidn2\n".utf8)
+            }
+            guard specification.arguments.contains("--include-implicit"), !candidateDependencies.isEmpty else {
+                throw CocoaError(.featureUnsupported)
+            }
+            return Data(candidateDependencies.removeFirst().utf8)
+        }
         if specification.arguments.first == "info" {
             guard !answers.isEmpty else { throw CocoaError(.fileReadUnknown) }
             return answers.removeFirst()
