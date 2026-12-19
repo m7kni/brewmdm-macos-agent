@@ -1,3 +1,4 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
 
 /// The service account a forwarded `brew update` runs as. Production derives
@@ -51,5 +52,5 @@ package struct HomebrewLocalUpdateDenyProjection: Equatable, Sendable {
 /// Runs native `brew update` with fixed argv as the service account. Only the
 /// local update runner calls it, under the containment invocation lease.
 package protocol HomebrewLocalUpdateRunning: Sendable {
-    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection) async throws
+    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection, launchGuard: PolicyLaunchGuard?) async throws
 }

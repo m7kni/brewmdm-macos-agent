@@ -94,6 +94,9 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         if case .refused(let result) = batch { return result }
         let attempts = batch.attempts
         if let refused = attempts.first(where: { $0.result.localWritesDenied }) { return refused.result }
+        // Policy loss stops the whole batch. Earlier attempts keep their own
+        // recorded results, but cannot replace this retryable stop reason.
+        if let stop = attempts.last?.result, stop.outcome == .policyUnavailableOrCorrupt { return stop }
         let completed: Set<HomebrewContainmentOutcomeV1> = [.executedContained, .executedWithAdmittedDivergence]
         let incomplete = attempts.first { !completed.contains($0.result.outcome) }
         return HomebrewContainmentExecutionResult(
@@ -109,13 +112,16 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
 /// that appears in the prefix during the update.
 package struct HomebrewLocalUpdatePolicy: Sendable {
     package let deny: HomebrewLocalUpdateDenyProjection
+    let launchGuard: PolicyLaunchGuard?
     package let admits: @Sendable ([HomebrewPackageReferenceV1]) -> Bool
 
     package init(
         deny: HomebrewLocalUpdateDenyProjection,
+        launchGuard: PolicyLaunchGuard? = nil,
         admits: @escaping @Sendable ([HomebrewPackageReferenceV1]) -> Bool
     ) {
         self.deny = deny
+        self.launchGuard = launchGuard
         self.admits = admits
     }
 
@@ -127,7 +133,7 @@ package struct HomebrewLocalUpdatePolicy: Sendable {
         ) else { return nil }
         // The same per-package admission the coordinator applies to an
         // unexpected change: kind rules, forbidden packages and allowed taps.
-        self.init(deny: deny) { references in
+        self.init(deny: deny, launchGuard: context.launchGuard) { references in
             references.allSatisfy { reference in
                 evaluator.admission(for: PolicyPackageEvaluationInputV2(
                     kind: reference.kind == .formula ? .formula : .cask,
@@ -165,7 +171,9 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
     ) {
         localAdmission = {
             let context = try await policyProvider.enforcementContext()
+            // Native update can reinstall or migrate packages without a versioned plan.
             guard context.localHomebrewWrites != .deny else { return nil }
+            guard context.versionCeilings == nil else { throw PolicyLaunchGuard.Refusal.packageDenied }
             guard let policy = HomebrewLocalUpdatePolicy(context: context) else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
@@ -199,6 +207,8 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
         }
         do {
             guard try await localAdmission() != nil else { return .fleetLocalWritesRefusal }
+        } catch PolicyLaunchGuard.Refusal.packageDenied {
+            return HomebrewContainmentExecutionResult(outcome: .targetDenied, report: nil)
         } catch {
             return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
         }
@@ -209,24 +219,30 @@ package struct HomebrewContainmentLocalUpdateRunner: Sendable {
             // Without a before state no appearing package could be checked.
             return HomebrewContainmentExecutionResult(outcome: .predictionUnavailableOrAmbiguous, report: nil)
         }
-        let admitted: HomebrewLocalUpdatePolicy
         do {
             // Policy refresh may publish a deny while collection is in progress.
             guard let latest = try await localAdmission() else { return .fleetLocalWritesRefusal }
-            admitted = latest
+            let outcome = try await update(using: latest, before: before)
+            return HomebrewContainmentExecutionResult(outcome: outcome, report: nil)
+        } catch PolicyLaunchGuard.Refusal.localWritesDenied {
+            return .fleetLocalWritesRefusal
+        } catch PolicyLaunchGuard.Refusal.packageDenied {
+            return HomebrewContainmentExecutionResult(outcome: .targetDenied, report: nil)
         } catch {
             return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
         }
-        return HomebrewContainmentExecutionResult(outcome: await update(using: admitted, before: before), report: nil)
     }
 
     private func update(
         using admitted: HomebrewLocalUpdatePolicy,
         before: HomebrewAuthoritativePackageState
-    ) async -> HomebrewContainmentOutcomeV1 {
+    ) async throws -> HomebrewContainmentOutcomeV1 {
         var childSucceeded = true
         do {
-            try await updater.runLocalUpdate(deny: admitted.deny)
+            try await updater.runLocalUpdate(deny: admitted.deny, launchGuard: admitted.launchGuard)
+        } catch let refusal as PolicyLaunchGuard.Refusal {
+            // No child started. Other errors still require post-state containment.
+            throw refusal
         } catch {
             childSucceeded = false
         }

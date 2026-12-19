@@ -120,6 +120,10 @@ public enum BrewMDMLocalBrewCommand {
     case .refusedByFleetLocalWritesPolicy:
       return managedPrefix + " Your fleet's local Homebrew writes policy does not allow this change. Contact your administrator.\n"
     case .policyUnavailable:
+      if request.action == .upgradeAll || request.action == .upgrade {
+        return managedPrefix + " BrewMDM stopped because it could not verify the current package policy."
+          + " Any completed upgrades remain in place. Try again later.\n"
+      }
       return managedPrefix + " The device's package policy could not be verified, so nothing was changed. Try again later.\n"
     case .notPermitted:
       return managedPrefix + " This account cannot request managed Homebrew changes.\n"

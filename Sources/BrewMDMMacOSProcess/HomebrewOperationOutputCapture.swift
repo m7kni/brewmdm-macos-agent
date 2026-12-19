@@ -97,6 +97,16 @@ package struct HomebrewOperationOutputCapture: Equatable, Sendable {
   package let truncated: Bool
   package let succeeded: Bool
   let mirrorRefusal: HomebrewMirrorLaunchRefusal?
+  enum PolicyRefusal: Equatable, Sendable { case memberDenied, stale }
+  private(set) var policyRefusal: PolicyRefusal?
+
+  init(policyRefusal: PolicyRefusal) {
+    self.init(
+      summary: OperationOutputSummaryV1(stdoutCategories: [], stderrCategories: [], termination: "io-failed"),
+      truncated: false, succeeded: false
+    )
+    self.policyRefusal = policyRefusal
+  }
 
   package init(summary: OperationOutputSummaryV1, truncated: Bool, succeeded: Bool) {
     self.summary = summary

@@ -42,6 +42,30 @@ struct HomebrewContainmentLocalBatchTests {
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).outcome == .targetDenied)
     }
 
+    @Test("stale policy stops the batch without hiding earlier outcomes or reporting a package ban", arguments: [
+        HomebrewContainmentOutcomeV1.targetDenied, .executionFailedContained, .executedContained, .executedWithAdmittedDivergence,
+    ])
+    func stalePolicyAfterEarlierAttempt(_ earlier: HomebrewContainmentOutcomeV1) async throws {
+        let first = Self.formula("fixture-first")
+        let second = Self.formula("fixture-second")
+        let third = Self.formula("fixture-third")
+        let state = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
+            .init(reference: second, contentDigest: Self.digest(2), isOutdated: true),
+            .init(reference: third, contentDigest: Self.digest(3), isOutdated: true),
+        ])
+        let runner = RecordingLocalOperationRunner(outcomes: [first.identity: earlier, second.identity: .policyUnavailableOrCorrupt])
+        let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: FixedLocalStateCollector(states: [state]), operationRunner: runner, invocationGate: CountingLocalGate()
+        ).run()
+        #expect(batch.attempts.map(\.target) == [first, second])
+        #expect(batch.attempts.map(\.result.outcome) == [earlier, .policyUnavailableOrCorrupt])
+        let aggregate = HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch)
+        #expect(aggregate.outcome == .policyUnavailableOrCorrupt)
+        #expect(!aggregate.localWritesDenied)
+        #expect(HomebrewContainmentCommandPresentation(result: aggregate).standardOutput == "policy-unavailable-or-corrupt\n")
+    }
+
     @Test("brew upgrade with nothing outdated succeeds without a coordinator call")
     func upgradeAllWithNothingOutdatedSucceeds() async throws {
         let state = try HomebrewAuthoritativePackageState(entries: [
@@ -331,7 +355,7 @@ private actor RecordingLocalUpdater: HomebrewLocalUpdateRunning {
         self.succeeds = succeeds
     }
 
-    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection) async throws {
+    func runLocalUpdate(deny: HomebrewLocalUpdateDenyProjection, launchGuard _: PolicyLaunchGuard?) async throws {
         recorded.append(deny)
         guard succeeds else { throw MacOSHomebrewProcessError.launchFailed }
     }

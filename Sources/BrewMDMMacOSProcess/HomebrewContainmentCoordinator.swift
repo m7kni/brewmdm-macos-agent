@@ -2216,13 +2216,27 @@ package actor HomebrewContainmentCoordinator:
             target: plan.target,
             references: plan.references
         )
-        guard planIsAuthorized(
+        let admittedCeilings = policy.versionCeilings
+        let planAuthorized = planIsAuthorized(
             plan,
             requestedOperation: requestedOperation,
             policy: policy,
             state: preState,
             scheduledReconciliation: scheduledReconciliation
-        ) else {
+        )
+        guard planAuthorized, let initialExecutor = await executorForPlan(plan, policy: policy) else {
+            // A failed probe exits before the normal second policy read. Use
+            // the current local refusal, never retry or admit the failed plan.
+            if forwardedLocal, planAuthorized, admittedCeilings != nil {
+                let revalidate = policyRevalidation(policy, forwardedLocal: true)
+                do {
+                    try await revalidate()
+                } catch PolicyLaunchGuard.Refusal.localWritesDenied {
+                    return .fleetLocalWritesRefusal
+                } catch {
+                    return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
+                }
+            }
             return try await record(
                 outcome: .predictedMemberDenied,
                 executionID: executionID,
@@ -2295,6 +2309,27 @@ package actor HomebrewContainmentCoordinator:
                 planDigest: planDigest,
                 preState: preState
             )
+        }
+
+        // Changed limits need a fresh resolution, not a verdict based on
+        // versions checked against the superseded limits.
+        guard policy.versionCeilings == admittedCeilings else {
+            return try await record(
+                outcome: .policyUnavailableOrCorrupt, executionID: executionID, operation: operation,
+                target: target, policy: policy, planDigest: planDigest, preState: preState
+            )
+        }
+
+        // Local and scheduled requests can be reauthorised under a newer
+        // envelope. Both the final resolution and the spawn must use that
+        // decision. A remote request remains bound to its exact offer.
+        let admittedExecutor: any HomebrewFixedOperationExecuting
+        if activeRemoteOperation == nil, let native = initialExecutor as? MacOSHomebrewFixedOperationExecutor {
+            admittedExecutor = native.binding(
+                policy.launchGuard, revalidatePolicy: policyRevalidation(policy, forwardedLocal: forwardedLocal)
+            )
+        } else {
+            admittedExecutor = initialExecutor
         }
 
         if scheduledReconciliation,
@@ -2509,7 +2544,7 @@ package actor HomebrewContainmentCoordinator:
 
         let executionSucceeded: Bool
         if let activeRemoteCommitter,
-           let captureExecutor = executor as? any HomebrewFixedOperationOutputCapturing
+           let captureExecutor = admittedExecutor as? any HomebrewFixedOperationOutputCapturing
         {
             // The start receipt authorizes only this exact launch. Re-read both
             // authority inputs at the last reversible point; the report is
@@ -2574,6 +2609,7 @@ package actor HomebrewContainmentCoordinator:
                 )
             }
             guard launchPlan == plan,
+                  launchPolicy.versionCeilings == admittedCeilings,
                   remotePolicyMatches(launchPolicy),
                   planIsAuthorized(
                     launchPlan,
@@ -2691,7 +2727,7 @@ package actor HomebrewContainmentCoordinator:
                     target: target, observer: greedyCaskArtifactObserver
                 )
                 : nil
-            if let launchBoundExecutor = executor as? any HomebrewLaunchBoundFixedOperationCapturing {
+            if let launchBoundExecutor = admittedExecutor as? any HomebrewLaunchBoundFixedOperationCapturing {
                 let result: HomebrewFixedOperationCaptureResult
                 do {
                     if let mirrorRequest { try admittedMirror?.revalidate(for: mirrorRequest) }
@@ -2723,15 +2759,42 @@ package actor HomebrewContainmentCoordinator:
             }
         } else {
             do {
-                try await executor.execute(
+                try await admittedExecutor.execute(
                     operation: operation,
                     target: target,
                     caskUpgradePolicy: caskUpgradePolicy
                 )
                 executionSucceeded = true
+            } catch HomebrewMutationProcessError.invalidDependencyPlan {
+                return try await record(
+                    outcome: .predictedMemberDenied, executionID: executionID, operation: operation,
+                    target: target, policy: policy, planDigest: planDigest, preState: preState, reservedReport: reservedReport
+                )
+            } catch let refusal as PolicyLaunchGuard.Refusal {
+                // No process started. Finish the reserved report rather than
+                // misreporting a policy transition as a failed brew child.
+                // A newly selected ceiling invalidates the old authorisation
+                // but cannot prohibit removing a package.
+                let stale = refusal == .unavailable || (refusal == .localWritesDenied && !forwardedLocal)
+                    || (refusal == .packageDenied && operation == .uninstall)
+                let result = try await record(
+                    outcome: stale ? .policyUnavailableOrCorrupt : .targetDenied,
+                    executionID: executionID, operation: operation, target: target, policy: policy,
+                    planDigest: planDigest, preState: preState, reservedReport: reservedReport
+                )
+                guard forwardedLocal, refusal == .localWritesDenied, !result.reportDeliveryPending else { return result }
+                return HomebrewContainmentExecutionResult(outcome: result.outcome, report: result.report, localWritesDenied: true)
             } catch {
                 executionSucceeded = false
             }
+        }
+
+        if let refusal = activeRemoteOutputCapture?.policyRefusal {
+            return try await record(
+                outcome: refusal == .memberDenied ? .predictedMemberDenied : .policyUnavailableOrCorrupt,
+                executionID: executionID, operation: operation, target: target, policy: policy,
+                planDigest: planDigest, preState: preState, reservedReport: reservedReport
+            )
         }
 
         if let refusal = activeRemoteOutputCapture?.mirrorRefusal {
@@ -3008,6 +3071,35 @@ package actor HomebrewContainmentCoordinator:
             return evaluation.prohibitedFormulae.contains(target.identity)
         case (.uninstall, .cask):
             return evaluation.prohibitedCasks.contains(target.identity)
+        }
+    }
+
+    private func executorForPlan(
+        _ plan: HomebrewDependencyPlanV2, policy: PolicyEnforcementContext
+    ) async -> (any HomebrewFixedOperationExecuting)? {
+        // Bind even an unconstrained admission: a first ceiling may arrive
+        // during setup. Non-native executors cannot resolve capped versions.
+        guard let native = executor as? MacOSHomebrewFixedOperationExecutor else {
+            return policy.versionCeilings == nil || plan.operation == .uninstall ? executor : nil
+        }
+        let bound = native.binding(policy.launchGuard)
+        guard let ceilings = policy.versionCeilings, plan.operation != .uninstall else { return bound }
+        return try? await bound.admitting(
+            plan: plan, ceilings: ceilings, revalidatePolicy: policyRevalidation(policy, forwardedLocal: false)
+        )
+    }
+
+    private func policyRevalidation(
+        _ admitted: PolicyEnforcementContext, forwardedLocal: Bool
+    ) -> @Sendable () async throws -> Void {
+        { [policyProvider] in
+            guard let latest = try? await policyProvider.enforcementContext() else {
+                throw PolicyLaunchGuard.Refusal.unavailable
+            }
+            if forwardedLocal, latest.localHomebrewWrites == .deny { throw PolicyLaunchGuard.Refusal.localWritesDenied }
+            guard latest.authenticatedEnvelopeDigest == admitted.authenticatedEnvelopeDigest else {
+                throw PolicyLaunchGuard.Refusal.unavailable
+            }
         }
     }
 

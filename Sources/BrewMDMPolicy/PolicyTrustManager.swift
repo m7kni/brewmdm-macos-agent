@@ -45,7 +45,28 @@ package enum PolicyTrustBootstrapRequirement: Equatable, Sendable {
   case authorityChanged
 }
 
+/// A launch must still have the policy admitted by the coordinator. Only the
+/// durable store can hold publication across the synchronous spawn call.
+package struct PolicyLaunchGuard: Sendable {
+  fileprivate let store: DarwinAtomicPolicyTrustStore?
+  fileprivate let verify: @Sendable (PolicyTrustStoreRecord) throws -> PolicyPinnedTrustV2
+
+  package enum Refusal: Error, Equatable { case packageDenied, localWritesDenied, unavailable }
+
+  package func withCurrentPolicy<Result: Sendable>(
+    _ spawn: (PolicyPinnedTrustV2) throws -> Result
+  ) throws -> Result {
+    guard let store else { throw Refusal.unavailable }
+    do {
+      return try store.withCurrentRecord { record in try spawn(verify(record)) }
+    } catch is PolicyTrustStoreError {
+      throw Refusal.unavailable
+    }
+  }
+}
+
 package struct PolicyEnforcementContext: Sendable {
+  package let launchGuard: PolicyLaunchGuard
   package let evaluator: OfflinePolicyEvaluator
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
@@ -53,6 +74,7 @@ package struct PolicyEnforcementContext: Sendable {
   package let upgradeSafety: EffectivePolicyEnvelopeV2UpgradeSafety?
   /// Applies only to mutations forwarded from the local brew command.
   package let localHomebrewWrites: LocalHomebrewWritesV1?
+  package let versionCeilings: [VersionCeilingV1]?
   /// The pinned enrolment the policy is bound to, for evidence that must name it.
   package let instanceId: String
   package let deviceId: String
@@ -279,13 +301,28 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
   ) async throws -> Result {
     try await store.transaction { record in
       let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
+      let digest = lastKnownGood.authenticatedEnvelopeDigest
+      let hadCeilings = lastKnownGood.versionCeilings != nil
+      let launchGuard = PolicyLaunchGuard(store: store as? DarwinAtomicPolicyTrustStore) { record in
+        guard let (current, policy) = try? Self.enforcementAuthority(record, authority: authority),
+              current == pinned else { throw PolicyLaunchGuard.Refusal.unavailable }
+        guard policy.authenticatedEnvelopeDigest == digest else {
+          if policy.localHomebrewWrites == .deny { throw PolicyLaunchGuard.Refusal.localWritesDenied }
+          if !hadCeilings, policy.versionCeilings != nil { throw PolicyLaunchGuard.Refusal.packageDenied }
+          // An unrelated refresh invalidates the decision, not the package.
+          throw PolicyLaunchGuard.Refusal.unavailable
+        }
+        return current
+      }
       return .noChange(try decide(PolicyEnforcementContext(
+        launchGuard: launchGuard,
         evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
         effectiveRevision: lastKnownGood.effectiveRevision,
         authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,
         catalogueFormulaIdentities: Self.catalogueFormulaIdentities(lastKnownGood.payload.formulae),
         upgradeSafety: lastKnownGood.payload.upgradeSafety,
         localHomebrewWrites: lastKnownGood.localHomebrewWrites,
+        versionCeilings: lastKnownGood.versionCeilings,
         instanceId: pinned.instanceId,
         deviceId: pinned.deviceId
       )))
