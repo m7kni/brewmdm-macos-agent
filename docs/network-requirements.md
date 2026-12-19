@@ -265,8 +265,9 @@ The block accepts `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy`. Proxy
 public IPv4 or bracketed IPv6 literal and an explicit port, with no credentials. `http_proxy` and
 `https_proxy` accept HTTP and HTTPS proxies; `all_proxy` also accepts SOCKS5. An optional `no_proxy`
 is a comma-separated list of public IP literals, with IPv6 unbracketed. An empty list is valid.
-Names, private and other special-purpose addresses, ranges and wildcards are refused. The reader
-checks the addresses as written; it does not check that they are reachable.
+Names, address ranges and wildcards are refused. Private and other special-purpose addresses are
+also refused, even when the special-purpose allocation is globally reachable. The reader checks
+addresses as written; it does not check that they are reachable.
 
 The verified block replaces the entire macOS proxy default for eligible public Homebrew runs,
 including a contained, forwarded `brew update`. Omitted keys are not filled from macOS. The agent
