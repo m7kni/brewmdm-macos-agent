@@ -72,6 +72,19 @@ rg --hidden -io -F <sha> . | wc -l
 - After any dependency-path change, dispatch the manual workflows too: `release-package.yml` is rarely
   run and rots silently.
 
+## Python tooling exception
+
+The only tracked `.py` files in this Swift/macOS repository are the two standard-library-only CI
+helper scripts `Scripts/check-swiftlint-report.py` and
+`Packaging/check-production-signing-profile.py` (alongside the vended `.github/privacy/sweep`
+script). There is no Python package or third-party Python dependency to place under a
+`pyproject.toml`/`uv.lock` or to gate with Ruff and `ty`.
+
+Both scripts invoke `python3` directly - `Packaging/check-production-signing-profile.py`
+intentionally runs under `python3 -I -B -S` in release policy and workflow checks without a `uv`
+environment. Do not wrap them in `uv run`. Revisit this exception if the repository adds
+third-party Python dependencies or a larger Python subsystem.
+
 ## Design practice
 
 Design new agent features the way established MDM products do, following the rule in control-plane
