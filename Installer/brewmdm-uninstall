@@ -18,10 +18,17 @@ receipt_identifier="$identifier_prefix.agent.$receipt_variant"
 daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'
 
 wait_for_daemon_exit() {
+    # A failed lookup can mean either a removed account or a directory error.
+    # In that case check for the executable under any UID before cleanup.
+    daemon_uid=$(/usr/bin/id -u brewmdm 2>/dev/null) || daemon_uid=
     waited_seconds=0
     while :; do
         set +e
-        /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1
+        if [ -n "$daemon_uid" ]; then
+            /usr/bin/pgrep -u "$daemon_uid" -f "$daemon_process_pattern" >/dev/null 2>&1
+        else
+            /usr/bin/pgrep -f "$daemon_process_pattern" >/dev/null 2>&1
+        fi
         daemon_probe_status=$?
         set -e
         case "$daemon_probe_status" in
