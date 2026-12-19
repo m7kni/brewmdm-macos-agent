@@ -21,3 +21,11 @@ self-hosted-runner:
     - ci-fleet-x64-medium
     # The fleet's small pool (0.5 CPU, no Docker), for metadata checks and ci-success sentinels.
     - ci-fleet-x64-small
+
+# actionlint 1.7.12, the version the runner image carries, predates the GitHub-hosted
+# `ubuntu-26.04` label (upstream rhysd/actionlint#682). Exempt only that one diagnostic,
+# in the one workflow that uses the label, the way the shared actionlint workflow does.
+paths:
+  .github/workflows/publish-package.yml:
+    ignore:
+      - '^label "ubuntu-26\.04" is unknown\.'

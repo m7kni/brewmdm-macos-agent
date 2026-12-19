@@ -65,7 +65,7 @@ jobs:
       github.ref == 'refs/heads/main' && toJSON(github.event.repository.private) == 'false' &&
       github.actor == 'rknightion' && github.triggering_actor == 'rknightion' &&
       github.run_attempt == 1 && inputs.immutable_releases_confirmed
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       actions: read
