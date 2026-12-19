@@ -1,6 +1,5 @@
 import BrewMDMBuild
 import BrewMDMProtocol
-import Darwin
 import Foundation
 import Security
 import Synchronization
@@ -725,90 +724,6 @@ struct DaemonStatusXPCTests {
     }
 }
 
-@Suite("daemon status XPC audit-token peer authorization")
-struct DaemonStatusXPCAuditTokenTests {
-    @Test("peer sub-role authorization verifies the connection audit token and fails closed without PID fallback")
-    func peerAuthorizationVerifiesAuditTokenAndFailsClosed() async throws {
-        let selfRequirement = try currentProcessDesignatedRequirement()
-        let otherIdentity = try BrewMDMCodeSigningIdentity(
-            teamIdentifier: "ABCDE12345",
-            bundleIdentifier: "uk.brewmdm.test.unrelated-peer"
-        )
-        let observations = ObservationBox()
-        let delegate = LoopbackAuditTokenListenerDelegate { connection in
-            observations.store(
-                evaluateAuditTokenAuthorizers(
-                    for: connection,
-                    selfRequirement: selfRequirement,
-                    otherIdentity: otherIdentity
-                )
-            )
-        }
-
-        let listener = NSXPCListener.anonymous()
-        listener.delegate = delegate
-        listener.activate()
-        defer {
-            listener.invalidate()
-            withExtendedLifetime(delegate) {}
-        }
-
-        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
-        connection.remoteObjectInterface = NSXPCInterface(
-            with: BrewMDMDaemonStatusXPCProtocol.self
-        )
-        defer { connection.invalidate() }
-
-        let requestIdentifier = UUID()
-        let rpcCompleted = await withCheckedContinuation { continuation in
-            let gate = SingleShotResumeGate()
-            let finish: @Sendable (Bool) -> Void = { succeeded in
-                if gate.claim() {
-                    continuation.resume(returning: succeeded)
-                }
-            }
-            connection.interruptionHandler = { finish(false) }
-            connection.invalidationHandler = { finish(false) }
-            connection.activate()
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-                finish(false)
-            }) as? BrewMDMDaemonStatusXPCProtocol else {
-                finish(false)
-                return
-            }
-            proxy.status(BrewMDMDaemonStatusXPCRequest(requestIdentifier: requestIdentifier)) { _ in
-                finish(true)
-            }
-        }
-        #expect(rpcCompleted)
-
-        let recorded = try #require(observations.value())
-        #expect(recorded.processIdentifier == getpid())
-        #expect(recorded.extractedTokenByteCount == MemoryLayout<audit_token_t>.size)
-        #expect(recorded.validTokenAccepted)
-        #expect(!recorded.mismatchedRequirementAccepted)
-        #expect(!recorded.missingTokenAccepted)
-        #expect(!recorded.truncatedTokenAccepted)
-        #expect(!recorded.oversizedTokenAccepted)
-        #expect(!recorded.zeroedTokenAccepted)
-        #expect(!recorded.tamperedTokenAccepted)
-        #expect(!recorded.invalidRequirementAccepted)
-    }
-
-    @Test("unaccepted XPC connections yield no audit token and fail closed")
-    func unacceptedConnectionFailsClosed() throws {
-        let connection = NSXPCConnection(machServiceName: "uk.brewmdm.test.daemon-status")
-        defer { connection.invalidate() }
-        let tokenSource = BrewMDMSystemDaemonStatusPeerAuditTokenSource()
-        let authorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-            designatedRequirement: try currentProcessDesignatedRequirement(),
-            auditTokenSource: tokenSource
-        )
-        #expect(tokenSource.auditToken(for: connection) == nil)
-        #expect(!authorizer.permitsMutation(for: connection))
-    }
-}
-
 private struct FixedDaemonStatusProvider: BrewMDMDaemonStatusProviding {
     func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
         BrewMDMDaemonStatusSnapshot(state: .enrolled)
@@ -880,41 +795,6 @@ private struct SelfInstallReplyValue: Sendable {
     let operationIdentifier: UUID?
 }
 
-private struct FixedAuditTokenSource: BrewMDMDaemonStatusPeerAuditTokenSourcing {
-    let token: Data?
-
-    func auditToken(for _: NSXPCConnection) -> Data? {
-        token
-    }
-}
-
-private struct AuditTokenAuthorizationObservations: Sendable {
-    let processIdentifier: pid_t
-    let extractedTokenByteCount: Int?
-    let validTokenAccepted: Bool
-    let mismatchedRequirementAccepted: Bool
-    let missingTokenAccepted: Bool
-    let truncatedTokenAccepted: Bool
-    let oversizedTokenAccepted: Bool
-    let zeroedTokenAccepted: Bool
-    let tamperedTokenAccepted: Bool
-    let invalidRequirementAccepted: Bool
-}
-
-private final class ObservationBox: Sendable {
-    private let storage = Mutex<AuditTokenAuthorizationObservations?>(nil)
-
-    func store(_ observations: AuditTokenAuthorizationObservations) {
-        storage.withLock { current in
-            current = observations
-        }
-    }
-
-    func value() -> AuditTokenAuthorizationObservations? {
-        storage.withLock { $0 }
-    }
-}
-
 private final class SingleShotResumeGate: Sendable {
     private let resumed = Mutex(false)
 
@@ -927,99 +807,16 @@ private final class SingleShotResumeGate: Sendable {
     }
 }
 
-private func evaluateAuditTokenAuthorizers(
-    for connection: NSXPCConnection,
-    selfRequirement: String,
-    otherIdentity: BrewMDMCodeSigningIdentity
-) -> AuditTokenAuthorizationObservations {
-    let tokenSource = BrewMDMSystemDaemonStatusPeerAuditTokenSource()
-    let extractedToken = tokenSource.auditToken(for: connection)
-    let validAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: tokenSource
-    )
-    let mismatchedRequirementAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        identity: otherIdentity,
-        auditTokenSource: tokenSource
-    )
-    let missingTokenAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: FixedAuditTokenSource(token: nil)
-    )
-    let truncatedTokenAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: FixedAuditTokenSource(
-            token: Data(repeating: 0x01, count: MemoryLayout<audit_token_t>.size - 1)
-        )
-    )
-    let oversizedTokenAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: FixedAuditTokenSource(
-            token: Data(repeating: 0x01, count: MemoryLayout<audit_token_t>.size + 1)
-        )
-    )
-    let zeroedTokenAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: FixedAuditTokenSource(
-            token: Data(repeating: 0, count: MemoryLayout<audit_token_t>.size)
-        )
-    )
-    let tamperedToken = extractedToken.map(tamperedAuditTokenData(from:))
-    let tamperedTokenAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: selfRequirement,
-        auditTokenSource: FixedAuditTokenSource(token: tamperedToken)
-    )
-    let invalidRequirementAuthorizer = BrewMDMSystemDaemonMutationPeerAuthorizer(
-        designatedRequirement: "not a valid designated requirement",
-        auditTokenSource: tokenSource
-    )
-
-    return AuditTokenAuthorizationObservations(
-        processIdentifier: connection.processIdentifier,
-        extractedTokenByteCount: extractedToken?.count,
-        validTokenAccepted: validAuthorizer.permitsMutation(for: connection),
-        mismatchedRequirementAccepted:
-            mismatchedRequirementAuthorizer.permitsMutation(for: connection),
-        missingTokenAccepted: missingTokenAuthorizer.permitsMutation(for: connection),
-        truncatedTokenAccepted: truncatedTokenAuthorizer.permitsMutation(for: connection),
-        oversizedTokenAccepted: oversizedTokenAuthorizer.permitsMutation(for: connection),
-        zeroedTokenAccepted: zeroedTokenAuthorizer.permitsMutation(for: connection),
-        tamperedTokenAccepted: tamperedTokenAuthorizer.permitsMutation(for: connection),
-        invalidRequirementAccepted:
-            invalidRequirementAuthorizer.permitsMutation(for: connection)
-    )
-}
-
-private final class LoopbackAuditTokenListenerDelegate: NSObject, NSXPCListenerDelegate {
-    private let onAccept: @Sendable (NSXPCConnection) -> Void
-
-    init(onAccept: @escaping @Sendable (NSXPCConnection) -> Void) {
-        self.onAccept = onAccept
-    }
-
-    func listener(
-        _: NSXPCListener,
-        shouldAcceptNewConnection newConnection: NSXPCConnection
-    ) -> Bool {
-        onAccept(newConnection)
-        newConnection.exportedInterface = NSXPCInterface(
-            with: BrewMDMDaemonStatusXPCProtocol.self
-        )
-        newConnection.exportedObject = BrewMDMDaemonStatusService(
-            provider: FixedDaemonStatusProvider()
-        )
-        newConnection.activate()
-        return true
-    }
-}
-
 private func currentProcessDesignatedRequirement() throws -> String {
     var selfCode: SecCode?
     try #require(SecCodeCopySelf(SecCSFlags(), &selfCode) == errSecSuccess)
     let code = try #require(selfCode)
+    var staticCode: SecStaticCode?
+    try #require(SecCodeCopyStaticCode(code, SecCSFlags(), &staticCode) == errSecSuccess)
+    let executable = try #require(staticCode)
     var requirement: SecRequirement?
     try #require(
-        SecCodeCopyDesignatedRequirement(code, SecCSFlags(), &requirement) == errSecSuccess
+        SecCodeCopyDesignatedRequirement(executable, SecCSFlags(), &requirement) == errSecSuccess
     )
     let designatedRequirement = try #require(requirement)
     var requirementString: CFString?
@@ -1030,11 +827,153 @@ private func currentProcessDesignatedRequirement() throws -> String {
     return try #require(requirementString) as String
 }
 
-private func tamperedAuditTokenData(from validTokenData: Data) -> Data {
-    var token = audit_token_t()
-    _ = withUnsafeMutableBytes(of: &token) { destination in
-        validTokenData.copyBytes(to: destination)
+@Suite("daemon status XPC signing requirements")
+struct DaemonStatusPeerTests {
+    @Test("a signed loopback peer gets only its selected role and CLI still needs a local account")
+    func roleMatchesSender() async throws {
+        let sender = try currentProcessDesignatedRequirement()
+        let other = try unrelatedRequirement()
+        let allowed = "(\(sender)) or (\(other))"
+        let companion = DaemonStatusPeerPolicy(allowedClients: allowed, companion: sender, cli: other)
+        let appResult = await statusCall(companion)
+        #expect(appResult == StatusCall(.reply, .companion, calls: 1))
+
+        var cli = DaemonStatusPeerPolicy(allowedClients: allowed, companion: other, cli: sender)
+        // The listener and client run under the same UID in this fixture.
+        // A real connection from the service account gets read-only access.
+        let serviceResult = await statusCall(cli)
+        #expect(serviceResult == StatusCall(.reply, .readOnly, calls: 1))
+        cli.allowsLocalHomebrew = { _ in true }
+        let cliResult = await statusCall(cli)
+        #expect(cliResult == StatusCall(.reply, .cli, calls: 1))
+
+        var unavailable = companion
+        unavailable.matchesCandidate = { _, _ in false }
+        let statusResult = await statusCall(unavailable)
+        #expect(statusResult == StatusCall(.reply, .readOnly, calls: 1))
     }
-    token.val.7 &+= 1
-    return withUnsafeBytes(of: &token) { Data($0) }
+
+    @Test("XPC refuses a stale role match before dispatch even when the sender is on the allowlist")
+    func staleCandidateRefused() async throws {
+        let sender = try currentProcessDesignatedRequirement()
+        let other = try unrelatedRequirement()
+        let allowed = "(\(sender)) or (\(other))"
+        // Model the PID lookup observing a different client. The requester,
+        // XPC signing enforcement and daemon dispatch are all real.
+        var app = DaemonStatusPeerPolicy(allowedClients: allowed, companion: other, cli: sender)
+        app.matchesCandidate = { _, candidate in candidate == other }
+        let appResult = await statusCall(app)
+        #expect(appResult == StatusCall(.refused, .companion, calls: 0))
+
+        var cli = DaemonStatusPeerPolicy(allowedClients: allowed, companion: sender, cli: other)
+        cli.matchesCandidate = { _, candidate in candidate == other }
+        cli.allowsLocalHomebrew = { _ in true }
+        let cliResult = await statusCall(cli)
+        #expect(cliResult == StatusCall(.refused, .cli, calls: 0))
+    }
+
+    @Test("a matching role cannot expand the allowlist and read-only connections also need admission")
+    func disallowedSenderRefused() async throws {
+        let sender = try currentProcessDesignatedRequirement()
+        let other = try unrelatedRequirement()
+        let app = DaemonStatusPeerPolicy(allowedClients: other, companion: sender, cli: nil)
+        let appResult = await statusCall(app)
+        #expect(appResult == StatusCall(.refused, .companion, calls: 0))
+
+        let readOnly = DaemonStatusPeerPolicy(allowedClients: other, companion: nil, cli: nil)
+        let statusResult = await statusCall(readOnly)
+        #expect(statusResult == StatusCall(.refused, .readOnly, calls: 0))
+    }
+
+    @Test("conflicting roles and malformed requirements refuse before exporting a service")
+    func invalidPolicyRefused() async throws {
+        let sender = try currentProcessDesignatedRequirement()
+        let conflict = DaemonStatusPeerPolicy(allowedClients: sender, companion: sender, cli: sender)
+        let conflictResult = await statusCall(conflict)
+        #expect(conflictResult == StatusCall(.refused, nil, calls: 0))
+        let invalid = DaemonStatusPeerPolicy(allowedClients: "invalid (", companion: nil, cli: nil)
+        let invalidResult = await statusCall(invalid)
+        #expect(invalidResult == StatusCall(.refused, nil, calls: 0))
+    }
+
+    private func unrelatedRequirement() throws -> String {
+        try BrewMDMCodeSigningIdentity(
+            teamIdentifier: "ABCDE12345",
+            bundleIdentifier: "uk.brewmdm.test.unrelated-peer"
+        ).designatedRequirement
+    }
+}
+
+private struct StatusCall: Sendable, Equatable {
+    enum Outcome: Equatable, Sendable { case reply, refused, unexpected, timedOut }
+    enum Role: Equatable, Sendable { case readOnly, companion, cli, conflict }
+
+    let outcome: Outcome
+    let role: Role?
+    let calls: Int
+
+    init(_ outcome: Outcome, _ role: Role?, calls: Int) {
+        self.outcome = outcome
+        self.role = role
+        self.calls = calls
+    }
+}
+
+private final class LoopbackStatusProvider: BrewMDMDaemonStatusProviding {
+    let exportedRole = Mutex<StatusCall.Role?>(nil)
+    let calls = Mutex(0)
+
+    func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
+        calls.withLock { $0 += 1 }
+        return BrewMDMDaemonStatusSnapshot(state: .enrolled)
+    }
+}
+
+private func statusCall(_ policy: DaemonStatusPeerPolicy) async -> StatusCall {
+    let provider = LoopbackStatusProvider()
+    let listener = NSXPCListener.anonymous()
+    let server = BrewMDMDaemonStatusListener(listener: listener, policy: policy) { _, companion, cli in
+        provider.exportedRole.withLock { role in
+            switch (companion, cli) {
+            case (true, true): role = .conflict
+            case (true, false): role = .companion
+            case (false, true): role = .cli
+            case (false, false): role = .readOnly
+            }
+        }
+        return BrewMDMDaemonStatusService(provider: provider)
+    }
+    server.activate()
+    defer {
+        listener.invalidate()
+        withExtendedLifetime(server) {}
+    }
+
+    let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+    connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
+    defer { connection.invalidate() }
+
+    let requestIdentifier = UUID()
+    let outcome: StatusCall.Outcome = await withCheckedContinuation { continuation in
+        let gate = SingleShotResumeGate()
+        let finish: @Sendable (StatusCall.Outcome) -> Void = { result in
+            if gate.claim() {
+                continuation.resume(returning: result)
+            }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { finish(.timedOut) }
+        connection.interruptionHandler = { finish(.refused) }
+        connection.invalidationHandler = { finish(.refused) }
+        connection.activate()
+        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+            finish(.refused)
+        }) as? BrewMDMDaemonStatusXPCProtocol else {
+            finish(.unexpected)
+            return
+        }
+        proxy.status(BrewMDMDaemonStatusXPCRequest(requestIdentifier: requestIdentifier)) { response in
+            finish(response.requestIdentifier == requestIdentifier ? .reply : .unexpected)
+        }
+    }
+    return StatusCall(outcome, provider.exportedRole.withLock { $0 }, calls: provider.calls.withLock { $0 })
 }
