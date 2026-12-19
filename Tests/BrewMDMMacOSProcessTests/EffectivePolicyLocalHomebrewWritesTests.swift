@@ -85,6 +85,34 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         #expect(await native.dispatches == ["install \(tool)"])
     }
 
+    @Test("the signed maximum reaches the native formula executor on both sides of the limit")
+    func signedCeilingAtNativeLaunch() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        let tool = "homebrew/core/wget"
+        let native = LocalWritesNativeFixture()
+        let root = fixture.directory
+        let executor = MacOSHomebrewFixedOperationExecutor(runner: MacOSHomebrewProcessRunner(
+            executor: native,
+            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: root) },
+            brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(
+                locations: .init(systemFile: root + "/brew.env", prefix: root, usrLocalBrew: root + "/brew"),
+                reporter: RecordingBrewEnvironmentRefusals()
+            )
+        ))
+        for (revision, maximum) in [(UInt64(31), "1.24"), (UInt64(32), "1.25")] {
+            let policy = try fixture.bundle(revision: revision, localHomebrewWrites: nil, ceilings: [
+                .init(package: .init(kind: .formula, identity: tool), maximumVersion: maximum),
+            ])
+            try await fixture.accept(policy, expecting: .accepted)
+            let commands = fixture.commands(native: native, executor: executor)
+            let result = try await commands.targeted.run(commandArguments: ["install", "formula", tool], executionID: UUID())
+            #expect(result.outcome == (revision == 31 ? .predictedMemberDenied : .executedContained))
+            #expect(await native.dispatches == (revision == 31 ? [] : ["install \(tool)"]))
+        }
+    }
+
     @Test("signed package policy admits update and a non-empty upgrade but refuses a denied formula before launch")
     func localWritesUnderPackagePolicy() async throws {
         let fixture = try LocalWritesPolicyFixture()
@@ -228,7 +256,7 @@ private struct LocalWritesPolicyFixture {
         }
     }
 
-    func commands(native: LocalWritesNativeFixture) -> LocalWritesCommands {
+    func commands(native: LocalWritesNativeFixture, executor: (any HomebrewFixedOperationExecuting)? = nil) -> LocalWritesCommands {
         let manager = PolicyTrustManager(store: store)
         let authority = PolicyBootstrapAuthority(
             instanceId: instance, deviceId: device,
@@ -244,7 +272,7 @@ private struct LocalWritesPolicyFixture {
             policy: provider, latch: latch,
             targeted: HomebrewContainmentLocalInvocationRunner(
                 policyProvider: provider, predictor: native, stateCollector: native,
-                executor: native, reportSink: native, reportLatch: latch, invocationGate: gate,
+                executor: executor ?? native, reportSink: native, reportLatch: latch, invocationGate: gate,
                 mirrorAdmission: NoHomebrewMirrorAdmission()
             ),
             update: HomebrewContainmentLocalUpdateRunner(
@@ -275,7 +303,7 @@ private struct LocalWritesCommands {
 }
 
 private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, HomebrewDependencyPlanPredicting,
-    HomebrewFixedOperationExecuting, HomebrewLocalUpdateRunning, HomebrewContainmentReportSinking
+    HomebrewFixedOperationExecuting, HomebrewLocalUpdateRunning, HomebrewContainmentReportSinking, HomebrewProcessExecuting
 {
     private var entries: [HomebrewAuthoritativePackageState.Entry] = []
     private(set) var observations = 0
@@ -306,6 +334,18 @@ private actor LocalWritesNativeFixture: HomebrewAuthoritativeStateCollecting, Ho
         }
         guard operation == .install else { throw CocoaError(.featureUnsupported) }
         entries.append(.init(reference: target, contentDigest: Data(repeating: 0x55, count: 32)))
+    }
+
+    func execute(specification: HomebrewProcessSpecification, environment _: [String: String]) throws -> Data {
+        let tool = "homebrew/core/wget"
+        if specification.arguments == ["info", "--json=v2", "--formula", tool] {
+            return try HomebrewFormulaMetadataFixture.json(bottles: [:])
+        }
+        guard specification.arguments == ["install", "--formula", "--force-bottle", tool] else {
+            throw CocoaError(.featureUnsupported)
+        }
+        try execute(operation: .install, target: .init(kind: .formula, identity: tool))
+        return Data()
     }
 
     func runLocalUpdate(deny _: HomebrewLocalUpdateDenyProjection) {

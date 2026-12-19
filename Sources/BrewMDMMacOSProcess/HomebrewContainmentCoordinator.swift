@@ -2216,13 +2216,14 @@ package actor HomebrewContainmentCoordinator:
             target: plan.target,
             references: plan.references
         )
+        let admittedCeilings = policy.versionCeilings
         guard planIsAuthorized(
             plan,
             requestedOperation: requestedOperation,
             policy: policy,
             state: preState,
             scheduledReconciliation: scheduledReconciliation
-        ) else {
+        ), let admittedExecutor = await executorForPlan(plan, policy: policy) else {
             return try await record(
                 outcome: .predictedMemberDenied,
                 executionID: executionID,
@@ -2279,7 +2280,7 @@ package actor HomebrewContainmentCoordinator:
             )
         }
         if forwardedLocal, policy.localHomebrewWrites == .deny { return .fleetLocalWritesRefusal }
-        guard planIsAuthorized(
+        guard policy.versionCeilings == admittedCeilings, planIsAuthorized(
             plan,
             requestedOperation: requestedOperation,
             policy: policy,
@@ -2509,7 +2510,7 @@ package actor HomebrewContainmentCoordinator:
 
         let executionSucceeded: Bool
         if let activeRemoteCommitter,
-           let captureExecutor = executor as? any HomebrewFixedOperationOutputCapturing
+           let captureExecutor = admittedExecutor as? any HomebrewFixedOperationOutputCapturing
         {
             // The start receipt authorizes only this exact launch. Re-read both
             // authority inputs at the last reversible point; the report is
@@ -2574,6 +2575,7 @@ package actor HomebrewContainmentCoordinator:
                 )
             }
             guard launchPlan == plan,
+                  launchPolicy.versionCeilings == admittedCeilings,
                   remotePolicyMatches(launchPolicy),
                   planIsAuthorized(
                     launchPlan,
@@ -2691,7 +2693,7 @@ package actor HomebrewContainmentCoordinator:
                     target: target, observer: greedyCaskArtifactObserver
                 )
                 : nil
-            if let launchBoundExecutor = executor as? any HomebrewLaunchBoundFixedOperationCapturing {
+            if let launchBoundExecutor = admittedExecutor as? any HomebrewLaunchBoundFixedOperationCapturing {
                 let result: HomebrewFixedOperationCaptureResult
                 do {
                     if let mirrorRequest { try admittedMirror?.revalidate(for: mirrorRequest) }
@@ -2723,7 +2725,7 @@ package actor HomebrewContainmentCoordinator:
             }
         } else {
             do {
-                try await executor.execute(
+                try await admittedExecutor.execute(
                     operation: operation,
                     target: target,
                     caskUpgradePolicy: caskUpgradePolicy
@@ -3008,6 +3010,20 @@ package actor HomebrewContainmentCoordinator:
             return evaluation.prohibitedFormulae.contains(target.identity)
         case (.uninstall, .cask):
             return evaluation.prohibitedCasks.contains(target.identity)
+        }
+    }
+
+    private func executorForPlan(
+        _ plan: HomebrewDependencyPlanV2, policy: PolicyEnforcementContext
+    ) async -> (any HomebrewFixedOperationExecuting)? {
+        guard let ceilings = policy.versionCeilings, plan.operation != .uninstall else { return executor }
+        // Never send a constrained install or upgrade to a legacy executor.
+        guard let native = executor as? MacOSHomebrewFixedOperationExecutor else { return nil }
+        return try? await native.admitting(plan: plan, ceilings: ceilings) { [policyProvider] in
+            let latest = try await policyProvider.enforcementContext()
+            guard latest.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest else {
+                throw HomebrewMutationProcessError.invalidDependencyPlan
+            }
         }
     }
 

@@ -72,6 +72,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
     package let payload: EffectivePolicyPayloadV2
     /// Derived from the signed canonical payload, never a separate on-disk flag.
     package let localHomebrewWrites: LocalHomebrewWritesV1?
+    package let versionCeilings: [VersionCeilingV1]?
     /// Advisory metadata derived from a verified v9 payload, never an enforcement term.
     let v9VersionLockAssignment: VersionLockAssignmentV1?
 
@@ -87,6 +88,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         protocolVersion: UInt8,
         payload: EffectivePolicyPayloadV2,
         localHomebrewWrites: LocalHomebrewWritesV1?,
+        versionCeilings: [VersionCeilingV1]?,
         v9VersionLockAssignment: VersionLockAssignmentV1?
     ) {
         self.verificationIdentity = verificationIdentity
@@ -100,6 +102,7 @@ package struct VerifiedPolicyLastKnownGood: Equatable, Sendable {
         self.protocolVersion = protocolVersion
         self.payload = payload
         self.localHomebrewWrites = localHomebrewWrites
+        self.versionCeilings = versionCeilings
         self.v9VersionLockAssignment = v9VersionLockAssignment
     }
 }
@@ -198,6 +201,7 @@ package enum VerifiedPolicyStateCodec {
             protocolVersion: candidate.protocolVersion,
             payload: envelope.payload,
             localHomebrewWrites: candidate.v9Envelope?.payload.localHomebrewWrites,
+            versionCeilings: candidate.v9Envelope?.payload.versionCeilings,
             v9VersionLockAssignment: candidate.v9Envelope?.payload.versionLockAssignment
         )
         let state = VerifiedPolicyState.lastKnownGood(
@@ -394,6 +398,7 @@ package enum VerifiedPolicyStateCodec {
                     protocolVersion: variant,
                     payload: projected.payload,
                     localHomebrewWrites: projected.localHomebrewWrites,
+                    versionCeilings: projected.versionCeilings,
                     v9VersionLockAssignment: variant == UInt8(effectivePolicyProtocolVersionV9)
                         ? projected.versionLockAssignment : nil
                 )
@@ -451,6 +456,7 @@ package enum VerifiedPolicyStateCodec {
             ? projected.versionLockAssignment : nil
         guard projected.payload == lastKnownGood.payload,
               projected.localHomebrewWrites == lastKnownGood.localHomebrewWrites,
+              projected.versionCeilings == lastKnownGood.versionCeilings,
               v9Assignment == lastKnownGood.v9VersionLockAssignment,
               projected.versionLockAssignment?.effectiveRevision == lastKnownGood.effectiveRevision
                 || projected.versionLockAssignment == nil
