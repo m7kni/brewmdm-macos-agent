@@ -42,6 +42,54 @@ private struct UndispatchedPrepareTransport: EnrollmentHTTPTransport {
     }
 }
 
+private struct InteractiveClaimResponseFixture: BrewMDMEnrollmentStarting, EnrollmentHTTPTransport {
+    let statusCode: Int
+
+    func begin(
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        try await InteractiveDeviceEnrollmentClient(
+            origin: configuration.origin,
+            approvalOrigin: configuration.approvalOrigin,
+            signingKey: signingKey,
+            transport: self,
+            platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
+            unixSeconds: { 1_785_751_200 },
+            idempotencyKey: { "enrollment-operation-0001" }
+        ).begin(proposedDeviceName: configuration.proposedDeviceName, proposedPlacement: nil)
+    }
+
+    func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+        let claim = try DeviceAuthenticationProtocolV2.decodeEnrollmentTransport(body)
+        #expect(claim["messageType"] as? String == "interactive-claim-initiation")
+        return EnrollmentHTTPResponse(statusCode: statusCode, retryAfter: nil, body: Data())
+    }
+
+    func provePreapproval(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
+        -> EnrollmentHTTPResponse
+    {
+        try unexpectedClaimAction()
+    }
+
+    func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
+        -> EnrollmentHTTPResponse
+    {
+        try unexpectedClaimAction()
+    }
+
+    func completeEnrollment(
+        body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String
+    ) async throws -> EnrollmentHTTPResponse {
+        try unexpectedClaimAction()
+    }
+
+    private func unexpectedClaimAction() throws -> EnrollmentHTTPResponse {
+        Issue.record("A refused initiation must not dispatch a follow-up request")
+        throw EnrollmentHTTPTransportError.invalidRequest
+    }
+}
+
 private struct UndispatchedPrepareJournal: PreauthorisedEnrollmentTransitionRecording {
     func commit(_: PreauthorisedEnrollmentTransitionRecord) throws {
         Issue.record("An unsigned prepare must not commit a dispatch record")
@@ -346,6 +394,76 @@ struct BrewMDMEnrollmentCustodianTests {
                 cause: expectedCause
             ),
         ])
+    }
+
+    struct ClaimDiagnosticCase: Sendable {
+        let apiOrigin: String
+        let approvalOrigin: String?
+        let status: Int
+        let cause: String
+    }
+
+    @Test(
+        "only interactive initiation not found on an explicitly split origin gets the split-origin diagnostic",
+        arguments: [
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 404, cause: "enrollment-split-origin-claim-not-found"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example:8443", approvalOrigin: "https://device.example",
+                status: 404, cause: "enrollment-split-origin-claim-not-found"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: nil,
+                status: 404, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://DEVICE.example:443", approvalOrigin: "https://device.example",
+                status: 404, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 403, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 201, cause: "enrollment-terminal"
+            ),
+            ClaimDiagnosticCase(
+                apiOrigin: "https://device.example", approvalOrigin: "https://approve.example",
+                status: 503, cause: "enrollment-retryable-preapproval"
+            ),
+        ]
+    )
+    func splitOriginClaimDiagnostics(_ example: ClaimDiagnosticCase) async throws {
+        let apiOrigin = example.apiOrigin
+        let approvalOrigin = example.approvalOrigin
+        let statusCode = example.status
+        let expectedCause = example.cause
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(
+                try configuration(approvalOrigin: approvalOrigin, origin: apiOrigin)
+            ),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: InteractiveClaimResponseFixture(statusCode: statusCode),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(),
+            logger: logger,
+            sleep: { _ in throw CancellationError() }
+        )
+
+        await #expect(throws: CancellationError.self) {
+            try await custodian.establishSession()
+        }
+
+        #expect(
+            logger.records.map(\.message) == [
+                "event=enrollment-attempt",
+                "event=enrollment-refused cause=\(expectedCause)",
+            ])
     }
 
     @Test("preapproval retry and outcome-unknown retain their bounded causes")

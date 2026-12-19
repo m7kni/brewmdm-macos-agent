@@ -226,6 +226,7 @@ package func endpointLogWireCause(_ cause: BrewMDMEndpointLogCause) -> String {
     case .dependencyCommandFailed: .inventoryCommandFailed
     case .invalidDependencyOutput, .invalidInventorySourceDiagnostic: .invalidInventorySource
     case .enrollmentActiveNameConflict: .enrollmentFailed
+        case .enrollmentSplitOriginClaimNotFound: .enrollmentTerminal
     case .dependencyCollectionFailed, .unsupportedRecoveryVersion: .unclassified
     case .concurrentRun, .bindingConflict, .keyUnavailable,
          .enrollmentFailed, .enrollmentInvalidInput, .enrollmentTerminal,

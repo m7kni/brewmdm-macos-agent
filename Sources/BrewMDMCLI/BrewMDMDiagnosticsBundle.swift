@@ -77,6 +77,7 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
     public let versions: BrewMDMDiagnosticsBundleVersions
 
     private let statusLines: [String]
+    private let enrollmentGuidance: String?
 
     public init(
         snapshot: BrewMDMDaemonStatusSnapshot?,
@@ -88,10 +89,12 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
     ) {
         self.generatedAt = generatedAt
         self.diagnosticsLevel = diagnosticsLevel
-        self.recentAgentLogs = Self.sanitizedLogText(recentAgentLogs)
+        let sanitizedLog = Self.sanitizedLogText(recentAgentLogs)
+        self.recentAgentLogs = sanitizedLog
         self.appliedPolicyRevisionID = Self.sanitizedRevision(appliedPolicyRevisionID)
         self.versions = versions
         self.statusLines = Self.statusLines(for: snapshot)
+        self.enrollmentGuidance = Self.enrollmentGuidance(state: snapshot?.state, log: sanitizedLog)
     }
 
     public var artifact: String {
@@ -118,11 +121,23 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
             "",
             "[recent agent logs]",
             recentAgentLogs.isEmpty ? "unavailable" : recentAgentLogs,
-            "",
-            "[excluded from this artifact]",
         ]
+        if let enrollmentGuidance { lines += ["", "[enrollment guidance]", enrollmentGuidance] }
+        lines += ["", "[excluded from this artifact]"]
         lines.append(contentsOf: Self.exclusionList.map { "- \($0)" })
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func enrollmentGuidance(state: BrewMDMDaemonStatusState?, log: String) -> String? {
+        guard state == .starting || state == .failedClosed,
+            log.split(separator: "\n").contains(
+                "event=enrollment-refused cause=enrollment-split-origin-claim-not-found")
+        else { return nil }
+        return "A recent interactive enrollment request returned 404 at the configured device origin, "
+            + "which is separate from the browser approval origin. "
+            + "If your deployment does not allow interactive enrollment on the device origin, ask your administrator "
+            + "to provision this Mac with a single-use pre-authorisation using the protected-file setup flow "
+            + "in the Mode 1 integration kit. Otherwise, ask them to check the device origin and enrollment route."
     }
 
     /// Keeps only the closed log vocabulary emitted by the agent logger. The daemon already redacts the

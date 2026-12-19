@@ -39,6 +39,30 @@ struct BrewMDMCLIDiagnosticsLogTests {
         #expect(client.logRequests == 1)
     }
 
+    @Test(
+        "diagnostics export offers protected-file provisioning only for the split-origin cause during setup",
+        arguments: [
+            ("enrollment-split-origin-claim-not-found", BrewMDMDaemonStatusState.starting, true),
+            ("enrollment-split-origin-claim-not-found", BrewMDMDaemonStatusState.failedClosed, true),
+            ("enrollment-terminal", BrewMDMDaemonStatusState.starting, false),
+            ("enrollment-split-origin-claim-not-found", BrewMDMDaemonStatusState.enrolled, false),
+        ]
+    )
+    func splitOriginClaimGuidance(cause: String, state: BrewMDMDaemonStatusState, showsGuidance: Bool) async throws {
+        let line = "event=enrollment-refused cause=\(cause)"
+        let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(level: .info, text: line)
+        let result = await BrewMDMDiagnosticsBundleCLI(
+            client: DaemonClientFixture(.success(.init(log: excerpt)), state: state),
+            now: { 1_785_751_801 },
+            versions: Self.versions
+        ).run()
+
+        #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.contains("[recent agent logs]\n\(line)\n"))
+        #expect(result.standardOutput.contains("single-use pre-authorisation") == showsGuidance)
+        #expect(result.standardOutput.contains("protected-file") == showsGuidance)
+    }
+
     @Test("a daemon that cannot supply an excerpt leaves the section unavailable at the default level")
     func unavailableExcerpt() async throws {
         let unreachable = await BrewMDMDiagnosticsBundleCLI(
@@ -101,9 +125,11 @@ final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
     private let result: Result<BrewMDMDaemonDiagnostics, Error>
     private let lock = NSLock()
     private var requests = 0
+    private let state: BrewMDMDaemonStatusState?
 
-    init(_ result: Result<BrewMDMDaemonDiagnostics, Error>) {
+    init(_ result: Result<BrewMDMDaemonDiagnostics, Error>, state: BrewMDMDaemonStatusState? = nil) {
         self.result = result
+        self.state = state
     }
 
     var logRequests: Int {
@@ -111,7 +137,8 @@ final class DaemonClientFixture: BrewMDMDaemonStatusRequesting,
     }
 
     func status() async throws -> BrewMDMDaemonStatusSnapshot {
-        try BrewMDMDaemonStatusSnapshot.enrolled(
+        if let state { return BrewMDMDaemonStatusSnapshot(state: state) }
+        return try BrewMDMDaemonStatusSnapshot.enrolled(
             lastCheckInAt: 1_785_751_800,
             compliance: .compliant,
             activeOperation: nil,

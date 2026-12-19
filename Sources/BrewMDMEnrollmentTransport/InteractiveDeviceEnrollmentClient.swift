@@ -80,6 +80,10 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       _ = try DeviceAuthenticationProtocolV2.decodeEnrollmentTransport(body)
 
       let response = try await transport.createClaim(body: body)
+      // This describes the request and result, not which server or rule returned the 404.
+      if response.statusCode == 404, approvalOrigin?.isSeparate(from: origin) == true {
+        throw EnrollmentTransportError.splitOriginInteractiveClaimNotFound
+      }
       if [429, 503].contains(response.statusCode) {
         throw EnrollmentTransportError.retryable(.preapproval)
       }
