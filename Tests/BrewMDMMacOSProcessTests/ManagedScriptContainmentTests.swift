@@ -607,6 +607,44 @@ struct ManagedScriptContainmentTests {
     }
 }
 
+extension ManagedScriptContainmentTests {
+    @Test("a changed revision runs under the lease and only a complete child result carries a value")
+    func reportsChangedAttributeRevision() async throws {
+        let workspace = try PrivateDirectory()
+        defer { withExtendedLifetime(workspace) {} }
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        // Use the test account and a real interpreter, without claiming a production reader.
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: workspace.path + "/runs",
+            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { account }, executablePaths: { _, interpreter in interpreter.executablePaths }
+        )
+        let fixture = try await Fixture(scripts: [], executionRunner: runner)
+        let limits = try managedScriptManifestLimits()
+        let cases = ["/usr/bin/id -u", "printf '%0200d' 1", "/bin/sleep 10", "exit 7"]
+        for (index, body) in cases.enumerated() {
+            let revision = UInt64(index + 1)
+            fixture.authority.replace(with: [script(
+                "10000000-0000-4000-8000-000000000002", revision: revision, schedule: .every(seconds: 3600), body: body
+            )])
+            let run = try #require(try await fixture.runDueScripts().first)
+            let bytes = try ManagedScriptResultRecordV1.encode(run, limits: limits)
+            let record = try decodeManagedScriptResultV1(bytes)
+            #expect(record.scriptRevision == revision)
+            #expect(try await fixture.runDueScripts().isEmpty)
+            if index == 0 {
+                #expect(record.attribute?.value == .string(String(account.userID)))
+            } else {
+                #expect(record.attribute == nil)
+                if index == 1 { #expect(record.stdout?.truncated == true) }
+                if index == 2 { #expect(record.outcome.kind == "timed-out") }
+                if index == 3 { #expect(record.outcome.exitCode == 7) }
+            }
+        }
+    }
+}
+
 private struct Fixture: Sendable {
     let authority: ScriptAuthority
     let runner: RecordingScriptRunner

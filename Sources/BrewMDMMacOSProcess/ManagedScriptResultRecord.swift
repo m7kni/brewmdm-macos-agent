@@ -1,3 +1,4 @@
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
 
@@ -7,9 +8,9 @@ package enum ManagedScriptResultRecordError: Error, Equatable, Sendable {
 
 /// Encodes the bounded evidence of one run as a managed script result v1
 /// record. The streams hold text the runner has already masked by key and
-/// capped after masking; raw output never reaches here. The record omits the
-/// optional `attribute` member, which leaves the value unknown: an attribute
-/// value is published only through the existing custom attribute values record.
+/// capped after masking; raw output never reaches here. An observation belongs
+/// to this issuance, not to a later definition. The receiver checks currency
+/// before applying the value.
 package enum ManagedScriptResultRecordV1 {
     package static let schemaID = "urn:brewmdm:protocol:managed-script-result:v1"
 
@@ -39,6 +40,7 @@ package enum ManagedScriptResultRecordV1 {
             let streamBytes = min(result.outputBytesPerStream, bounds.outputTextBytes)
             record["stdout"] = try stream(result.standardOutput, bytes: streamBytes)
             record["stderr"] = try stream(result.standardError, bytes: streamBytes)
+            if let attribute = observation(result) { record["attribute"] = attribute }
         } else {
             record["stdout"] = NSNull()
             record["stderr"] = NSNull()
@@ -50,6 +52,20 @@ package enum ManagedScriptResultRecordV1 {
               (try? decodeManagedScriptResultV1(bytes)) != nil
         else { throw ManagedScriptResultRecordError.outOfBounds }
         return bytes
+    }
+
+    /// Only complete successes can carry a typed observation or a parse failure.
+    private static func observation(_ result: ManagedScriptResult) -> [String: Any]? {
+        guard case .attribute(let binding) = result.purpose, result.outcome == .exited(status: 0),
+              !result.standardOutput.truncated, !result.standardError.truncated else { return nil }
+        let value: Any
+        switch CustomAttributeOutputParser.parse(result.standardOutput.text, as: binding.valueType) {
+        case .boolean(let flag): value = flag
+        case .integer(let number): value = NSNumber(value: number)
+        case .string(let text): value = text
+        case .null: return ["unavailableReason": ManagedScriptV1Constants.resultAttributeUnavailableUnparseable]
+        }
+        return ["definitionId": binding.definitionId, "valueType": binding.valueType.rawValue, "value": value]
     }
 
     /// The protocol's refusal reasons. A refusal is reported, never retried in
