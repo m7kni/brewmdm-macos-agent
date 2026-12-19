@@ -57,7 +57,11 @@ package struct PolicyLaunchGuard: Sendable {
     _ spawn: (PolicyPinnedTrustV2) throws -> Result
   ) throws -> Result {
     guard let store else { throw Refusal.unavailable }
-    return try store.withCurrentRecord { record in try spawn(verify(record)) }
+    do {
+      return try store.withCurrentRecord { record in try spawn(verify(record)) }
+    } catch is PolicyTrustStoreError {
+      throw Refusal.unavailable
+    }
   }
 }
 
@@ -298,12 +302,15 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     try await store.transaction { record in
       let (pinned, lastKnownGood) = try Self.enforcementAuthority(record, authority: authority)
       let digest = lastKnownGood.authenticatedEnvelopeDigest
+      let hadCeilings = lastKnownGood.versionCeilings != nil
       let launchGuard = PolicyLaunchGuard(store: store as? DarwinAtomicPolicyTrustStore) { record in
         guard let (current, policy) = try? Self.enforcementAuthority(record, authority: authority),
               current == pinned else { throw PolicyLaunchGuard.Refusal.unavailable }
         guard policy.authenticatedEnvelopeDigest == digest else {
           if policy.localHomebrewWrites == .deny { throw PolicyLaunchGuard.Refusal.localWritesDenied }
-          throw PolicyLaunchGuard.Refusal.packageDenied
+          if !hadCeilings, policy.versionCeilings != nil { throw PolicyLaunchGuard.Refusal.packageDenied }
+          // An unrelated refresh invalidates the decision, not the package.
+          throw PolicyLaunchGuard.Refusal.unavailable
         }
         return current
       }

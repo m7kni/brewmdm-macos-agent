@@ -121,10 +121,12 @@ struct HomebrewProcessSpecification: Sendable {
     let timeout: Duration
     var launchGuard: PolicyLaunchGuard?
     var mirrorGrant: HomebrewVerifiedMirrorAdmission?
+    var lockedLaunchCheck: (@Sendable () throws -> Void)?
 
     func withLaunchPolicy(_ spawn: () -> Int32) throws -> Int32 {
         guard let launchGuard else { return spawn() }
         return try launchGuard.withCurrentPolicy { pinned in
+            try lockedLaunchCheck?()
             try mirrorGrant?.revalidateAtSpawn(pinned: pinned)
             return spawn()
         }
@@ -1311,6 +1313,7 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         )
         environment.merge(overlay.environment) { _, boundary in boundary }
         try executionHome.validateImmediatelyBeforeSpawn()
+        var specification = specification
         if let ceiling {
             let verifyProxy = managedProxyPrecondition(applied: overlay.managedProxyApplied, environment: environment)
             try environment.merge(ceiling.protectedEnvironment) { current, required in
@@ -1322,7 +1325,18 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
                 boundary: overlay.boundary, prior: verifyProxy
             )
             try executionHome.validateImmediatelyBeforeSpawn()
+            if specification.launchGuard != nil {
+                specification.lockedLaunchCheck = lockedLaunchCheck(
+                    home: executionHome, overlay: overlay, environment: environment,
+                    protectedNames: Set(protectedEnvironment.keys).union(ceiling.protectedEnvironment.keys), checkFiles: true
+                )
+            }
             return try await executor.execute(specification: specification, environment: environment, beforeSpawn: check)
+        }
+        if specification.launchGuard != nil {
+            specification.lockedLaunchCheck = lockedLaunchCheck(
+                home: executionHome, overlay: overlay, environment: environment, protectedNames: Set(protectedEnvironment.keys)
+            )
         }
         if let verifyProxy = managedProxyPrecondition(applied: overlay.managedProxyApplied, environment: environment) {
             return try await executor.execute(specification: specification, environment: environment, beforeSpawn: verifyProxy)
@@ -1334,6 +1348,25 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
             }
         }
         return try await executor.execute(specification: specification, environment: environment)
+    }
+
+    /// Only local checks may run with publication excluded. In particular,
+    /// never call the mirror trust reader from here: it opens the same store.
+    fileprivate func lockedLaunchCheck(
+        home: HomebrewPackageExecutionHome, overlay: BoundaryEnvironment, environment: [String: String],
+        protectedNames: Set<String>, checkFiles: Bool = false
+    ) -> @Sendable () throws -> Void {
+        let verifyProxy = managedProxyPrecondition(applied: overlay.managedProxyApplied, environment: environment)
+        return { [networkBoundary, brewEnvironment] in
+            try Task.checkCancellation()
+            try home.validateImmediatelyBeforeSpawn()
+            guard networkBoundary.resolve() == overlay.boundary else { throw MacOSHomebrewProcessError.launchFailed }
+            if checkFiles || overlay.boundary != .publicDefault {
+                guard brewEnvironment.refusal(childEnvironment: environment, protectedNames: protectedNames) == nil
+                else { throw MacOSHomebrewProcessError.launchFailed }
+            }
+            try verifyProxy?()
+        }
     }
 
     /// As for mirror bottle admission, use Homebrew's own resolution in the
@@ -1370,8 +1403,16 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
                 }
             }
         }
-        try ceiling.validate(await resolve(ceiling.query))
-        try ceiling.validateCandidate(await resolve(ceiling.candidateQuery))
+        do {
+            try ceiling.validate(await resolve(ceiling.query))
+            try ceiling.validateCandidate(await resolve(ceiling.candidateQuery))
+        } catch {
+            // A fleet denial published during a failing probe still takes
+            // precedence. Do not describe an obsolete decision as a ban.
+            try await ceiling.revalidatePolicy()
+            if error is DecodingError { throw HomebrewMutationProcessError.invalidDependencyPlan }
+            throw error
+        }
         try await ceiling.revalidatePolicy()
         return check
     }
@@ -1443,6 +1484,11 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         // Do not return raw output or use it as package/refresh evidence.
         var specification = HomebrewProcessSpecification(localUpdate: ())
         specification.launchGuard = launchGuard
+        if launchGuard != nil {
+            specification.lockedLaunchCheck = lockedLaunchCheck(
+                home: executionHome, overlay: boundary, environment: environment, protectedNames: protectedNames, checkFiles: true
+            )
+        }
         if let verifyProxy = managedProxyPrecondition(applied: boundary.managedProxyApplied, environment: environment) {
             _ = try await executor.execute(specification: specification, environment: environment) {
                 [brewEnvironment, environment, protectedNames] in
@@ -1505,9 +1551,12 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
     private var ceiling: HomebrewVersionCeiling?
     private var launchGuard: PolicyLaunchGuard?
 
-    func binding(_ guardAtSpawn: PolicyLaunchGuard) -> Self {
+    func binding(
+        _ guardAtSpawn: PolicyLaunchGuard, revalidatePolicy: (@Sendable () async throws -> Void)? = nil
+    ) -> Self {
         var bound = self
         bound.launchGuard = guardAtSpawn
+        if let revalidatePolicy { bound.ceiling?.revalidatePolicy = revalidatePolicy }
         return bound
     }
 
@@ -1670,10 +1719,21 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
         )
         try executionHome.validateImmediatelyBeforeSpawn()
       }
+      if launchGuard != nil {
+        var protectedNames = Set(protectedEnvironment.keys)
+        if let ceiling { protectedNames.formUnion(ceiling.protectedEnvironment.keys) }
+        specification.lockedLaunchCheck = runner.lockedLaunchCheck(
+          home: executionHome, overlay: overlay, environment: environment, protectedNames: protectedNames, checkFiles: ceiling != nil
+        )
+      }
       return await capturing.executeCapturing(
         specification: specification, environment: environment,
         redactionValues: secretContext.redactionValues, beforeSpawn: check
       )
+    } catch HomebrewMutationProcessError.invalidDependencyPlan {
+      return .init(policyRefusal: .memberDenied)
+    } catch is PolicyLaunchGuard.Refusal {
+      return .init(policyRefusal: .stale)
     } catch let refusal as HomebrewMirrorLaunchRefusal {
       return .init(mirrorRefusal: refusal)
     } catch {
@@ -1730,6 +1790,11 @@ package struct MacOSHomebrewFixedOperationExecutor: HomebrewFixedOperationExecut
       guard let capturing = runner.launchBoundOutputCapturingExecutor else {
         var output = HomebrewSafeOutputAccumulator()
         return .init(capture: output.complete(error: .launchFailed), greedyCaskArtifactWitness: .unavailable)
+      }
+      if launchGuard != nil {
+        specification.lockedLaunchCheck = runner.lockedLaunchCheck(
+          home: executionHome, overlay: overlay, environment: environment, protectedNames: Set(protectedEnvironment.keys)
+        )
       }
       return await capturing.executeCapturing(
         specification: specification, environment: environment,
@@ -2038,6 +2103,8 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
           specification: specification, environment: environment, spawner: spawner, output: &output,
           beforeSpawn: beforeSpawn, preObservation: &ignoredObservation
         )
+      } catch is PolicyLaunchGuard.Refusal {
+        return .init(policyRefusal: .stale)
       } catch let refusal as HomebrewMirrorLaunchRefusal {
         return .init(mirrorRefusal: refusal)
       } catch let error as MacOSHomebrewProcessError {
@@ -2070,6 +2137,8 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
           output: &output, launchObservation: launchObservation,
           beforeSpawn: beforeSpawn, preObservation: &preObservation
         )
+      } catch is PolicyLaunchGuard.Refusal {
+        capture = .init(policyRefusal: .stale)
       } catch let refusal as HomebrewMirrorLaunchRefusal {
         capture = .init(mirrorRefusal: refusal)
       } catch let error as MacOSHomebrewProcessError {

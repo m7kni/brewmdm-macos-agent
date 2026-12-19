@@ -10,7 +10,7 @@ struct HomebrewVersionCeiling: Sendable {
     private let maxima: [String: String]
     private let uncheckedFormulae: Set<String>
     let protectedEnvironment: [String: String]
-    let revalidatePolicy: @Sendable () async throws -> Void
+    var revalidatePolicy: @Sendable () async throws -> Void
 
     init(
         plan: HomebrewDependencyPlanV2, ceilings: [VersionCeilingV1],

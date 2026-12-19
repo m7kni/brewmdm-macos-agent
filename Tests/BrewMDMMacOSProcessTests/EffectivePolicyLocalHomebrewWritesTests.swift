@@ -263,6 +263,7 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         try await fixture.accept(capped, expecting: .accepted)
         let stale = await executor.executeCapturing(operation: .install, target: tool)
         #expect(!stale.succeeded)
+        #expect(stale.policyRefusal == .stale)
     }
 
     @Test("the signed maximum reaches the native formula executor on both sides of the limit")

@@ -203,47 +203,41 @@ package struct HomebrewVerifiedMirrorAdmission: Equatable, Sendable {
     private let request: HomebrewMirrorAdmissionRequest
     private let offer: HomebrewMirrorArtefactAdmissionV1
     private let grant: HomebrewMirrorArtefactAdmissionGrantV1
-    private let checkCurrent: @Sendable () throws -> Void
-    private let nowAtLaunch: @Sendable () throws -> UInt64
+    private let checkCurrent: @Sendable (PolicyPinnedTrustV2?) throws -> Void
 
     fileprivate init(
         boundary: HomebrewMirrorNetworkBoundary,
         request: HomebrewMirrorAdmissionRequest,
         offer: HomebrewMirrorArtefactAdmissionV1,
         grant: HomebrewMirrorArtefactAdmissionGrantV1,
-        nowAtLaunch: @escaping @Sendable () throws -> UInt64,
-        checkCurrent: @escaping @Sendable () throws -> Void
+        checkCurrent: @escaping @Sendable (PolicyPinnedTrustV2?) throws -> Void
     ) throws {
-        try checkCurrent()
+        try checkCurrent(nil)
         self.boundary = boundary
         self.request = request
         self.offer = offer
         self.grant = grant
         self.checkCurrent = checkCurrent
-        self.nowAtLaunch = nowAtLaunch
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.boundary == rhs.boundary && lhs.request == rhs.request && lhs.offer == rhs.offer && lhs.grant == rhs.grant
     }
 
-    /// The policy lock may have waited for publication. Recheck expiry with
-    /// the locked trust, without recursively opening the policy store.
+    /// Recheck assignment and expiry after the wait, without recursively
+    /// opening the trust store already held by the spawn guard.
     func revalidateAtSpawn(pinned: PolicyPinnedTrustV2) throws {
-        let seconds = try nowAtLaunch()
-        guard (try? HomebrewMirrorArtefactAdmissionGrantProtocolV1.verify(
-            grant, pinned: pinned, nowUnixSeconds: seconds
-        )) == true else { throw HomebrewMirrorLaunchRefusal.refused }
+        try checkCurrent(pinned)
     }
 
     func revalidate(for request: HomebrewMirrorAdmissionRequest) throws {
         guard self.request == request else { throw HomebrewMirrorLaunchRefusal.refused }
-        try checkCurrent()
+        try checkCurrent(nil)
     }
 
     func revalidate(operation: HomebrewPolicyOperationV1, target: HomebrewPackageReferenceV1) throws {
         guard request.operation == operation, request.target == target else { throw HomebrewMirrorLaunchRefusal.refused }
-        try checkCurrent()
+        try checkCurrent(nil)
     }
 }
 
@@ -520,13 +514,12 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
         do {
             return try .admitted(HomebrewVerifiedMirrorAdmission(
                 boundary: boundary, request: request, offer: offer.value, grant: grant,
-                nowAtLaunch: { try clock.observe() },
-                checkCurrent: {
+                checkCurrent: { lockedTrust in
                     _ = try clock.observe()
                     let pinned: PolicyPinnedTrustV2
                     let retained: HomebrewMirrorAssignmentRecord?
                     do {
-                        pinned = try readTrust()
+                        pinned = try lockedTrust ?? readTrust()
                         retained = try store.load()
                     } catch {
                         throw HomebrewMirrorLaunchRefusal.unavailable
