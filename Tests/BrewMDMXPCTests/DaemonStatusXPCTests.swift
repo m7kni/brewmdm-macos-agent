@@ -747,14 +747,16 @@ struct DaemonStatusXPCAuditTokenTests {
 
         let listener = NSXPCListener.anonymous()
         listener.delegate = delegate
-        listener.resume()
-        defer { listener.invalidate() }
+        listener.activate()
+        defer {
+            listener.invalidate()
+            withExtendedLifetime(delegate) {}
+        }
 
         let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
         connection.remoteObjectInterface = NSXPCInterface(
             with: BrewMDMDaemonStatusXPCProtocol.self
         )
-        connection.resume()
         defer { connection.invalidate() }
 
         let requestIdentifier = UUID()
@@ -765,6 +767,9 @@ struct DaemonStatusXPCAuditTokenTests {
                     continuation.resume(returning: succeeded)
                 }
             }
+            connection.interruptionHandler = { finish(false) }
+            connection.invalidationHandler = { finish(false) }
+            connection.activate()
             guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
                 finish(false)
             }) as? BrewMDMDaemonStatusXPCProtocol else {
@@ -1003,7 +1008,7 @@ private final class LoopbackAuditTokenListenerDelegate: NSObject, NSXPCListenerD
         newConnection.exportedObject = BrewMDMDaemonStatusService(
             provider: FixedDaemonStatusProvider()
         )
-        newConnection.resume()
+        newConnection.activate()
         return true
     }
 }

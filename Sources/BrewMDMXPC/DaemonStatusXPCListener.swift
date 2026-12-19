@@ -24,7 +24,7 @@ struct BrewMDMSystemDaemonStatusPeerAuditTokenSource:
             return nil
         }
         var size = 0
-        NSGetSizeAndAlignment(value.objCType, &size, nil)
+        _ = NSGetSizeAndAlignment(value.objCType, &size, nil)
         guard size == MemoryLayout<audit_token_t>.size else {
             return nil
         }
