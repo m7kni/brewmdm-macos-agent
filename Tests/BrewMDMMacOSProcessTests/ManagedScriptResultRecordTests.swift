@@ -101,6 +101,49 @@ struct ManagedScriptResultRecordTests {
         }
     }
 
+    @Test("the wire result carries the complete typed observation for the issued revision")
+    func encodesTypedObservation() throws {
+        func check(_ type: CustomAttributeValueTypeV1, _ text: String, _ expected: ManagedScriptAttributeValueV1) throws {
+            let result = ManagedScriptResult(
+                script: attributeScript(revision: 3, valueType: type), outcome: .exited(status: 0),
+                standardOutput: ManagedScriptOutput(text: text, truncated: false)
+            )
+            let bytes = try ManagedScriptResultRecordV1.encode(run(result), limits: managedScriptManifestLimits())
+            let record = try decodeManagedScriptResultV1(bytes)
+            #expect(record.scriptRevision == 3)
+            #expect(record.attribute == ManagedScriptResultAttributeV1(
+                definitionId: "20000000-0000-4000-8000-000000000001", valueType: type.rawValue, value: expected
+            ))
+        }
+        try check(.integer, "-42\n", .integer(-42))
+        try check(.boolean, "True\n", .boolean(true))
+        try check(.string, "  fixture  \n", .string("fixture"))
+        try check(.dateTime, "2026-12-19T11:30:00+01:00\n", .string("2026-12-19T10:30:00Z"))
+    }
+
+    @Test("failed and cut runs have no observation, a complete invalid value is unparseable")
+    func incompleteObservation() throws {
+        func check(_ outcome: ManagedScriptOutcome, cutOutput: Bool = false, cutError: Bool = false) throws {
+            let result = ManagedScriptResult(
+                script: attributeScript(revision: 2, valueType: .integer), outcome: outcome,
+                standardOutput: ManagedScriptOutput(text: "42.5\n", truncated: cutOutput),
+                standardError: ManagedScriptOutput(text: "", truncated: cutError)
+            )
+            let bytes = try ManagedScriptResultRecordV1.encode(run(result), limits: managedScriptManifestLimits())
+            let record = try decodeManagedScriptResultV1(bytes)
+            if outcome == .exited(status: 0), !cutOutput, !cutError {
+                #expect(record.attribute == ManagedScriptResultAttributeV1(unavailableReason: "unparseable"))
+            } else {
+                #expect(record.attribute == nil)
+            }
+        }
+        try check(.timedOut)
+        try check(.exited(status: 7))
+        try check(.exited(status: 0), cutOutput: true)
+        try check(.exited(status: 0), cutError: true)
+        try check(.exited(status: 0))
+    }
+
     @Test("an attribute run supplies its output only while its policy and script revisions are current")
     func feedsCurrentAttributeOnly() throws {
         let script = attributeScript(revision: 2, valueType: .boolean)

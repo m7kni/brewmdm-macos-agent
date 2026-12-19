@@ -25,15 +25,18 @@ struct ManagedScriptOutputCapture: Sendable {
     /// The reportable text: valid UTF-8 with no control characters, masked by
     /// key, and still within the bound after both. Raw bytes never leave here.
     func finish() -> ManagedScriptOutput {
+        // Cleanup can discard further bytes from inherited pipes. Only EOF
+        // observed by this capture proves completeness, even after a newline.
+        let incomplete = truncated || !reachedEnd
         var end = bytes.endIndex
-        if truncated || !reachedEnd {
+        if incomplete {
             // Masking can need the rest of a line to classify its contents.
             // Only pass complete lines to it when the capture may end mid-line.
             end = bytes.lastIndex { $0 == 0x0A || $0 == 0x0D }.map { $0 + 1 } ?? bytes.startIndex
         }
         let masked = ManagedScriptOutputMask.masked(Self.printable(bytes[..<end]))
         guard masked.utf8.count > limit else {
-            return ManagedScriptOutput(text: masked, truncated: truncated || end < bytes.endIndex)
+            return ManagedScriptOutput(text: masked, truncated: incomplete)
         }
         var bounded = ""
         var used = 0

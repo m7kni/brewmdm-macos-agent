@@ -94,7 +94,11 @@ struct ManagedScriptOutputTests {
         #expect(captured(["ok\ntail"], limit: 20, reachedEnd: false)
             == ManagedScriptOutput(text: "ok\n", truncated: true))
         #expect(captured(["ok\n"], limit: 20, reachedEnd: false)
+            == ManagedScriptOutput(text: "ok\n", truncated: true))
+        #expect(captured(["ok\n"], limit: 20, reachedEnd: true)
             == ManagedScriptOutput(text: "ok\n", truncated: false))
+        #expect(captured([], limit: 20, reachedEnd: false) == ManagedScriptOutput(text: "", truncated: true))
+        #expect(captured([], limit: 20, reachedEnd: true) == .empty)
     }
 
     @Test("masking cannot grow the text past the bound")
