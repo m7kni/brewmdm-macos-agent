@@ -608,6 +608,34 @@ struct ManagedScriptContainmentTests {
 }
 
 extension ManagedScriptContainmentTests {
+    @Test("an open pipe at leader exit cannot supply an observation", .timeLimit(.minutes(1)), arguments: [true, false])
+    func requiresBothPipeEnds(holdOutput: Bool) async throws {
+        let workspace = try PrivateDirectory()
+        defer { withExtendedLifetime(workspace) {} }
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: workspace.path + "/runs",
+            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { account }, executablePaths: { _, interpreter in interpreter.executablePaths }
+        )
+        // Leave just one pipe open. Stdout ends on a line boundary and stderr has no bytes.
+        let redirect = holdOutput ? "2>/dev/null" : ">/dev/null"
+        let entry = script(
+            "10000000-0000-4000-8000-000000000002", revision: 1, schedule: .every(seconds: 3600),
+            body: "echo fixture\nexec \(redirect)\n/bin/sleep 300 &"
+        )
+        let fixture = try await Fixture(scripts: [entry], executionRunner: runner)
+        let run = try #require(try await fixture.runDueScripts().first)
+        let bytes = try ManagedScriptResultRecordV1.encode(run, limits: managedScriptManifestLimits())
+        let record = try decodeManagedScriptResultV1(bytes)
+        #expect(record.outcome.exitCode == 0)
+        #expect(record.stdout?.maskedText == "fixture\n")
+        #expect(record.stdout?.truncated == holdOutput)
+        #expect(record.stderr?.truncated == !holdOutput)
+        #expect(record.attribute == nil)
+    }
+
     @Test("a changed revision runs under the lease and only a complete child result carries a value")
     func reportsChangedAttributeRevision() async throws {
         let workspace = try PrivateDirectory()
