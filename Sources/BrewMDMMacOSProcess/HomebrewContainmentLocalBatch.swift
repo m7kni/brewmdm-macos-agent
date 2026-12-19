@@ -94,6 +94,9 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         if case .refused(let result) = batch { return result }
         let attempts = batch.attempts
         if let refused = attempts.first(where: { $0.result.localWritesDenied }) { return refused.result }
+        // Policy loss stops the whole batch. Earlier attempts keep their own
+        // recorded results, but cannot replace this retryable stop reason.
+        if let stop = attempts.last?.result, stop.outcome == .policyUnavailableOrCorrupt { return stop }
         let completed: Set<HomebrewContainmentOutcomeV1> = [.executedContained, .executedWithAdmittedDivergence]
         let incomplete = attempts.first { !completed.contains($0.result.outcome) }
         return HomebrewContainmentExecutionResult(

@@ -2217,13 +2217,26 @@ package actor HomebrewContainmentCoordinator:
             references: plan.references
         )
         let admittedCeilings = policy.versionCeilings
-        guard planIsAuthorized(
+        let planAuthorized = planIsAuthorized(
             plan,
             requestedOperation: requestedOperation,
             policy: policy,
             state: preState,
             scheduledReconciliation: scheduledReconciliation
-        ), let initialExecutor = await executorForPlan(plan, policy: policy) else {
+        )
+        guard planAuthorized, let initialExecutor = await executorForPlan(plan, policy: policy) else {
+            // A failed probe exits before the normal second policy read. Use
+            // the current local refusal, never retry or admit the failed plan.
+            if forwardedLocal, planAuthorized, admittedCeilings != nil {
+                let revalidate = policyRevalidation(policy, forwardedLocal: true)
+                do {
+                    try await revalidate()
+                } catch PolicyLaunchGuard.Refusal.localWritesDenied {
+                    return .fleetLocalWritesRefusal
+                } catch {
+                    return HomebrewContainmentExecutionResult(outcome: .policyUnavailableOrCorrupt, report: nil)
+                }
+            }
             return try await record(
                 outcome: .predictedMemberDenied,
                 executionID: executionID,
@@ -2760,9 +2773,12 @@ package actor HomebrewContainmentCoordinator:
             } catch let refusal as PolicyLaunchGuard.Refusal {
                 // No process started. Finish the reserved report rather than
                 // misreporting a policy transition as a failed brew child.
+                // A newly selected ceiling invalidates the old authorisation
+                // but cannot prohibit removing a package.
+                let stale = refusal == .unavailable || (refusal == .localWritesDenied && !forwardedLocal)
+                    || (refusal == .packageDenied && operation == .uninstall)
                 let result = try await record(
-                    outcome: refusal == .unavailable || (refusal == .localWritesDenied && !forwardedLocal)
-                        ? .policyUnavailableOrCorrupt : .targetDenied,
+                    outcome: stale ? .policyUnavailableOrCorrupt : .targetDenied,
                     executionID: executionID, operation: operation, target: target, policy: policy,
                     planDigest: planDigest, preState: preState, reservedReport: reservedReport
                 )
