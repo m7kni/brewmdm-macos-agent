@@ -55,6 +55,18 @@ public struct EnrollmentApprovalOrigin: Equatable, Sendable {
     self.origin = origin
   }
 
+  /// Diagnostic comparison only. Both origins are HTTPS; do not change how
+  /// the request origin or the exact approval URL is validated.
+  func isSeparate(from apiOrigin: EnrollmentOrigin) -> Bool {
+    guard let approval = URLComponents(string: origin),
+      let api = URLComponents(url: apiOrigin.url, resolvingAgainstBaseURL: false),
+      let approvalHost = approval.host,
+      let apiHost = api.host
+    else { return false }
+    return approvalHost.lowercased() != apiHost.lowercased()
+      || (approval.port ?? 443) != (api.port ?? 443)
+  }
+
   /// Whether `text` is this origin's approval page for `locatorCode`. The only
   /// accepted spelling is compared byte for byte, without parsing or decoding:
   /// `String` equality would also accept canonically equivalent characters.
@@ -202,6 +214,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
 {
   case invalidInput
   case terminal
+  case splitOriginInteractiveClaimNotFound
   case cancelled
   case retryable(EnrollmentRetryState)
   case blocked(EnrollmentBlockReason)
@@ -212,6 +225,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
     switch self {
     case .invalidInput: "invalid-input"
     case .terminal: "terminal"
+    case .splitOriginInteractiveClaimNotFound: "split-origin-interactive-claim-not-found"
     case .cancelled: "cancelled"
     case .retryable(let state): "retryable-\(state)"
     case .blocked(let reason): "blocked-\(reason)"

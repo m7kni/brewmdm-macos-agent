@@ -1373,6 +1373,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             return switch transportError {
             case .invalidInput: .enrollmentInvalidInput
             case .terminal: .enrollmentTerminal
+            case .splitOriginInteractiveClaimNotFound: .enrollmentSplitOriginClaimNotFound
             case .cancelled: .cancelled
             case .retryable(.preapproval): .enrollmentRetryablePreapproval
             case .retryable(.completion): .enrollmentRetryableCompletion

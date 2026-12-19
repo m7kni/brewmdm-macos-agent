@@ -115,6 +115,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case enrollmentFailed
     case enrollmentInvalidInput
     case enrollmentTerminal
+    case enrollmentSplitOriginClaimNotFound
     case enrollmentRetryablePreapproval
     case enrollmentRetryableCompletion
     case enrollmentActiveNameConflict
@@ -211,6 +212,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .enrollmentFailed: "enrollment-failed"
         case .enrollmentInvalidInput: "enrollment-invalid-input"
         case .enrollmentTerminal: "enrollment-terminal"
+        case .enrollmentSplitOriginClaimNotFound: "enrollment-split-origin-claim-not-found"
         case .enrollmentRetryablePreapproval: "enrollment-retryable-preapproval"
         case .enrollmentRetryableCompletion: "enrollment-retryable-completion"
         case .enrollmentActiveNameConflict: "enrollment-name-conflict-retire-existing-endpoint"
