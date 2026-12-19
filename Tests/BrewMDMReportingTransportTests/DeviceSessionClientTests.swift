@@ -92,6 +92,9 @@ struct DeviceSessionClientTests {
 
     _ = try? await client.acquireSession()
 
+    let expectedReaderCapabilities = [
+      "local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1", "version-ceilings-enforcement/v1",
+    ]
     let body = try #require(sent.bodies.first)
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(object["readerCapabilities"] as? [String] == expectedReaderCapabilities)
@@ -509,14 +512,12 @@ private let trustedDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
-private let expectedReaderCapabilities = [
-  "local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1", "version-ceilings-enforcement/v1",
-]
+private let expectedReaderCapabilities = ["local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1"]
 
 private func exactCandidateBytes() -> Data {
   let fixture =
     #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","#
-    + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1","version-ceilings-enforcement/v1"],"#
+    + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1"],"#
     + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v6"}"#
   return Data(fixture.utf8)
 }
