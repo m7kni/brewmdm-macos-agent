@@ -234,7 +234,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   }
 
   private struct Pairing: Equatable, Sendable {
-    let occurrenceID: String
+    let selection: DeviceEnrollmentReaderSelectionV1
     let expected: DeviceEnrollmentReaderPairProposalV1
     let canonical: Data
   }
@@ -242,6 +242,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   // Held across both challenge retries and signed submission retries. No
   // preauthorised recovery path can restore or synthesise this authority.
   private var pairing: Pairing?
+  private var hasSelectedProposal = false
   private var phase: Phase
   private let proofBuilder: DeviceIdentityProofBuilder
   private let transport: any EnrollmentHTTPTransport
@@ -385,25 +386,35 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   }
 
   private func currentPairing(_ claim: EnrollmentTrustedClaim) async throws -> Pairing? {
-    guard claim.approvalProvenance == .interactive,
-      let selection = try await transport.verifiedManualSelection(
-        claimID: claim.claimId, claimSecret: claim.claimSecret, instanceID: claim.instanceId,
-        deviceID: claim.deviceId, keyID: claim.keyId
-      )
-    else { return nil }
-    guard EnrollmentTransportCanonicalUUID.validate(selection.occurrenceID),
-      selection.occurrenceID != "00000000-0000-0000-0000-000000000000",
-      unixSeconds() < claim.expiresAt
+    guard claim.approvalProvenance == .interactive else { return nil }
+    // Selection failures are not challenge retries. In particular a missing
+    // route on a device-only origin is never approval for an ordinary claim.
+    guard let response = try? await transport.readerSelection(claimID: claim.claimId, claimSecret: claim.claimSecret),
+      !Task.isCancelled
+    else { throw EnrollmentTransportError.terminal }
+    if response.statusCode == 204, response.body.isEmpty { return nil }
+    guard response.statusCode == 200,
+      let selection = try? DeviceEnrollmentCommitmentProtocolV1.decodeReaderSelection(response.body),
+      selection.claimId == claim.claimId, selection.instanceId == claim.instanceId,
+      selection.deviceId == claim.deviceId, selection.keyId == claim.keyId,
+      unixSeconds() < selection.expiresAt, selection.expiresAt <= claim.expiresAt
     else { throw EnrollmentTransportError.terminal }
     let expected = DeviceEnrollmentReaderPairProposalV1(
       authenticationGeneration: selection.authenticationGeneration, claimId: claim.claimId,
-      deviceId: claim.deviceId, enrolmentId: selection.enrolmentID,
+      deviceId: claim.deviceId, enrolmentId: selection.enrolmentId,
       instanceId: claim.instanceId, keyId: claim.keyId
     )
     return Pairing(
-      occurrenceID: selection.occurrenceID, expected: expected,
+      selection: selection, expected: expected,
       canonical: try DeviceEnrollmentCommitmentProtocolV1.encodePairedProposal(expected)
     )
+  }
+
+  private func selectProposal(_ claim: EnrollmentTrustedClaim) async throws {
+    let selected = try await currentPairing(claim)
+    guard !hasSelectedProposal || pairing == selected else { throw EnrollmentTransportError.terminal }
+    pairing = selected
+    hasSelectedProposal = true
   }
 
   private func recheckPairing(
@@ -412,7 +423,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     guard try await currentPairing(claim) == pairing else { throw EnrollmentTransportError.terminal }
     guard let pairing else { return }
     let now = unixSeconds()
-    guard !Task.isCancelled, envelope.issuedAt <= now, now < envelope.expiresAt else {
+    guard !Task.isCancelled, envelope.issuedAt <= now, now < envelope.expiresAt, now < pairing.selection.expiresAt else {
       throw EnrollmentTransportError.terminal
     }
     try DeviceEnrollmentCommitmentProtocolV1.matchPairedCommitment(
@@ -433,9 +444,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       else {
         throw EnrollmentTransportError.terminal
       }
-      let selected = try await currentPairing(claim)
-      if let pairing, pairing != selected { throw EnrollmentTransportError.terminal }
-      pairing = selected
+      try await selectProposal(claim)
       try validation.recheck()
       if let replay = resumeChallenge {
         resumeChallenge = nil

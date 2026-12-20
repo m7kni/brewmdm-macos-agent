@@ -96,9 +96,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 747a909139a4a16c75170f43f66e1b7cbf2937f0
+          ref: b9f9628880ecf8cb997ad946cd8c864b3a9194be
           fetch-depth: 0
-          path: .private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
+          path: .private-dependencies/protocol-b9f9628880ecf8cb997ad946cd8c864b3a9194be
           ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
           ssh-strict: true
           persist-credentials: false
@@ -117,13 +117,13 @@ jobs:
       - name: Configure immutable dependency mirrors
         shell: bash
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0" rev-parse HEAD)" = \
-            '747a909139a4a16c75170f43f66e1b7cbf2937f0'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-b9f9628880ecf8cb997ad946cd8c864b3a9194be" rev-parse HEAD)" = \
+            'b9f9628880ecf8cb997ad946cd8c864b3a9194be'
           # The pinned agent-core still declares the second origin. Neither URL is fetched.
           for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
             swift package config set-mirror \
               --original "$origin" \
-              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0"
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-b9f9628880ecf8cb997ad946cd8c864b3a9194be"
           done
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2" rev-parse HEAD)" = \
             'a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
@@ -185,7 +185,7 @@ jobs:
       - name: Run focused Swift tests
         shell: bash
         env:
-          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
+          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-b9f9628880ecf8cb997ad946cd8c864b3a9194be
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
           RUN_PATTERN: ${{ inputs.run_pattern }}
         run: |

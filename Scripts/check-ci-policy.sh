@@ -92,7 +92,7 @@ fi
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
-revision='747a909139a4a16c75170f43f66e1b7cbf2937f0'
+revision='b9f9628880ecf8cb997ad946cd8c864b3a9194be'
 core_revision='a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
 
 case "$(sed -n 1p "$workflow")" in

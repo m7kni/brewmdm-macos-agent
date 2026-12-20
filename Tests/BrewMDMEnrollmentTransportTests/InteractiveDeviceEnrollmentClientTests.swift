@@ -567,18 +567,17 @@ actor EnrollmentTestTransport: EnrollmentHTTPTransport {
   private let claimChallengeHandler: ClaimAction
   private let completeEnrollmentHandler: Completion
   private var counts = [0, 0, 0, 0]
-  typealias Selection = (occurrenceID: String, enrolmentID: String, authenticationGeneration: String)
-  var selection: (@Sendable () -> Selection?)?
+  private var selection: (@Sendable () -> ReaderSelectionFixture?)?
 
-  func setSelection(_ provider: @escaping @Sendable () -> Selection?) { selection = provider }
+  func setSelection(_ provider: @escaping @Sendable () -> ReaderSelectionFixture?) { selection = provider }
 
-  func verifiedManualSelection(
-    claimID: String, claimSecret: DeviceClaimSecret, instanceID: String, deviceID: String, keyID: String
-  ) async throws -> Selection? {
-    guard selection != nil else { return nil }
-    #expect([claimID, instanceID, deviceID, keyID] == [testClaimId, testInstanceId, testDeviceId, testKeyId])
-    #expect(claimSecret.withUnsafeBytes { Data($0) } == Data(0..<32))
-    return selection?()
+  func readerSelection(claimID: String, claimSecret: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    if selection != nil {
+      #expect(claimID == testClaimId)
+      #expect(claimSecret.withUnsafeBytes { Data($0) } == Data(0..<32))
+    }
+    guard let record = selection?() else { return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data()) }
+    return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try record.body())
   }
 
   init(

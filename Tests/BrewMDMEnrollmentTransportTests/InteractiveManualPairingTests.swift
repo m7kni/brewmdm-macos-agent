@@ -5,6 +5,21 @@ import Testing
 
 @testable import BrewMDMEnrollmentTransport
 
+struct ReaderSelectionFixture: Sendable {
+  let occurrence: String
+  let enrolment: String
+  let generation: String
+
+  func body() throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+      "schemaId": "urn:brewmdm:protocol:device-enrollment-reader-selection:v1",
+      "instanceId": testInstanceId, "claimId": testClaimId, "deviceId": testDeviceId, "keyId": testKeyId,
+      "occurrenceId": occurrence, "enrolmentId": enrolment, "authenticationGeneration": generation,
+      "expiresAt": 1_785_751_800,
+    ] as [String: Any])
+  }
+}
+
 struct InteractiveManualPairingTests {
   enum Scenario: CaseIterable {
     case retry, wrongDigest, withdrawn, restaged, changedGeneration, expired, ordinary
@@ -59,10 +74,10 @@ struct InteractiveManualPairingTests {
       if scenario == .ordinary { return nil }
       if changed.withLock({ $0 }) {
         if scenario == .withdrawn { return nil }
-        if scenario == .restaged { return (replacement, enrolment, generation) }
-        if scenario == .changedGeneration { return (occurrence, enrolment, replacement) }
+        if scenario == .restaged { return .init(occurrence: replacement, enrolment: enrolment, generation: generation) }
+        if scenario == .changedGeneration { return .init(occurrence: occurrence, enrolment: enrolment, generation: replacement) }
       }
-      return (occurrence, enrolment, generation)
+      return .init(occurrence: occurrence, enrolment: enrolment, generation: generation)
     }
     let client = InteractiveDeviceEnrollmentClient(
       origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
