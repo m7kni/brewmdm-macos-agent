@@ -49,8 +49,8 @@ struct UnboundProductRemovalTests {
         var event = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
         let ready = poll(&event, 1, 10_000)
         try #require(ready == 1)
-        let arguments = String(decoding: reader.availableData, as: UTF8.self)
-            .split(separator: "\n").map(String.init)
+        let input = try #require(String(data: reader.availableData, encoding: .utf8))
+        let arguments = input.split(separator: "\n").map(String.init)
         try #require(BrewMDMInstallLifecycleCommand.parse(arguments) == .uninstall)
 
         let account = DelayedDirectoryAccount()
