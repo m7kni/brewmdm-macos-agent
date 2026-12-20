@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import BrewMDMDaemon
 @testable import BrewMDMServiceLifecycle
@@ -124,11 +125,18 @@ struct UnboundProductRemovalTests {
     }
 }
 
-private final class DelayedDirectoryAccount: BrewMDMServiceAccountSystem, @unchecked Sendable {
-    private var state = BrewMDMServiceAccountRemovalState.exact(userID: 502, groupID: 702, homePresent: true)
-    private var staleDirectoryReads = 2
-    private(set) var deletions: [String] = []
-    private(set) var verified = false
+private final class DelayedDirectoryAccount: BrewMDMServiceAccountSystem {
+    private struct Directory: Sendable {
+        var state = BrewMDMServiceAccountRemovalState.exact(userID: 502, groupID: 702, homePresent: true)
+        var staleDirectoryReads = 2
+        var deletions: [String] = []
+        var verified = false
+    }
+
+    private let directory = Mutex(Directory())
+    private var state: BrewMDMServiceAccountRemovalState { directory.withLock { $0.state } }
+    var deletions: [String] { directory.withLock { $0.deletions } }
+    var verified: Bool { directory.withLock { $0.verified } }
 
     func inspectBrewMDMServiceAccount() throws -> BrewMDMServiceAccountState {
         BrewMDMServiceAccountInspection.state(removalState: state, isInterruptedCreation: { false })
@@ -142,25 +150,33 @@ private final class DelayedDirectoryAccount: BrewMDMServiceAccountSystem, @unche
         try BrewMDMServiceAccountRemoval.perform(
             inspectState: { self.state },
             removeHomeDirectory: { user, group in
-                self.deletions.append("home")
-                self.state = .exact(userID: user, groupID: group, homePresent: false)
+                self.directory.withLock {
+                    $0.deletions.append("home")
+                    $0.state = .exact(userID: user, groupID: group, homePresent: false)
+                }
             },
             removeUserRecord: { _, group in
-                self.deletions.append("user")
-                self.state = .exactGroupOnly(groupID: group)
+                self.directory.withLock {
+                    $0.deletions.append("user")
+                    $0.state = .exactGroupOnly(groupID: group)
+                }
             },
             removeGroupRecord: { _ in
-                self.deletions.append("group")
-                self.state = .absent
+                self.directory.withLock {
+                    $0.deletions.append("group")
+                    $0.state = .absent
+                }
             },
             verifyAbsent: {
                 // POSIX already reports absence. The independent directory
                 // still returns the group on the first two whole-state reads.
-                guard self.state == .absent, self.staleDirectoryReads == 0 else {
-                    self.staleDirectoryReads -= 1
-                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                try self.directory.withLock {
+                    guard $0.state == .absent, $0.staleDirectoryReads == 0 else {
+                        $0.staleDirectoryReads -= 1
+                        throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                    }
+                    $0.verified = true
                 }
-                self.verified = true
             }
         )
     }
