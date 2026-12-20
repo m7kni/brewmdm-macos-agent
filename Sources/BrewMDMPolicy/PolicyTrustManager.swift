@@ -67,6 +67,7 @@ package struct PolicyLaunchGuard: Sendable {
 
 package struct PolicyEnforcementContext: Sendable {
   package let launchGuard: PolicyLaunchGuard
+  package let pinnedTrust: PolicyPinnedTrustV2
   package let evaluator: OfflinePolicyEvaluator
   package let effectiveRevision: UInt64
   package let authenticatedEnvelopeDigest: String
@@ -264,10 +265,9 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
           throw PolicyTrustManagerError.bundleRejected
         }
 
-        // Once this enrolment has a v9 policy, a legacy projection cannot
-        // withdraw it. A withdrawal must be a newer authenticated v9 omission.
-        let v9 = UInt8(effectivePolicyProtocolVersionV9)
-        if current.lastKnownGood?.protocolVersion == v9, candidateLastKnownGood.protocolVersion != v9 {
+        // A legacy projection cannot withdraw a newer reader's terms.
+        if let floor = current.lastKnownGood?.protocolVersion,
+           floor >= UInt8(effectivePolicyProtocolVersionV9), candidateLastKnownGood.protocolVersion < floor {
           throw PolicyTrustManagerError.rollback
         }
 
@@ -316,6 +316,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       }
       return .noChange(try decide(PolicyEnforcementContext(
         launchGuard: launchGuard,
+        pinnedTrust: pinned,
         evaluator: OfflinePolicyEvaluator(lastKnownGood: lastKnownGood),
         effectiveRevision: lastKnownGood.effectiveRevision,
         authenticatedEnvelopeDigest: lastKnownGood.authenticatedEnvelopeDigest,

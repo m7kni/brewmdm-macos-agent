@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMPolicy
 import BrewMDMProtocol
+import Foundation
 
 package enum PolicyRefreshError: String, Error, Equatable, Sendable,
   CustomStringConvertible, CustomDebugStringConvertible
@@ -40,6 +41,13 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   package func refresh(
     authority: PolicyBootstrapAuthority
   ) async throws -> PolicyTrustAcceptance {
+    try await refreshOnline(authority: authority).acceptance
+  }
+
+  /// Only the current network response may supply script authority, never the cache.
+  package func refreshOnline(
+    authority: PolicyBootstrapAuthority
+  ) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
     let manager = PolicyTrustManager(store: store)
     let bootstrapRequirement: PolicyTrustBootstrapRequirement
     do {
@@ -109,7 +117,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
         envelope, metadata: response.policyDelivery, outcome: .applied, reason: nil
       )
       await recordVersionLockReceipt(envelope, outcome: .applied, reason: nil)
-      return acceptance
+      return (acceptance, envelope.originalV11)
     } catch {
       let refreshError = Self.mapManagerError(error)
       switch refreshError {

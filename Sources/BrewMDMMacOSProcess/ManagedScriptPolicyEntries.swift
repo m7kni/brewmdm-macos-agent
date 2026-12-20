@@ -26,6 +26,32 @@ package struct ManagedScriptManifestLimits: Equatable, Sendable {
     package let exitCodes: ClosedRange<UInt64>
     package let signals: ClosedRange<UInt64>
 
+    /// The shipped manifest is compiled into the protocol dependency.
+    package static let pinned = ManagedScriptManifestLimits()
+
+    private init() {
+        typealias Wire = ManagedScriptLimitsV1
+        admin = ManagedScriptPurposeLimits(
+            maximumScripts: Int(Wire.adminScriptsPerPolicy),
+            bodyBytes: Int(Wire.adminBodyMinimumBytes)...Int(Wire.adminBodyUTF8Bytes),
+            timeoutMilliseconds: Wire.adminTimeoutMillisecondsMinimum...Wire.adminTimeoutMillisecondsMaximum,
+            outputBytesPerStream: Int(Wire.adminOutputBytesPerStreamMinimum)...Int(Wire.adminOutputBytesPerStreamMaximum),
+            intervalSeconds: Wire.adminIntervalSecondsMinimum...Wire.adminIntervalSecondsMaximum,
+            outputTextBytes: Int(Wire.adminOutputTextUTF8Bytes), resultIngressBytes: Int(Wire.adminResultIngressBytes)
+        )
+        attribute = ManagedScriptPurposeLimits(
+            maximumScripts: Int(Wire.attributeScriptsPerPolicy),
+            bodyBytes: Int(Wire.attributeBodyMinimumBytes)...Int(Wire.attributeBodyUTF8Bytes),
+            timeoutMilliseconds: Wire.attributeTimeoutMillisecondsMinimum...Wire.attributeTimeoutMillisecondsMaximum,
+            outputBytesPerStream: Int(Wire.attributeOutputBytesPerStreamMinimum)...Int(Wire.attributeOutputBytesPerStreamMaximum),
+            intervalSeconds: Wire.attributeIntervalSecondsMinimum...Wire.attributeIntervalSecondsMaximum,
+            outputTextBytes: Int(Wire.attributeOutputTextUTF8Bytes), resultIngressBytes: Int(Wire.attributeResultIngressBytes)
+        )
+        durationMilliseconds = Wire.durationMillisecondsMinimum...Wire.durationMillisecondsMaximum
+        exitCodes = Wire.exitCodeMinimum...Wire.exitCodeMaximum
+        signals = Wire.signalMinimum...Wire.signalMaximum
+    }
+
     package init(manifest: Data) throws {
         guard let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
               root["$id"] as? String == Self.manifestID,

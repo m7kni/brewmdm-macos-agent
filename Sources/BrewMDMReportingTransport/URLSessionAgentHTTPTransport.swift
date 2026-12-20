@@ -1006,6 +1006,28 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  /// Both messages use the same authenticated route and strict response headers.
+  package func submitManagedScriptResult(
+    _ body: Data, origin: String, instanceID: String, deviceID: String, credential: DeviceSessionCredential
+  ) async throws {
+    let run = try decodeManagedScriptResultV1(body)
+    guard run.instanceId == instanceID, run.deviceId == deviceID,
+          run.purpose == ManagedScriptV1Constants.purposeAdmin else { throw AgentHTTPTransportError.invalidRequest }
+    let response = try await sendScriptReadiness(
+      body: body, bodyLimit: Int(ManagedScriptLimitsV1.adminResultIngressBytes), origin: origin, credential: credential
+    )
+    try StrictCompletionJSON.validate(response.body)
+    guard let reply = try JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+          Set(reply.keys) == ["status", "receipt"], let status = reply["status"] as? String,
+          status == "committed" || status == "replayed",
+          let receipt = reply["receipt"] as? [String: String], Set(receipt.keys) == ["runId", "acceptedAt"],
+          receipt["runId"] == run.runId, let accepted = receipt["acceptedAt"]
+    else { throw AgentHTTPTransportError.invalidResponse }
+    let date = ISO8601DateFormatter()
+    if accepted.contains(".") { date.formatOptions.insert(.withFractionalSeconds) }
+    guard date.date(from: accepted) != nil else { throw AgentHTTPTransportError.invalidResponse }
+  }
+
   func sendScriptReadiness(
     body: Data, bodyLimit: Int, origin: String, credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {

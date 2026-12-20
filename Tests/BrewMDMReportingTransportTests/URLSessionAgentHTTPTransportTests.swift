@@ -98,8 +98,9 @@ struct URLSessionAgentHTTPTransportTests {
     )
     let candidateJSON =
       #"{"deviceId":"\#(deviceID)","keyId":"\#(keyID)","#
-      + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1","version-ceilings-enforcement/v1"],"#
-      + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v6"}"#
+      + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","upgrade-safety-reader/v1","#
+      + #""version-ceilings-enforcement/v1","version-locking-visibility/v1"],"#
+      + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v9"}"#
     let candidate = Data(candidateJSON.utf8)
     // Bind the synthetic challenge to the exact candidate bytes.
     let validChallenge = try JSONSerialization.data(withJSONObject: [
@@ -138,6 +139,45 @@ struct URLSessionAgentHTTPTransportTests {
       let requests = AgentHTTPStubURLProtocol.capturedRequests()
       #expect(requests.map(\.path) == Array(repeating: "/agent/v1/authentication/challenges", count: 2))
       #expect(requests.map(\.body) == [candidate, candidate])
+    }
+  }
+
+  @Test("script result retries post the exact record and require a matching run receipt")
+  func managedScriptResultReplay() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let origin = "https://device.example.invalid"
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: origin)), protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    let instance = "30000000-0000-4000-8000-000000000001"
+    let device = "30000000-0000-4000-8000-000000000002"
+    let run = "40000000-0000-4000-8000-000000000001"
+    let body = Data("""
+      {"schemaId":"urn:brewmdm:protocol:managed-script-result:v1","instanceId":"\(instance)","deviceId":"\(device)",
+       "effectiveRevision":20,"scriptId":"10000000-0000-4000-8000-000000000001","scriptRevision":7,
+       "runId":"\(run)","purpose":"admin","startedAt":1800000001,"durationMilliseconds":25,
+       "outcome":{"kind":"exited","exitCode":0},"stdout":{"maskedText":"fixture","truncated":false},
+       "stderr":{"maskedText":"","truncated":false}}
+      """.utf8)
+    for reply in [device, run] {
+      let receipt = #"{"status":"replayed","receipt":{"runId":"\#(reply)","acceptedAt":"2026-09-06T12:00:00Z"}}"#
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: [
+        "Content-Type": "application/json", "Cache-Control": "no-store",
+      ], bodyChunks: [Data(receipt.utf8)]))
+      do {
+        try await transport.submitManagedScriptResult(
+          body, origin: origin, instanceID: instance, deviceID: device, credential: credential
+        )
+        #expect(reply == run)
+      } catch AgentHTTPTransportError.invalidResponse {
+        #expect(reply != run)
+      }
+      let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+      #expect(request.path == "/agent/v1/scripts/results")
+      #expect(request.method == "POST")
+      #expect(request.body == body)
+      #expect(request.authorization != nil)
     }
   }
 

@@ -9,6 +9,65 @@ import Testing
 
 @Suite("managed script containment")
 struct ManagedScriptContainmentTests {
+    @Test("the accepted online administrator entry runs once and retries its exact evidence after restart")
+    func onlineAdmissionAndRetry() async throws {
+        let directory = try PrivateDirectory(seedLedger: true)
+        let fixture = try await Fixture(scripts: [], ledgerDirectory: directory)
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14)
+        let unrelated = try ManagedScriptOnlineFixture.response(
+            key: P256.Signing.PrivateKey(), issued: start, revision: 14, recurring: false
+        )
+        await #expect(throws: EffectivePolicyProtocolError.invalidSignature) {
+            try await fixture.online(unrelated, now: { start }).runAndDeliver { _ in Issue.record("untrusted signer") }
+        }
+        #expect(try fixture.ledger.records().isEmpty)
+        let identity = "10000000-0000-4000-8000-000000000001"
+        let other = "attribute:" + identity
+        try fixture.ledger.recordStart(of: other, .init(revision: 7, startedAt: start), current: [other])
+        let sent = Evidence()
+        let adapter = fixture.online(original, now: { start })
+        await #expect(throws: ManagedScriptTestError.unavailable) {
+            try await adapter.runAndDeliver { bytes in
+                await sent.append(bytes)
+                throw ManagedScriptTestError.unavailable
+            }
+        }
+        let pending = try #require(try fixture.ledger.pendingResult())
+        let record = try decodeManagedScriptResultV1(pending)
+        #expect(record.purpose == "admin")
+        #expect(record.scriptId == identity)
+        #expect(record.effectiveRevision == 14)
+        #expect(record.outcome.exitCode == 0)
+        #expect(await fixture.runner.ran == [identity])
+        let reopened = try await Fixture(scripts: [], ledgerDirectory: directory, policyStore: fixture.policyStore)
+        let edited = try await fixture.policyStore.publishOnline(issued: start, revision: 15, recurring: true)
+        try await reopened.online(edited, now: { start + 600 }).runAndDeliver { await sent.append($0) }
+        #expect(await sent.values == [pending, pending])
+        #expect(try reopened.ledger.pendingResult() == nil)
+        #expect(await reopened.runner.ran.isEmpty)
+        #expect(try reopened.ledger.records()[other]?.revision == 7)
+        await #expect(throws: ManagedScriptPolicyError.invalidEntry) {
+            try await adapter.runAndDeliver { _ in Issue.record("stale policy produced evidence") }
+        }
+    }
+
+    @Test("exclusive expiry after durable reservation prevents final admission")
+    func onlineExpiryAtAdmission() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14)
+        let adapter = fixture.online(original, now: {
+            (try? fixture.ledger.records().isEmpty) == true ? start : start + 3600
+        })
+        await #expect(throws: EffectivePolicyProtocolError.invalidTrust) {
+            try await adapter.runAndDeliver { _ in Issue.record("expired policy produced evidence") }
+        }
+        #expect(try fixture.ledger.records()["admin:10000000-0000-4000-8000-000000000001"]?.once == true)
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.pendingResult() == nil)
+    }
+
     @Test("a script that never started is due")
     func firstRunIsDue() {
         #expect(ManagedScriptSchedule.once.isDue(revision: 1, lastStart: nil, now: 0))
@@ -719,6 +778,17 @@ private struct Fixture: Sendable {
         plan = ManagedScriptRunPlan(authority: authority, ledger: ledger, runner: executionRunner ?? runner, now: { 1000 })
     }
 
+    func online(_ bytes: Data, now: @escaping @Sendable () -> UInt64) -> ManagedScriptContainmentAdapter {
+        let source = ManagedScriptOnlineAuthority(
+            original: bytes, instanceID: "20000000-0000-4000-8000-000000000002",
+            deviceID: "30000000-0000-4000-8000-000000000003", now: now, checkBinding: {}
+        )
+        return ManagedScriptContainmentAdapter(
+            invocationGate: gate(), coordinator: coordinator,
+            plan: ManagedScriptRunPlan(authority: source, ledger: ledger, runner: runner, now: now)
+        )
+    }
+
     func gate() -> DarwinHomebrewContainmentInvocationGate {
         DarwinHomebrewContainmentInvocationGate(
             testDirectory: gateDirectory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
@@ -737,6 +807,11 @@ private struct Fixture: Sendable {
         ).runDueScripts { await results.append($0) }
         return await results.values
     }
+}
+
+private actor Evidence {
+    private(set) var values: [Data] = []
+    func append(_ body: Data) { values.append(body) }
 }
 
 private actor Results {
@@ -964,7 +1039,7 @@ private enum Publication: Sendable {
 }
 
 /// Each operation reopens the real store. Publish between transactions, never
-/// inside a decision. Only the script projection is synthetic on this pin.
+/// inside a decision. Online tests publish a complete signed v11 envelope.
 private actor FixturePolicyStore: PolicyTrustStore {
     @TaskLocal static var inTransaction = false
     nonisolated let authority: PolicyBootstrapAuthority
@@ -988,6 +1063,14 @@ private actor FixturePolicyStore: PolicyTrustStore {
         DarwinAtomicPolicyTrustStore(
             testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
         )
+    }
+
+    func publishOnline(issued: UInt64, revision: UInt64, recurring: Bool = false) async throws -> Data {
+        let bytes = try ManagedScriptOnlineFixture.response(key: key, issued: issued, revision: revision, recurring: recurring)
+        let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
+        let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)
+        try #require(accepted == .accepted)
+        return bytes
     }
 
     func publish(revision: UInt64) async throws {

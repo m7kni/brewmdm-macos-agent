@@ -396,6 +396,10 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 policyRefresher: policyRefresher,
                 policyProvider: policyProvider,
+                scripts: ManagedScriptDaemonCycle(
+                    custodian: custodian, bindingStore: bindingStore, keyProvider: keyProvider,
+                    gate: invocationGate, coordinator: coordinator, now: Self.unixSeconds
+                ),
                 upgradeSafetyDrainer: upgradeSafetyCoordinator,
                 logger: logger
             ),
@@ -985,7 +989,7 @@ package struct HomebrewRemoteTargetBindingProvider:
 
 private struct HomebrewRemotePolicyProvider:
     HomebrewContainmentRemotePolicyIdentityProviding,
-    HomebrewPolicyEnforcementContextProviding,
+    ScriptAdmissionProviding,
     Sendable
 {
     let store: DarwinAtomicPolicyTrustStore
@@ -1005,6 +1009,16 @@ private struct HomebrewRemotePolicyProvider:
         let binding = try checkedBinding(verifyingWith: publicKey)
         return try await PolicyTrustManager(store: store).enforcementContext(
             authority: try binding.policyBootstrapAuthority()
+        )
+    }
+
+    func withAcceptedHead<Result: Sendable>(
+        _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
+    ) async throws -> Result {
+        let key = try await devicePublicKey()
+        let binding = try checkedBinding(verifyingWith: key)
+        return try await PolicyTrustManager(store: store).withEnforcementContext(
+            authority: try binding.policyBootstrapAuthority(), decide
         )
     }
 
@@ -1051,6 +1065,10 @@ package struct HomebrewRemotePolicyRefresher:
     }
 
     func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
+        try await refreshOnline().acceptance
+    }
+
+    func refreshOnline() async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
         let binding = try bindingStore.read(
             verifyingWith: try await signingKey.publicKeyX963()
@@ -1075,25 +1093,6 @@ package struct HomebrewRemotePolicyRefresher:
             store: store,
             acknowledgementReporter: acknowledgementReporter,
             versionLockReceiptReporter: versionLockReceiptReporter
-        ).refresh(authority: try binding.policyBootstrapAuthority())
-    }
-}
-
-private struct HomebrewRemotePolicyConvergenceRefresher:
-    HomebrewRemotePolicyConvergenceRefreshing, Sendable
-{
-    let policyRefresher: HomebrewRemotePolicyRefresher
-    let policyProvider: HomebrewRemotePolicyProvider
-    let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
-    let logger: any BrewMDMEndpointLogging
-
-    func refresh() async {
-        guard (try? await policyRefresher.refreshAndReturnAcceptance()) == .accepted else {
-            return
-        }
-        if let policy = try? await policyProvider.enforcementContext() {
-            await upgradeSafetyDrainer.syncPolicy(policy)
-        }
-        logger.record(.init(component: .daemon, event: .policyConverged))
+        ).refreshOnline(authority: try binding.policyBootstrapAuthority())
     }
 }

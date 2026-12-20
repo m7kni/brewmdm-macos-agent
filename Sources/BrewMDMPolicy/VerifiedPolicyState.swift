@@ -182,6 +182,16 @@ package enum VerifiedPolicyStateCodec {
     ) throws -> VerifiedPolicyState {
         try validatePinnedTrust(pinnedTrust)
         let envelope = candidate.envelope
+        if candidate.protocolVersion == UInt8(ScriptAuthorityV3.protocolVersion) {
+            guard let raw = candidate.originalV11,
+                  let now = UInt64(exactly: Date().timeIntervalSince1970.rounded(.down))
+            else { throw VerifiedPolicyStateCodecError.invalidState }
+            let authenticated = try EffectivePolicyProtocolV11.authenticate(
+                raw, capabilities: ScriptAuthorityV3.readerSet, pinned: pinnedTrust, now: now
+            )
+            guard authenticated.identity.authenticatedEnvelopeDigest == digest(candidate.authenticatedEnvelopeBytes)
+            else { throw VerifiedPolicyStateCodecError.invalidState }
+        }
         guard envelope.instanceId == pinnedTrust.instanceId,
               envelope.deviceId == pinnedTrust.deviceId,
               envelope.signingKeyEpoch == pinnedTrust.policyKeyEpoch,
@@ -200,9 +210,9 @@ package enum VerifiedPolicyStateCodec {
             canonicalPayloadDigest: digest(candidate.canonicalPayloadBytes),
             protocolVersion: candidate.protocolVersion,
             payload: envelope.payload,
-            localHomebrewWrites: candidate.v9Envelope?.payload.localHomebrewWrites,
-            versionCeilings: candidate.v9Envelope?.payload.versionCeilings,
-            v9VersionLockAssignment: candidate.v9Envelope?.payload.versionLockAssignment
+            localHomebrewWrites: candidate.v11Payload?.localHomebrewWrites ?? candidate.v9Envelope?.payload.localHomebrewWrites,
+            versionCeilings: candidate.v11Payload?.versionCeilings ?? candidate.v9Envelope?.payload.versionCeilings,
+            v9VersionLockAssignment: candidate.v11Payload?.versionLockAssignment ?? candidate.v9Envelope?.payload.versionLockAssignment
         )
         let state = VerifiedPolicyState.lastKnownGood(
             VerifiedPinnedPolicyTrust(pinnedTrust),
@@ -262,7 +272,7 @@ package enum VerifiedPolicyStateCodec {
             trust = value
             lastKnownGood = cached
             switch cached.protocolVersion {
-            case 2, 3, UInt8(effectivePolicyProtocolVersionV9): variant = cached.protocolVersion
+            case 2, 3, UInt8(effectivePolicyProtocolVersionV9), UInt8(ScriptAuthorityV3.protocolVersion): variant = cached.protocolVersion
             default: throw VerifiedPolicyStateCodecError.invalidState
             }
         }
@@ -321,7 +331,7 @@ package enum VerifiedPolicyStateCodec {
         let expectedTags: [UInt8]
         switch variant {
         case 1: expectedTags = trustOnlyTags
-        case 2, 3, UInt8(effectivePolicyProtocolVersionV9): expectedTags = lastKnownGoodTags
+        case 2, 3, UInt8(effectivePolicyProtocolVersionV9), UInt8(ScriptAuthorityV3.protocolVersion): expectedTags = lastKnownGoodTags
         default: throw VerifiedPolicyStateCodecError.malformedRecord
         }
         guard Int(bytes[9]) == expectedTags.count else {
@@ -399,7 +409,7 @@ package enum VerifiedPolicyStateCodec {
                     payload: projected.payload,
                     localHomebrewWrites: projected.localHomebrewWrites,
                     versionCeilings: projected.versionCeilings,
-                    v9VersionLockAssignment: variant == UInt8(effectivePolicyProtocolVersionV9)
+                    v9VersionLockAssignment: variant >= UInt8(effectivePolicyProtocolVersionV9)
                         ? projected.versionLockAssignment : nil
                 )
             )
@@ -452,7 +462,7 @@ package enum VerifiedPolicyStateCodec {
             from: lastKnownGood.canonicalPayloadBytes, protocolVersion: lastKnownGood.protocolVersion,
             v9Capabilities: v9Capabilities
         )
-        let v9Assignment = lastKnownGood.protocolVersion == UInt8(effectivePolicyProtocolVersionV9)
+        let v9Assignment = lastKnownGood.protocolVersion >= UInt8(effectivePolicyProtocolVersionV9)
             ? projected.versionLockAssignment : nil
         guard projected.payload == lastKnownGood.payload,
               projected.localHomebrewWrites == lastKnownGood.localHomebrewWrites,
@@ -518,7 +528,8 @@ package enum VerifiedPolicyStateCodec {
         let signatures = try validateCanonicalSignatures(
             Data(bytes[signatureOffset...]), cachedPolicySigningEpoch: identity.signingKeyEpoch
         )
-        guard let signature = signatures.last,
+        guard coordinates.version != UInt8(ScriptAuthorityV3.protocolVersion) || signatures.count == 1,
+              let signature = signatures.last,
               signature.epoch == identity.signingKeyEpoch,
               try verify(
                 publicKey: identity.rootPublicKey,

@@ -597,6 +597,46 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("daemon drains the same result after a lost receipt only under the current session")
+    func daemonManagedScriptResultRetry() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-results.example.invalid")
+        let custodian = fixture.custodian
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let script = "10000000-0000-4000-8000-000000000001"
+        let replay = "admin:" + script
+        try ledger.recordStart(of: replay, .init(revision: 7, startedAt: 1800000001, once: true), current: [replay])
+        let body = Data("""
+            {"schemaId":"urn:brewmdm:protocol:managed-script-result:v1","instanceId":"\(fixture.enrolled.instanceID)",
+             "deviceId":"\(fixture.enrolled.deviceID)","effectiveRevision":20,"scriptId":"\(script)","scriptRevision":7,
+             "runId":"40000000-0000-4000-8000-000000000001","purpose":"admin","startedAt":1800000001,
+             "durationMilliseconds":25,"outcome":{"kind":"exited","exitCode":0},
+             "stdout":{"maskedText":"fixture","truncated":false},"stderr":{"maskedText":"","truncated":false}}
+            """.utf8)
+        try ledger.replacePendingResult(expected: nil, with: body)
+        ResultRetryURLFixture.requests.withLock { $0 = [] }
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
+        )
+        let ready = try await ManagedScriptDaemonCycle.Ready(
+            ledger: fixture.ledger(expected: ack.publicationID), workspace: fixture.directory.directory.path,
+            binding: fixture.enrolled, publicKey: fixture.signingKey.publicKeyX963(), transport: transport,
+            credential: custodian.acquireSession(), custodian: custodian
+        )
+        let gate = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: fixture.directory.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        await #expect(throws: AgentHTTPTransportError.transportFailed) { try await ready.retryPending(gate: gate) }
+        #expect(try ledger.pendingResult() == body)
+        try await ready.retryPending(gate: gate)
+        #expect(try ledger.pendingResult() == nil)
+        #expect(ResultRetryURLFixture.requests.withLock { $0 } == [body, body])
+        await custodian.releaseEstablishedSession()
+        await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) { try await ready.send(body) }
+        #expect(ResultRetryURLFixture.requests.withLock { $0 } == [body, body])
+    }
+
     @Test("passive bootstrap validates the acknowledged publication, even after a late pending write")
     func passiveScriptBootstrapRejectsLatePublication() async throws {
         let fixture = try await ScriptBootstrapFixture()
@@ -1915,6 +1955,33 @@ private enum ScriptBootstrapRefusalScenario: CaseIterable, Equatable, Sendable {
     }
 }
 
+private final class ResultRetryURLFixture: URLProtocol {
+    static let requests = Mutex<[Data]>([])
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let body = scriptRequestBody(request)
+        let count = Self.requests.withLock { $0.append(body); return $0.count }
+        guard count == 2, let url = request.url, url.path == "/agent/v1/scripts/results",
+              request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") != nil,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+            return
+        }
+        let reply = """
+            {"status":"replayed","receipt":{"runId":"40000000-0000-4000-8000-000000000001",
+            "acceptedAt":"2026-09-06T12:00:00Z"}}
+            """
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// Isolated URLSession responder for the last await on each refusal path.
 private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
     typealias Reply = @Sendable ([String: String]) throws -> [String: String]
@@ -1938,7 +2005,7 @@ private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
 
     override func startLoading() {
         do {
-            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: requestBody())
+            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: scriptRequestBody(request))
             guard let fields = envelope["scriptReadiness"], let operation = fields["operation"],
                   let url = request.url, url.path == "/agent/v1/scripts/results", request.httpMethod == "POST",
                   let response = HTTPURLResponse(
@@ -1962,19 +2029,19 @@ private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
     }
 
     override func stopLoading() {}
+}
 
-    private func requestBody() -> Data {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var body = Data()
-        var buffer = [UInt8](repeating: 0, count: 1_024)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count > 0 else { return body }
-            body.append(contentsOf: buffer.prefix(count))
-        }
+private func scriptRequestBody(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var body = Data()
+    var buffer = [UInt8](repeating: 0, count: 1_024)
+    while true {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        guard count > 0 else { return body }
+        body.append(contentsOf: buffer.prefix(count))
     }
 }
 
