@@ -102,6 +102,18 @@ no compiles, no typechecks, no full-repo lint, and no local-load or concurrency 
 tests, Docker (`linux-neutral`), macOS checks (`installer`, `packaging`, `swift-test`),
 building, signing, notarising, deploying and any lab-host action stay with hosted CI and the root.
 
-Use the shared landing rules for CI waits and main. When red proof is required, run it in hosted CI. Local runs cannot replace it.
+Use the shared landing rules for CI waits and main. When red proof is required, run it in hosted CI via `red-proof.yml`. Local runs cannot replace it.
 
 Re-sync per run.md plus: dependency repins (the protocol and agent-core pins).
+
+## Focused red proof
+
+Run hosted Swift red proofs (and focused fix replays) without queueing the full `ci.yml` Swift matrix:
+
+```sh
+gh workflow run red-proof.yml -f ref="$sha" -f run_pattern="$filter" [-f variant=test]
+```
+
+- `ref`: pushed branch, tag, or commit SHA to check out and test.
+- `run_pattern`: `swift test --filter` pattern (test target, class, or method); fails if 0 tests execute.
+- `variant`: optional `BREWMDM_BUILD_VARIANT` (`test` or `production`, default `test`).

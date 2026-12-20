@@ -92,8 +92,64 @@ fi
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
+revision='747a909139a4a16c75170f43f66e1b7cbf2937f0'
+core_revision='a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
 
 case "$(sed -n 1p "$workflow")" in
+  'name: Focused Swift red-proof')
+    test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 2 || fail
+    test "$(grep -Fxc 'permissions: {}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      contents: read' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
+    test "$(sed -n '/^on:/,/^permissions:/p' "$workflow" | grep -Ec '^  [A-Za-z_]+:')" -eq 1 || fail
+    test "$(grep -Fxc '  workflow_dispatch:' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '  group: red-proof-${{ github.run_id }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '  cancel-in-progress: false' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: macos-pool' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 3 || fail
+    test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
+    test "$(grep -Fxc '        run: just reclaim-disk' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "          ref: $core_revision" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          fetch-depth: 0' "$workflow")" -eq 2 || fail
+    test "$(grep -Fxc "          path: .private-dependencies/protocol-$revision" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          ssh-strict: true' "$workflow")" -eq 2 || fail
+    test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 2 || fail
+    test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 3 || fail
+    test "$(grep -Fxc "            '$revision'" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "          for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'trusted-main' "$workflow")" -eq 0 || fail
+    test "$(grep -Fxc '          trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          if test -n "${ZOOMIES_CACHE_DIR:-}"; then' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            cache_root=$ZOOMIES_CACHE_DIR' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            cache_root=$HOME' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            --scratch-path "$SWIFTPM_SCRATCH_PATH" \' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            --disable-dependency-cache \' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'swift test executed 0 tests' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]*(BREWMDM_BUILD_VARIANT|INPUT_REF|INPUT_RUN_PATTERN|INPUT_VARIANT|ref|RUN_PATTERN): \$\{\{ inputs\.' "$workflow")" -eq "$(grep -Fc '${{ inputs.' "$workflow")" || fail
+    reclaim_line=$(grep -nF '        run: just reclaim-disk' "$workflow" | head -n 1 | cut -d: -f1)
+    protocol_line=$(grep -nF '      - name: Check out private protocol dependency' "$workflow" | head -n 1 | cut -d: -f1)
+    test -n "$reclaim_line" && test -n "$protocol_line" && test "$reclaim_line" -lt "$protocol_line" || fail
+    if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
+    echo 'private dependency CI policy passed'
+    exit 0
+    ;;
   'name: PR metadata')
     test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 5 || fail
     test "$(grep -Fxc '  contents: read' "$workflow")" -eq 1 || fail
@@ -164,8 +220,6 @@ case "$(sed -n 1p "$workflow")" in
   *) fail ;;
 esac
 
-revision='747a909139a4a16c75170f43f66e1b7cbf2937f0'
-core_revision='a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
 swiftpm_scratch_path='          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
 swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"'
 reclaim_disk_step='        run: just reclaim-disk'

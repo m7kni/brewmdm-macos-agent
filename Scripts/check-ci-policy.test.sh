@@ -16,6 +16,7 @@ expect_failure() {
   package_skeleton=${3:-}
   justfile=${4:-}
   if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow" || \
+      cmp -s "$repo_root/.github/workflows/red-proof.yml" "$workflow" || \
       cmp -s "$repo_root/.github/workflows/trigger-docs-sync.yml" "$workflow"; } && \
       { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
       { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
@@ -511,6 +512,41 @@ done
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/jobs:\n/jobs:\n  extra:\n    runs-on: brewmdm-signing\n    steps:\n      - run: true\n/' "$temporary_root/ci.yml"
 expect_failure ci-job-on-signing-runner "$temporary_root/ci.yml"
+
+# The focused red-proof runner dispatches arbitrary refs, so it keeps isolated scratch, pinned
+# dependencies, zero-test rejection and env-only input passing.
+red_proof="$repo_root/.github/workflows/red-proof.yml"
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/^  workflow_dispatch:\n/  pull_request:\n  workflow_dispatch:\n/m' "$temporary_root/red-proof.yml"
+expect_failure red-proof-pull-request-trigger "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/trust_namespace="isolated-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"/trust_namespace=trusted-main/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-uses-trusted-main-scratch "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/ --filter "\$RUN_PATTERN"/ --filter "\x24{{ inputs.run_pattern }}"/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-raw-input-in-run "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/747a909139a4a16c75170f43f66e1b7cbf2937f0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-changed-protocol-revision "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-changed-agent-core-revision "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/            --disable-dependency-cache \\\n//' "$temporary_root/red-proof.yml"
+expect_failure red-proof-drops-disable-dependency-cache "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/swift test executed 0 tests/skipped check/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-drops-zero-test-check "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/      contents: read/      contents: write/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-write-permission "$temporary_root/red-proof.yml"
 
 # The docs sync job holds an OIDC token: no pull request trigger, no repository code.
 docs_sync="$repo_root/.github/workflows/trigger-docs-sync.yml"

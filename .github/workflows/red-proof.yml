@@ -1,0 +1,230 @@
+name: Focused Swift red-proof
+
+# Lightweight workflow_dispatch runner for hosted Swift red proofs and focused test replays against
+# a pushed branch, tag, or commit SHA without running the full CI matrix.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git branch, tag, or commit SHA to check out and test
+        required: true
+        type: string
+      run_pattern:
+        description: Swift test --filter pattern (e.g. a test target or test class/method name)
+        required: true
+        type: string
+      variant:
+        description: BREWMDM_BUILD_VARIANT for the test run
+        required: false
+        type: choice
+        default: test
+        options:
+          - test
+          - production
+
+permissions: {}
+
+concurrency:
+  group: red-proof-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  red-proof:
+    name: Focused Swift tests
+    runs-on: macos-pool
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      BREWMDM_BUILD_VARIANT: ${{ inputs.variant || 'test' }}
+    steps:
+      - name: Validate inputs
+        shell: bash
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_RUN_PATTERN: ${{ inputs.run_pattern }}
+          INPUT_VARIANT: ${{ inputs.variant || 'test' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$INPUT_REF" == *..* ]] || [[ "$INPUT_REF" == */ ]]; then
+            echo "::error::Invalid ref: must be a safe branch, tag, or commit SHA"
+            exit 1
+          fi
+          if [[ ! "$INPUT_RUN_PATTERN" =~ [^[:space:]] ]] || [[ "$INPUT_RUN_PATTERN" == -* ]] || [[ "$INPUT_RUN_PATTERN" == *$'\n'* || "$INPUT_RUN_PATTERN" == *$'\r'* ]]; then
+            echo "::error::Invalid run_pattern: must be non-empty, not start with '-', and contain no newlines"
+            exit 1
+          fi
+          case "$INPUT_VARIANT" in
+            test|production) ;;
+            *)
+              echo "::error::Invalid variant: must be test or production"
+              exit 1
+              ;;
+          esac
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      - name: Assert macOS 27 floor
+        shell: bash
+        run: |
+          macos_version=$(/usr/bin/sw_vers -productVersion)
+          macos_major=${macos_version%%.*}
+          case "$macos_major" in
+            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;
+            *) echo '::error::macOS 27 or later is required for BrewMDM Swift tests.'; exit 1 ;;
+          esac
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.60.0'
+
+      - name: Reclaim named runner disk and preflight capacity
+        shell: bash
+        run: just reclaim-disk
+
+      - name: Check out private protocol dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m7kni/brewmdm-protocol
+          ref: 747a909139a4a16c75170f43f66e1b7cbf2937f0
+          fetch-depth: 0
+          path: .private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
+          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Check out private agent-core dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m7kni/brewmdm-agent-core
+          ref: a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2
+          fetch-depth: 0
+          path: .private-dependencies/agent-core-a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2
+          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
+          ssh-strict: true
+          persist-credentials: false
+
+      - name: Configure immutable dependency mirrors
+        shell: bash
+        run: |
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0" rev-parse HEAD)" = \
+            '747a909139a4a16c75170f43f66e1b7cbf2937f0'
+          # The pinned agent-core still declares the second origin. Neither URL is fetched.
+          for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
+            swift package config set-mirror \
+              --original "$origin" \
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0"
+          done
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2" rev-parse HEAD)" = \
+            'a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
+          swift package config set-mirror \
+            --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2"
+
+      - name: Resolve stable SwiftPM scratch path
+        id: swiftpm-scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_slot=${RUNNER_NAME%-*}
+          case "$cache_slot" in
+            ''|*[!A-Za-z0-9._-]*) exit 1 ;;
+          esac
+          case "$RUNNER_NAME" in
+            "$cache_slot"-[0-9]*|zoomies-*) ;;
+            *) exit 1 ;;
+          esac
+          test -n "${HOME:-}"
+          if test -n "${ZOOMIES_CACHE_DIR:-}"; then
+            cache_root=$ZOOMIES_CACHE_DIR
+            zoomies_cache_dir_used=true
+          else
+            cache_root=$HOME
+            zoomies_cache_dir_used=false
+          fi
+          case "$BREWMDM_BUILD_VARIANT" in
+            test|production) ;;
+            *) exit 1 ;;
+          esac
+          # Every workflow_dispatch run checks out an arbitrary ref while GITHUB_REF stays main,
+          # so keep each run in its own isolated scratch namespace.
+          trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"
+          if test -e "$scratch_path"; then
+            scratch_path_preexisted=true
+            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '{print $1}')
+          else
+            scratch_path_preexisted=false
+            scratch_path_entry_count=0
+            scratch_path_disk_size_kib=0
+          fi
+          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"
+          mkdir -p "$scratch_path"
+          printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
+
+      - name: Record toolchain and platform
+        shell: bash
+        run: |
+          sw_vers
+          uname -m
+          test "$(uname -m)" = arm64
+          swift --version
+
+      - name: Run focused Swift tests
+        shell: bash
+        env:
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
+          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
+          RUN_PATTERN: ${{ inputs.run_pattern }}
+        run: |
+          set -euo pipefail
+          log="$(mktemp "${TMPDIR:-/tmp}/brewmdm-red-proof.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          set +e
+          Scripts/run-swift-test-with-progress.sh swift test --no-parallel \
+            --filter "$RUN_PATTERN" \
+            --scratch-path "$SWIFTPM_SCRATCH_PATH" \
+            --disable-dependency-cache \
+            2>&1 | tee "$log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          python3 -I - "$log" "$test_status" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          output = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+          test_status = int(sys.argv[2])
+          xctest = sum(
+              int(m.group(1))
+              for m in re.finditer(r"Executed (\d+) tests?, with \d+ failures?", output)
+          )
+          swift_testing = sum(
+              int(m.group(1))
+              for m in re.finditer(
+                  r"Test run with (\d+) tests?(?: in \d+ suites?)? (?:passed|failed)",
+                  output,
+              )
+          )
+          if xctest == 0 and swift_testing == 0:
+              if test_status == 0:
+                  print(
+                      "::error::swift test executed 0 tests for the supplied run_pattern",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              sys.exit(test_status)
+          sys.exit(test_status)
+          PY
