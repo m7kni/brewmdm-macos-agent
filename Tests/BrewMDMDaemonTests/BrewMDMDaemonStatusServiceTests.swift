@@ -65,6 +65,28 @@ struct BrewMDMDaemonStatusServiceTests {
         #expect(call.timeout == BrewMDMDaemonDiagnosticsLogLimits.maximumReadSeconds)
     }
 
+    @Test("device diagnostics keep local Homebrew command attribution without operands or output")
+    func localHomebrewAttributionInDiagnostics() throws {
+        let runner = RecordingLogRunner(output: Data("""
+            event=containment-terminal disposition=executed-contained local-command=update
+            event=containment-terminal disposition=completed local-command=upgrade-all
+            event=containment-terminal stage=admission disposition=denied local-command=install target=fixture-tool
+            event=containment-terminal disposition=failed local-command=fixture-tool stdout=fixture-output
+            event=containment-terminal disposition=failed local-command=--fixture-flag
+            event=operation-terminal disposition=succeeded local-command=update
+            """.utf8))
+        let excerpt = try #require(reader(runner: runner).diagnosticsLog())
+        let expected = """
+            event=containment-terminal disposition=executed-contained local-command=update
+            event=containment-terminal disposition=completed local-command=upgrade-all
+            event=containment-terminal stage=admission disposition=denied local-command=install
+            event=containment-terminal disposition=failed
+            event=containment-terminal disposition=failed
+            event=operation-terminal disposition=succeeded
+            """
+        #expect(excerpt.text == expected, "Local Homebrew command attribution missing or unmasked in device diagnostics")
+    }
+
     @Test("a runner that overshoots the byte bound still cannot produce an oversize excerpt")
     func overshootIsCapped() throws {
         let runner = RecordingLogRunner(
