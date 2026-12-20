@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMLogging
 import BrewMDMMacOSProcess
+import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMXPC
 import CryptoKit
@@ -595,6 +596,36 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 1)
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a session invalidated after reservation cannot cross final script admission")
+    func daemonManagedScriptInvalidation() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-results.example.invalid")
+        let custodian = fixture.custodian
+        let session = try await custodian.acquireSession()
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let policy = try await ScriptConvergenceFixture(directory: fixture.directory.directory.path, binding: fixture.enrolled) {
+            if try !ledger.records().isEmpty { await custodian.invalidateSession(rejectedCredential: session) }
+        }
+        let manager = PolicyTrustManager(store: policy.store)
+        _ = try await manager.accept(TolerantEffectivePolicyEnvelope.decode(policy.response))
+        let cycle = policy.cycle(custodian: custodian, disk: fixture.directory.store, keys: KeyProviderFixture(fixture.signingKey))
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
+        )
+        // A regular file cannot serve as a workspace, even on an incorrectly configured host.
+        let ready = try await ManagedScriptDaemonCycle.Ready(
+            ledger: ledger, workspace: fixture.directory.v4URL.path, binding: fixture.enrolled,
+            publicKey: fixture.signingKey.publicKeyX963(), transport: transport, credential: session, custodian: custodian
+        )
+        await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
+            try await cycle.run(original: policy.response, ready: ready)
+        }
+        #expect(await custodian.hasActiveSession() == false)
+        #expect(try ledger.records()["admin:10000000-0000-4000-8000-000000000001"]?.revision == 7)
+        #expect(try ledger.pendingResult() == nil, "invalidated session reached the script runner")
     }
 
     @Test("daemon drains the same result after a lost receipt only under the current session")
