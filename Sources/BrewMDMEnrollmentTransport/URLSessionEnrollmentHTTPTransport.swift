@@ -5,6 +5,7 @@ import Synchronization
 
 struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
   private static let claimsPath = "/agent/v1/enrollment/claims"
+  private static let selectionPath = "/agent/v1/enrollment/reader-selection"
   private static let challengesPath = "/agent/v1/enrollment/challenges"
   private static let completionPath = "/agent/v1/enrollment/complete"
   private static let preauthorisedPreparePath =
@@ -81,6 +82,13 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
     )
   }
 
+  func readerSelection(claimID: String, claimSecret: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    try await send(
+      body: Data("{}".utf8), path: Self.selectionPath,
+      claimAuthority: ClaimAuthority(id: claimID, secret: claimSecret), idempotencyKey: nil
+    )
+  }
+
   func claimChallenge(
     body: Data,
     claimID: String,
@@ -149,6 +157,9 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
     request.timeoutInterval = 30
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
+    if path == Self.selectionPath {
+      request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    }
     if let idempotencyKey {
       request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
     }
@@ -170,6 +181,9 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
       do {
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else {
+          throw EnrollmentHTTPTransportError.invalidResponse
+        }
+        if path == Self.selectionPath, response.statusCode == 200, response.mimeType?.lowercased() != "application/json" {
           throw EnrollmentHTTPTransportError.invalidResponse
         }
         if response.expectedContentLength > Self.bodyLimit {

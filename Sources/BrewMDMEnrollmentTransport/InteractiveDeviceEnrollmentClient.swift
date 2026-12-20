@@ -233,6 +233,16 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     case completed(EnrollmentResult)
   }
 
+  private struct Pairing: Equatable, Sendable {
+    let selection: DeviceEnrollmentReaderSelectionV1
+    let expected: DeviceEnrollmentReaderPairProposalV1
+    let canonical: Data
+  }
+
+  // Held across both challenge retries and signed submission retries. No
+  // preauthorised recovery path can restore or synthesise this authority.
+  private var pairing: Pairing?
+  private var hasSelectedProposal = false
   private var phase: Phase
   private let proofBuilder: DeviceIdentityProofBuilder
   private let transport: any EnrollmentHTTPTransport
@@ -375,19 +385,79 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
   }
 
+  private struct AwaitingOwnerDecision: Error {}
+
+  private func currentPairing(_ claim: EnrollmentTrustedClaim) async throws -> Pairing? {
+    guard claim.approvalProvenance == .interactive else { return nil }
+    // Selection failures are not challenge retries. In particular a missing
+    // route on a device-only origin is never approval for an ordinary claim.
+    guard let response = try? await transport.readerSelection(claimID: claim.claimId, claimSecret: claim.claimSecret),
+      !Task.isCancelled
+    else { throw EnrollmentTransportError.terminal }
+    // The server also refuses a live claim while the Owner is deciding.
+    // Before the first selection only, keep the same locator and let the
+    // daemon back off. A refusal never permits a proposal or a downgrade.
+    if response.statusCode == 403, !hasSelectedProposal, unixSeconds() < claim.expiresAt {
+      throw AwaitingOwnerDecision()
+    }
+    if response.statusCode == 204, response.body.isEmpty { return nil }
+    guard response.statusCode == 200,
+      let selection = try? DeviceEnrollmentCommitmentProtocolV1.decodeReaderSelection(response.body),
+      selection.claimId == claim.claimId, selection.instanceId == claim.instanceId,
+      selection.deviceId == claim.deviceId, selection.keyId == claim.keyId,
+      unixSeconds() < selection.expiresAt, selection.expiresAt <= claim.expiresAt
+    else { throw EnrollmentTransportError.terminal }
+    let expected = DeviceEnrollmentReaderPairProposalV1(
+      authenticationGeneration: selection.authenticationGeneration, claimId: claim.claimId,
+      deviceId: claim.deviceId, enrolmentId: selection.enrolmentId,
+      instanceId: claim.instanceId, keyId: claim.keyId
+    )
+    return Pairing(
+      selection: selection, expected: expected,
+      canonical: try DeviceEnrollmentCommitmentProtocolV1.encodePairedProposal(expected)
+    )
+  }
+
+  private func selectProposal(_ claim: EnrollmentTrustedClaim) async throws {
+    let selected = try await currentPairing(claim)
+    guard !hasSelectedProposal || pairing == selected else { throw EnrollmentTransportError.terminal }
+    pairing = selected
+    hasSelectedProposal = true
+  }
+
+  private func recheckPairing(
+    _ claim: EnrollmentTrustedClaim, envelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
+  ) async throws {
+    guard try await currentPairing(claim) == pairing else { throw EnrollmentTransportError.terminal }
+    guard let pairing else { return }
+    let now = unixSeconds()
+    guard !Task.isCancelled, envelope.issuedAt <= now, now < envelope.expiresAt, now < pairing.selection.expiresAt else {
+      throw EnrollmentTransportError.terminal
+    }
+    try DeviceEnrollmentCommitmentProtocolV1.matchPairedCommitment(
+      pairing.canonical, envelope: envelope, expected: pairing.expected
+    )
+  }
+
+  private func validatedPlatformPrefix() throws -> EnrollmentPlatformPrefixValidation {
+    let validation = try platformPrefixValidator.beginValidation()
+    let decodedProposal = try DeviceEnrollmentCommitmentProtocolV1
+      .decodePlatformPrefixProposal(validation.canonicalProposal)
+    guard validation.canonicalProposal == (try validation.binding.canonicalProposalData()),
+      decodedProposal.platform == validation.binding.platform,
+      decodedProposal.homebrewPrefix == validation.binding.homebrewPrefix
+    else {
+      throw EnrollmentTransportError.terminal
+    }
+    return validation
+  }
+
   private func startCompletion(claim: EnrollmentTrustedClaim) async throws -> EnrollmentResult {
     let challengeResponse: EnrollmentHTTPResponse
     let validation: EnrollmentPlatformPrefixValidation
     do {
-      validation = try platformPrefixValidator.beginValidation()
-      let decodedProposal = try DeviceEnrollmentCommitmentProtocolV1
-        .decodePlatformPrefixProposal(validation.canonicalProposal)
-      guard validation.canonicalProposal == (try validation.binding.canonicalProposalData()),
-        decodedProposal.platform == validation.binding.platform,
-        decodedProposal.homebrewPrefix == validation.binding.homebrewPrefix
-      else {
-        throw EnrollmentTransportError.terminal
-      }
+      validation = try validatedPlatformPrefix()
+      try await selectProposal(claim)
       try validation.recheck()
       if let replay = resumeChallenge {
         resumeChallenge = nil
@@ -397,9 +467,10 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           body: replay
         )
       } else {
-        let proposal = resumeChallengeRequest ?? validation.canonicalProposal
+        let canonical = pairing?.canonical ?? validation.canonicalProposal
+        let proposal = resumeChallengeRequest ?? canonical
         resumeChallengeRequest = nil
-        guard proposal == validation.canonicalProposal else {
+        guard proposal == canonical else {
           throw EnrollmentTransportError.terminal
         }
         try commitTransition(
@@ -413,6 +484,9 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           claimSecret: claim.claimSecret
         )
       }
+    } catch is AwaitingOwnerDecision {
+      phase = .awaitingCompletion(claim)
+      throw EnrollmentTransportError.retryable(.completion)
     } catch let error as EnrollmentHTTPTransportError {
       switch error {
       case .cancelledPreDispatch:
@@ -463,6 +537,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         claim: claim,
         validation: validation
       )
+      try await recheckPairing(claim, envelope: envelope)
       try validation.recheck()
       let submission = try await makeCommitmentSubmission(
         envelope: envelope,
@@ -498,6 +573,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     replay: CompletionReplay
   ) async throws -> EnrollmentResult {
     do {
+      try await recheckPairing(claim, envelope: replay.envelope)
       try replay.validation.recheck()
     } catch {
       phase = .terminal
@@ -604,7 +680,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       let issuedAt = (value["issuedAt"] as? NSNumber)?.uint64Value,
       let expiresAt = (value["expiresAt"] as? NSNumber)?.uint64Value,
       let bodyDigest = value["bodyDigest"] as? String,
-      bodyDigest == Self.digest(validation.canonicalProposal)
+      bodyDigest == Self.digest(pairing?.canonical ?? validation.canonicalProposal)
     else {
       throw EnrollmentTransportError.terminal
     }

@@ -64,7 +64,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: interactiveCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -222,7 +222,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: interactiveCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -269,7 +269,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: interactiveCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -352,7 +352,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "not-reissued")
+          body: interactiveCompletionResponse(credentialState: "not-reissued")
         )
       }
     )
@@ -418,7 +418,7 @@ struct InteractiveDeviceEnrollmentClientTests {
         return EnrollmentHTTPResponse(
           statusCode: 200,
           retryAfter: nil,
-          body: completionResponse(credentialState: "issued")
+          body: interactiveCompletionResponse(credentialState: "issued")
         )
       }
     )
@@ -567,6 +567,18 @@ actor EnrollmentTestTransport: EnrollmentHTTPTransport {
   private let claimChallengeHandler: ClaimAction
   private let completeEnrollmentHandler: Completion
   private var counts = [0, 0, 0, 0]
+  private var selection: (@Sendable () -> ReaderSelectionFixture?)?
+
+  func setSelection(_ provider: @escaping @Sendable () -> ReaderSelectionFixture?) { selection = provider }
+
+  func readerSelection(claimID: String, claimSecret: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    if selection != nil {
+      #expect(claimID == testClaimId)
+      #expect(claimSecret.withUnsafeBytes { Data($0) } == Data(0..<32))
+    }
+    guard let record = selection?() else { return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data()) }
+    return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try record.body())
+  }
 
   init(
     createClaim: @escaping CreateClaim,
@@ -884,7 +896,7 @@ private let unexpectedCompletion: EnrollmentTestTransport.Completion = { _, _, _
   return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
 }
 
-private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
+func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "interactive-claim-created",
@@ -935,7 +947,7 @@ func challengeResponse(
     ], options: [.sortedKeys])
 }
 
-private func completionResponse(credentialState: String) -> Data {
+func interactiveCompletionResponse(credentialState: String) -> Data {
   let receipt: [String: Any] = [
     "instanceId": testInstanceId,
     "claimId": testClaimId,
@@ -984,7 +996,7 @@ private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSign
   )
 }
 
-private func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
+func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
   DeviceEnrollmentCommitmentSignedEnvelopeV1(
     instanceId: testInstanceId,
     challenge: completionChallenge,
@@ -1006,7 +1018,7 @@ private let macOSPlatformPrefix = try! EnrollmentPlatformPrefixBinding(
   homebrewPrefix: "/opt/homebrew"
 )
 
-private let canonicalMacOSProposal = Data(
+let canonicalMacOSProposal = Data(
   #"{"homebrewPrefix":"/opt/homebrew","platform":"macos"}"#.utf8
 )
 
@@ -1025,7 +1037,7 @@ struct TopologyOmittingPlatformPrefixValidator:
   }
 }
 
-private func assertCommitmentProof(
+func assertCommitmentProof(
   _ body: Data,
   publicKey: String,
   expectedEnvelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
