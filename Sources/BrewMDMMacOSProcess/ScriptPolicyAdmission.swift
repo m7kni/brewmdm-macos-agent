@@ -27,8 +27,9 @@ package struct ScriptPolicyAdmission: Sendable {
     }
 
     package func apply(
-        onlineResponse: Data, gate: any HomebrewContainmentInvocationGating,
-        coordinator: HomebrewContainmentCoordinator, now: @escaping @Sendable () -> UInt64,
+        onlineResponse: Data,
+        containment: (gate: any HomebrewContainmentInvocationGating, coordinator: HomebrewContainmentCoordinator),
+        now: @escaping @Sendable () -> UInt64,
         checkBinding: @escaping @Sendable () throws -> Void, send: @Sendable (Data) async throws -> Void
     ) async throws {
         let bounds = ManagedScriptManifestLimits.pinned.admin
@@ -45,7 +46,7 @@ package struct ScriptPolicyAdmission: Sendable {
             now: now
         )
         try await ManagedScriptContainmentAdapter(
-            invocationGate: gate, coordinator: coordinator, plan: plan
+            invocationGate: containment.gate, coordinator: containment.coordinator, plan: plan
         ).runAndDeliver(send: send)
     }
 

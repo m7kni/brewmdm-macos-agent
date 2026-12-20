@@ -110,7 +110,7 @@ struct ScriptPolicyConvergence: Sendable {
     func run(original: Data, ready: Ready) async throws {
         try await custodian.requireCurrentReportingSession(ready.credential, binding: ready.binding)
         try await ready.admission.apply(
-            onlineResponse: original, gate: gate, coordinator: coordinator, now: now,
+            onlineResponse: original, containment: (gate, coordinator), now: now,
             checkBinding: {
                 guard try bindingStore.read(verifyingWith: ready.publicKey) == ready.binding else {
                     throw ScriptReplayBootstrapError.refused
