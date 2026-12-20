@@ -394,7 +394,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             runner: adapter,
             command: Self.makeCommandAssembly(client: client, custodian: custodian),
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
-                policyRefresher: policyRefresher,
+                refreshOnline: policyRefresher.refreshOnline,
                 policyProvider: policyProvider,
                 scripts: ManagedScriptDaemonCycle(
                     custodian: custodian, bindingStore: bindingStore, keyProvider: keyProvider,
@@ -1065,10 +1065,10 @@ package struct HomebrewRemotePolicyRefresher:
     }
 
     func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
-        try await refreshOnline().acceptance
+        try await refreshOnline(scriptSession: nil).acceptance
     }
 
-    func refreshOnline() async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
+    func refreshOnline(scriptSession: DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
         let binding = try bindingStore.read(
             verifyingWith: try await signingKey.publicKeyX963()
@@ -1093,6 +1093,6 @@ package struct HomebrewRemotePolicyRefresher:
             store: store,
             acknowledgementReporter: acknowledgementReporter,
             versionLockReceiptReporter: versionLockReceiptReporter
-        ).refreshOnline(authority: try binding.policyBootstrapAuthority())
+        ).refreshOnline(authority: try binding.policyBootstrapAuthority(), scriptSession: scriptSession)
     }
 }

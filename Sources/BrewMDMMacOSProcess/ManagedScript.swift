@@ -306,7 +306,7 @@ package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
     private let deviceID: String
     private let now: @Sendable () -> UInt64
 
-    private let checkBinding: @Sendable () throws -> Void
+    let checkBinding: @Sendable () throws -> Void
 
     package init(
         original: Data, instanceID: String, deviceID: String, now: @escaping @Sendable () -> UInt64,

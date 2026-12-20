@@ -6,7 +6,7 @@ import BrewMDMReportingTransport
 import Foundation
 
 struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
-    let policyRefresher: HomebrewRemotePolicyRefresher
+    let refreshOnline: @Sendable (DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?)
     let policyProvider: any HomebrewPolicyEnforcementContextProviding
     let scripts: ManagedScriptDaemonCycle
     let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
@@ -15,7 +15,7 @@ struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergence
     func refresh() async {
         // Failed evidence delivery must not block ordinary enforcement or authorise cached work.
         let ready = try? await scripts.prepare()
-        guard let online = try? await policyRefresher.refreshOnline() else { return }
+        guard let online = try? await refreshOnline(ready?.credential) else { return }
         if online.acceptance == .accepted {
             if let policy = try? await policyProvider.enforcementContext() {
                 await upgradeSafetyDrainer.syncPolicy(policy)
@@ -37,6 +37,7 @@ struct ManagedScriptDaemonCycle: Sendable {
     let gate: any HomebrewContainmentInvocationGating
     let coordinator: HomebrewContainmentCoordinator
     let now: @Sendable () -> UInt64
+    var makeTransport: @Sendable (URL) throws -> URLSessionAgentHTTPTransport = { try URLSessionAgentHTTPTransport(baseOrigin: $0) }
 
     struct Ready: Sendable {
         let ledger: DarwinManagedScriptRunLedger
@@ -46,6 +47,22 @@ struct ManagedScriptDaemonCycle: Sendable {
         let transport: URLSessionAgentHTTPTransport
         let credential: DeviceSessionCredential
         let custodian: BrewMDMEnrollmentCustodian
+        let checkSession: @Sendable () throws -> Void
+
+        init(ledger: DarwinManagedScriptRunLedger, workspace: String, binding: BrewMDMEnrollmentBinding,
+             publicKey: Data, transport: URLSessionAgentHTTPTransport, credential: DeviceSessionCredential,
+             custodian: BrewMDMEnrollmentCustodian) {
+            self.ledger = ledger
+            self.workspace = workspace
+            self.binding = binding
+            self.publicKey = publicKey
+            self.transport = transport
+            self.credential = credential
+            self.custodian = custodian
+            // Capture before the online refresh. A 401 and replacement session
+            // may refresh ordinary policy but cannot authorise this cycle's run.
+            checkSession = custodian.scriptSessionCheck(for: credential)
+        }
 
         func retryPending(gate: any HomebrewContainmentInvocationGating) async throws {
             try await ledger.deliverPending(gate: gate) { try await send($0) }
@@ -67,7 +84,7 @@ struct ManagedScriptDaemonCycle: Sendable {
         }
         let context = try await custodian.verifiedReportingContext()
         let binding = context.binding
-        let transport = try URLSessionAgentHTTPTransport(baseOrigin: context.origin)
+        let transport = try makeTransport(context.origin)
         let session = try await custodian.acquireSession()
         try await custodian.requireCurrentReportingSession(session, binding: binding)
         let ack = try await custodian.reconcileScriptReplayBootstrap(
@@ -109,6 +126,7 @@ struct ManagedScriptDaemonCycle: Sendable {
             guard try bindingStore.read(verifyingWith: ready.publicKey) == ready.binding else {
                 throw ScriptReplayBootstrapError.refused
             }
+            try ready.checkSession()
         }
         let plan = ManagedScriptRunPlan(
             authority: authority, ledger: ready.ledger,

@@ -598,6 +598,52 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("production convergence admits a signed assignment and retries only the recorded non-root refusal")
+    func daemonManagedScriptConvergence() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-convergence.example.invalid")
+        let custodian = fixture.custodian
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let directory = fixture.directory.directory
+        // The actual runner must refuse even when CI happens to run as the service user.
+        try Data().write(to: directory.appending(path: "managed-script-workspaces"))
+        let policy = try await ScriptConvergenceFixture(directory: directory.path, binding: fixture.enrolled)
+        ScriptConvergenceHTTP.exchange.withLock { $0 = .init(policy: policy.response, publication: ack.publicationID) }
+        defer { ScriptConvergenceHTTP.exchange.withLock { $0 = nil } }
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ScriptConvergenceHTTP.self]
+        )
+        var scripts = policy.cycle(custodian: custodian, disk: fixture.directory.store, keys: KeyProviderFixture(fixture.signingKey))
+        scripts.makeTransport = { _ in transport }
+        let client = PolicyRefreshClient(sessionAcquirer: custodian, transport: transport, store: policy.store)
+        let authority = try fixture.enrolled.policyBootstrapAuthority()
+        let convergence = HomebrewRemotePolicyConvergenceRefresher(
+            refreshOnline: { try await client.refreshOnline(authority: authority, scriptSession: $0) },
+            policyProvider: policy, scripts: scripts, upgradeSafetyDrainer: NoUpgradeSafetyDrainer(),
+            logger: BrewMDMDiscardingEndpointLogger()
+        )
+        await convergence.refresh()
+        let pending = try #require(try ledger.pendingResult())
+        let record = try decodeManagedScriptResultV1(pending)
+        #expect(record.effectiveRevision == 14)
+        #expect(record.purpose == "admin")
+        #expect(record.outcome.kind == "refused")
+        #expect(record.outcome.reason == "containment-unavailable")
+        await convergence.refresh()
+        let exchange = try #require(ScriptConvergenceHTTP.exchange.withLock { $0 })
+        #expect(exchange.results == [pending, pending])
+        let results = "/agent/v1/scripts/results"
+        let effective = "/agent/v1/policy/effective"
+        #expect(exchange.paths == [results, effective, results, results, results, effective])
+        #expect(try ledger.pendingResult() == nil)
+        #expect(try ledger.records()["admin:" + record.scriptId]?.revision == 7)
+        let unrelated = try credential(0x77)
+        let mismatch = try await client.refreshOnline(authority: authority, scriptSession: unrelated)
+        #expect(mismatch.acceptance == .idempotent)
+        #expect(mismatch.originalV11 == nil)
+    }
+
     @Test("a session invalidated after reservation cannot cross final script admission")
     func daemonManagedScriptInvalidation() async throws {
         let fixture = try await ScriptBootstrapFixture(origin: "https://script-results.example.invalid")
@@ -2062,7 +2108,7 @@ private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
     override func stopLoading() {}
 }
 
-private func scriptRequestBody(_ request: URLRequest) -> Data {
+func scriptRequestBody(_ request: URLRequest) -> Data {
     if let body = request.httpBody { return body }
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open()

@@ -100,6 +100,9 @@ package struct ManagedScriptRunPlan: Sendable {
             guard try ledger.records()[candidate.replayKey] == reservation else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
+            // Verification and ledger I/O can outlast the authenticated session.
+            // Recheck synchronously, still under the accepted-head transaction.
+            try (authority as? ManagedScriptOnlineAuthority)?.checkBinding()
             try Task.checkCancellation()
             let instant = now()
             guard instant >= startedAt, candidate.admits(at: instant) else {

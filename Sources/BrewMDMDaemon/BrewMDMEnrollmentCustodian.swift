@@ -8,6 +8,7 @@ import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
 import Foundation
+import Synchronization
 
 // The custodian deliberately keeps its single authority state machine in one source file.
 // swiftlint:disable file_length
@@ -589,11 +590,29 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private var attemptedManagedEnrollment = false
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
+    // The synchronous policy transaction cannot await this actor. Revoke its
+    // observation before changing a session, including on release or remint.
+    private nonisolated let scriptSession = Mutex<(identity: ObjectIdentifier, generation: UUID)?>(nil)
+
+    nonisolated func scriptSessionCheck(for credential: DeviceSessionCredential) -> @Sendable () throws -> Void {
+        let generation = scriptSession.withLock { active in
+            active?.identity == ObjectIdentifier(credential) ? active?.generation : nil
+        }
+        return { [self] in
+            try scriptSession.withLock { active in
+                guard let generation, active?.generation == generation else {
+                    throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
+                }
+            }
+        }
+    }
+
     /// Cached across every consumer. `didSet` keeps the freshness stamp attached
     /// to the credential rather than to the several places that assign it, so a
     /// new assignment site cannot forget to stamp one and silently reintroduce
     /// an ageless cache.
     private var activeSession: DeviceSessionCredential? {
+        willSet { scriptSession.withLock { $0 = nil } }
         didSet {
             activeSessionLastHandedOutAt = activeSession == nil ? nil : now()
             scriptBootstrapGeneration = nil
@@ -607,6 +626,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     ) {
         activeSession = credential
         activeSessionBinding = binding
+        scriptSession.withLock { $0 = (ObjectIdentifier(credential), UUID()) }
     }
 
     /// Refuse a read if the bound origin, enrolment or exact bearer has changed.

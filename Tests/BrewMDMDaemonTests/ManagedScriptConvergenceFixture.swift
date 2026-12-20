@@ -5,6 +5,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 @testable import BrewMDMDaemon
 
 /// Exercise the real accepted-head transaction, moving the session just before
@@ -87,5 +88,56 @@ struct ScriptConvergenceFixture: ScriptAdmissionProviding {
         )
         return ManagedScriptDaemonCycle(custodian: custodian, bindingStore: disk, keyProvider: keys,
                                         gate: gate, coordinator: coordinator, now: Self.now)
+    }
+}
+
+/// An eligible server loses the first result receipt. No requests leave URLSession.
+final class ScriptConvergenceHTTP: URLProtocol {
+    struct Exchange: Sendable {
+        let policy: Data
+        let publication: String
+        var results: [Data] = []
+        var paths: [String] = []
+    }
+
+    static let exchange = Mutex<Exchange?>(nil)
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        do {
+            guard let url = request.url, request.value(forHTTPHeaderField: "Authorization") != nil,
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])
+            else { throw URLError(.badServerResponse) }
+            let body = scriptRequestBody(request)
+            let reply = try Self.exchange.withLock { state -> Data in
+                guard let current = state else { throw URLError(.badServerResponse) }
+                state?.paths.append(url.path)
+                if request.httpMethod == "GET", url.path == "/agent/v1/policy/effective" { return current.policy }
+                guard request.httpMethod == "POST", url.path == "/agent/v1/scripts/results" else {
+                    throw URLError(.badServerResponse)
+                }
+                if var fields = (try? JSONDecoder().decode([String: [String: String]].self, from: body))?["scriptReadiness"] {
+                    guard fields.removeValue(forKey: "operation") == "inspect" else { throw URLError(.badServerResponse) }
+                    fields["state"] = "eligible"
+                    fields["inspectionId"] = "50000000-0000-4000-8000-000000000001"
+                    fields["publicationId"] = current.publication
+                    return try JSONEncoder().encode(["scriptReadiness": fields])
+                }
+                let result = try decodeManagedScriptResultV1(body)
+                state?.results.append(body)
+                if current.results.isEmpty { throw URLError(.resourceUnavailable) }
+                return Data("""
+                    {"status":"replayed","receipt":{"runId":"\(result.runId)","acceptedAt":"2026-09-06T12:00:00Z"}}
+                    """.utf8)
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: reply)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
     }
 }
