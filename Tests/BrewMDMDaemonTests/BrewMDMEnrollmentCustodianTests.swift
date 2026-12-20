@@ -705,7 +705,7 @@ struct BrewMDMEnrollmentCustodianTests {
         let gate = DarwinHomebrewContainmentInvocationGate(
             testDirectory: fixture.directory.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
         )
-        let foreign = String(decoding: body, as: UTF8.self).replacingOccurrences(
+        let foreign = try #require(String(bytes: body, encoding: .utf8)).replacingOccurrences(
             of: fixture.enrolled.deviceID, with: "50000000-0000-4000-8000-000000000002"
         )
         await #expect(throws: ManagedScriptPolicyError.invalidEntry) { try await ready.send(Data(foreign.utf8)) }
