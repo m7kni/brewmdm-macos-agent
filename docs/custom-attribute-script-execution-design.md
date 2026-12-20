@@ -6,30 +6,22 @@ This is the design for script-based custom attributes
 ([macos-agent#90](https://github.com/m7kni/brewmdm-macos-agent/issues/90)) and
 admin scripts
 ([macos-agent#288](https://github.com/m7kni/brewmdm-macos-agent/issues/288)).
-No script runs today. The agent-side runtime is built but nothing mounts it (see
-"Runtime built so far"). Both features share one runtime, one authority and one
-result model. They differ only in their limits and in where the result goes.
+The library includes containment and result encoding, but the shipped daemon
+does not run these scripts. The two purposes share a runtime and an authority,
+not a destination for their results.
 
-The protocol cut exists: script entries in the signed effective-policy document
-(effective policy v6, managed script entry v2), the result record and the limits
-manifest. It adds no new signing purpose. No script runs until the agent accepts
-that policy version, which needs a repin and reader capability negotiation (see
-"What mounting it needs"). This replaces the earlier design, which had a
-dedicated script-signing authority and structural network denial; git history
-holds it.
+The agent pins the [script authority contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-16-script-authority.md):
+managed script v3 entries in signed effective policy v11, negotiated with
+`managed-scripts-reader/v3`. There is no new signing purpose. A pin is not a
+reader: the shipped agent does not accept that policy or advertise the scripts
+capability. The bounded result record is already implemented in the library.
 
 ## One non-root runtime
 
 - A script runs through the containment coordinator as the `brewmdm` service
   account. Attribute scripts and admin scripts take the same path.
-- The signed entry names the context. An attribute script names the service
-  account. An administrator script names root through the containment
-  coordinator (the publisher's default) or the signed-in user. The coordinator
-  runs as the service account and has no route to either, so both are refused
-  and reported as `containment-unavailable`. Neither falls back to the service
-  account or another session. A route to root or to the signed-in user is a new
-  privilege path: it waits for the owner's decision in
-  [control-plane#2938](https://github.com/m7kni/brewmdm-control-plane/issues/2938).
+- The current signed contract names the service account. The coordinator has
+  no route to root or to the signed-in user.
 - Nothing runs as root. The root helper signs and does nothing else: it never
   verifies, launches or signs for a script, and execution never calls it.
 - The feature adds no new privilege path and no new Mach service.
@@ -59,11 +51,10 @@ the script and the processes it started before the result is recorded.
 
 ## Results
 
-- An attribute script's output is parsed as the definition's result type. The
-  parsed value becomes the device's attribute value and is usable in dynamic
-  groups and export.
-- Only a run that exits zero with its whole output has a value. Space around
-  the output is trimmed. A string is the rest, within the protocol's value
+- The agent parses masked stdout into the signed definition's result type. The
+  receiver reads the typed scalar, not the captured streams.
+- Only a run that exits zero with neither stream truncated has a value. Space
+  around the output is trimmed. A string is the rest, within the protocol's value
   bound and with no control character except tab and line feed. An integer is
   one plain decimal number within the protocol's magnitude. A boolean is
   `true` or `false` in any case. A date-time is a whole-second RFC 3339 time
@@ -71,54 +62,42 @@ the script and the processes it started before the result is recorded.
   shortened, rounded or guessed.
 - A string that holds U+FFFD has no value. The runner hands over masked text, in
   which that character stands for bytes that were not UTF-8.
-- When the values together exceed the report's size bound, the longest strings
-  are reported as missing until the rest fit.
-- The script's signed result type and the delivered definition's type must be
-  the same. Output collected under another type is not used.
-- The collector discards output from an earlier script revision when the
-  revision changes, so a value never outlives the script that produced it.
-- An attribute value stays data. It never becomes a path, a command, an
-  identifier or an input to policy, admission or trust decisions.
-- An admin script's output, exit code and duration are captured within the
-  limits and shown per device. Secrets are masked by key, not by value.
-- Failures are recorded as what they are. A refused run (for example, a script
-  that is not in the current verified policy or an interpreter that is not
-  present) is reported as refused. A non-zero exit, a timeout and truncated
-  output are each reported as such. Without a usable value, the values record
-  carries JSON `null` for unknown. None of these outcomes becomes an empty or
-  default value.
+- An admin result stays separate per-device evidence. It never supplies an
+  attribute attempt, even if its output would parse as the right type.
+- Current values can be used as data in dynamic groups, export and supported
+  profile variables. They never become paths, commands, executable identifiers
+  or inputs to trust, admission or authorisation.
 
-## Current reporter
+## Observation replay and revocation
 
-Today the agent collects no attribute values. The reporter in
-`Sources/BrewMDMReportingTransport/CustomAttributeReportClient.swift` accepts
-run outputs, but the daemon passes it none. It therefore reports `null` for
-every delivered definition and never evaluates its name, and
-`Tests/BrewMDMReportingTransportTests/CustomAttributeDataOnlyValuesTests.swift`
-pins that. JSON `null` means the attribute value is unknown. It does not say
-whether a collector ran or why it has no usable value. In dynamic groups, an
-unknown value matches neither `present` nor `absent` and is not compared as a
-value such as boolean `false`.
+A script-backed attempt belongs to the authenticated device result channel,
+not the standalone values channel. The result's original `startedAt` is the
+attempt time, not its receipt time. A retry with the same run ID and identical
+bytes returns the original receipt without applying the result again. A
+conflicting result for that run ID is rejected.
 
-`CustomAttributeRunOutput` and the reporter already apply the parsing, type and
-size rules above. They know no script revision, so the revision rule is the
-collector's. They are data only: they hold no script and start no process. These
-must be settled before a collector feeds them:
+A new attempt can update inventory only while the exact signed policy issuance,
+script revision, definition and type still match. A newer policy head, expiry
+or a replaced or withdrawn script can make a result ineligible. Rejected or
+older results cannot replace a value or mark it stale. Publishing a new script
+revision or retiring a script marks its previous values stale without waiting
+for a result.
 
-- The values record has no room for the reason a value is missing, so the result
-  record of the protocol cut must carry it: refused, failed, timed out,
-  truncated, unparseable or dropped for size.
-- The values record has one collection time, which the reporter sets when it
-  publishes, and a run output carries no time. Output that is sent again would
-  look fresh. Each value needs the time its run completed, which the protocol
-  cut must carry.
-- The reporter sends a value for every delivered definition each time it
-  publishes. The collector must keep its newest output durably, or a daemon
-  restart would replace a good value with `null` until the next run.
+A newly accepted failed attempt records the reason, such as a non-zero exit,
+timeout or truncation. It marks any last good value stale without changing its
+original observation time. Without a last good value, the value is unknown.
+Neither stale nor unknown is a current value for group or profile evaluation.
+See the [observation contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-14-custom-attribute-observations.md)
+for the result-v1 vocabulary. Its policy projection is v6-only; the current
+server checks policy v11 without converting it to v6.
 
-The current protocol cannot carry a script.
-`protocol/schema/custom-attributes.v1.schema.json` defines only definitions
-and values, with no executable field.
+## Standalone values
+
+The [standalone reporter](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMReportingTransport/CustomAttributeReportClient.swift)
+still reports `null` for delivered definitions because the daemon supplies no
+outputs to it. This is an unknown value, not a script failure or a new scripted
+observation. It never evaluates a definition's name. Do not publish a scripted
+attempt a second time through this channel.
 
 ## Runtime built so far
 
@@ -154,17 +133,15 @@ constructs them:
   the manifest's bytes and has no defaults.
 - The runner holds each run to the signed timeout, to the millisecond, and to
   the signed per-stream output bound, never looser than its own limits.
-- `ManagedScriptResultRecordV1` encodes the result record from the masked,
-  capped streams and refuses a record outside the manifest bounds. It omits the
-  attribute member. `ManagedScriptAttributeFeed` hands an attribute run's
-  output to the values reporter only while the policy revision is current and
-  that policy still authorises the same script revision, attribute and type.
+- `ManagedScriptResultRecordV1` encodes bounded evidence. A complete successful
+  attribute run can carry a typed scalar or an unparseable reason. Other runs
+  carry outcome evidence but no attribute member. `ManagedScriptAttributeFeed`
+  is an unmounted helper, not a path from script results to the standalone
+  reporter.
 
-A start counts whatever follows it, so a run that was interrupted, refused or
-cancelled after it was recorded is not repeated by itself. A new script revision
-makes the script due again. The ledger remembers the last start of every script
-in the policy and of the 256 most recently started withdrawn ones, so a script
-that is withdrawn for longer than that and returns can run once more.
+A recorded start is distinct from a result receipt. Withdrawing a script does
+not erase its recorded start. The local ledger refuses new starts rather than
+freeing space by discarding replay history.
 
 A script runs as the service account, with no isolation from it:
 
@@ -186,25 +163,13 @@ A script runs as the service account, with no isolation from it:
 
 Only an Owner may author a script for that reason.
 
-## What mounting it needs
+## Evidence before release
 
-1. Repin the protocol to a revision with the managed script contexts. Agent core
-   pins the same protocol package, so it must repin and tag first.
-2. Accept effective policy v6 in the policy trust store, only after the device
-   can advertise `managed-scripts-reader/v2`. The protocol's reader capability
-   encoder accepts no such value yet. Then implement
-   `ManagedScriptAuthorityReading` over the verified v6 payload with
-   `ManagedScriptPolicyEntries`, and ship the limits manifest's bounds to the
-   agent.
-3. Construct the runner, ledger and adapter in the daemon, with the workspace
-   and ledger in the service-account home. The ledger's files are already in
-   `Installer/uninstall-owned-set.v1.tsv`; add the workspace directory. Allow
-   the composition file in `runtimeStaysInTheContainmentLibrary`.
-4. Keep each result record durably, with its run identifier, and report it over
-   the authenticated device transport once the control plane has a result route.
-5. Add the control-plane half: an Owner-only authoring page and its audit event,
-   delivery in the signed policy, the result route and the per-device result
-   view.
+The library encoder and the control-plane receipt route can be checked
+separately. Neither proves that a shipped agent reads a signed policy and
+reports the resulting observation. Before claiming end-to-end support, check
+that exchange with a released test agent, including a failed run, an identical
+retry and a late result after the script changes or is withdrawn.
 
 ## Disposition
 
