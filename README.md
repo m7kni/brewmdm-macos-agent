@@ -1,51 +1,78 @@
-# BrewMDM macOS Agent
+# BrewMDM macOS agent - Homebrew device agent for Apple Silicon
 
-This repository contains unreleased Apache-2.0-licensed development
-code for the native BrewMDM endpoint on Apple Silicon Macs. It is not yet a
-distributed product.
+[![CI](https://github.com/m7kni/brewmdm-macos-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/m7kni/brewmdm-macos-agent/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-003f40)](LICENSE)
+[![Swift 6.2](https://img.shields.io/badge/Swift-6.2-003f40)](Package.swift)
+[![Platform: Apple Silicon macOS 27+](https://img.shields.io/badge/macOS-27%2B%20Apple%20Silicon-003f40)](#supported-development-matrix)
+[![Website: brewmdm.app](https://img.shields.io/badge/site-brewmdm.app-003f40)](https://brewmdm.app)
 
-## What it is
+Native Swift device agent for [BrewMDM](https://brewmdm.app) on Apple Silicon Macs. It collects Homebrew inventory, enforces signed policy through a non-root containment boundary and reports compliance state to a self-hosted BrewMDM control plane.
 
-The endpoint is a set of cooperating processes with separated authority:
+> **Pre-release development code:** This repository holds unreleased Apache-2.0-licensed source code. BrewMDM is not yet a distributed product - there is no published installer package, release download or `brew install` distribution.
 
-- a non-root daemon that enrols the device, holds its session in memory,
-  collects Homebrew inventory, applies signed policy and reports results;
-- a containment executor that runs the bounded Homebrew operations policy
-  admits, as the non-root service account;
-- a root helper that signs and does nothing else, and a root apply and install
-  lifecycle for the installer, uninstaller and self-update;
-- a command-line status tool and a signed companion app, both reaching the
-  daemon over a local connection that checks the peer's code signature.
+## Process architecture
 
-[Package.swift](Package.swift) defines the Swift targets. The inventory parser
-comes from the shared agent-core package.
+The agent splits authority across cooperating processes so no single binary holds both signing keys and Homebrew execution rights:
 
-## Principles
+```mermaid
+flowchart LR
+    cp["BrewMDM control plane (HTTPS)"]
+    daemon["brewmdmd (non-root brewmdm)"]
+    contain["brewmdm-containment (non-root brewmdm)"]
+    roothelper["brewmdm-root-helper (root, signing only)"]
+    lifecycle["Apply and install lifecycle (root)"]
+    ui["brewmdm-cli and BrewMDM app (user)"]
+    brew["/opt/homebrew/bin/brew"]
+    keychain["System keychain (P-256 device key)"]
 
-- Native Homebrew at `/opt/homebrew/bin/brew` is the only production
-  executable authority; an external Homebrew manager may be observed but never
-  becomes authority.
-- The device key is held in the System keychain behind the root helper; no
-  other process holds private key material.
-- The agent polls for updates and decides trust on the endpoint against
-  compiled-in roots. See [how an endpoint updates itself](docs/endpoint-update.md).
-- Everything crossing a trust boundary is bounded and fails closed. See
-  [reporting transport](docs/reporting-transport.md),
-  [enrollment transport](docs/enrollment-transport.md) and
-  [device identity custody](docs/device-identity.md).
+    daemon <-->|"Enrolment, inventory, policy and offers"| cp
+    daemon -->|"Policy-admitted operations"| contain
+    contain -->|"Bounded native commands"| brew
+    daemon -->|"Read-only inventory"| brew
+    daemon <-->|"Signed-peer XPC (sign only)"| roothelper
+    contain <-->|"Signed-peer XPC (sign only)"| roothelper
+    roothelper --- keychain
+    ui <-->|"Signed-peer XPC (status and catalogue requests)"| daemon
+    lifecycle -.->|"Install, uninstall and verified self-update"| daemon
+```
 
-## Setup and support
+| Process | Privilege context | Responsibility |
+| --- | --- | --- |
+| `brewmdmd` | Non-root (`brewmdm`) | Enrols the device, holds its session in memory, collects Homebrew inventory, evaluates signed policy, runs read-only remote commands and reports results. |
+| `brewmdm-containment` | Non-root (`brewmdm`) | Executes bounded, policy-admitted Homebrew operations (formula install, upgrade and uninstall; cask uninstall; and policy-admitted outdated cask upgrades). |
+| `brewmdm-root-helper` | Root | Holds the device key in `System.keychain` and signs over signed-peer XPC. Performs no command execution and no Homebrew mutation. |
+| Apply and install lifecycle | Root | Runs installer, uninstaller and self-update application against compiled-in trust roots. |
+| `brewmdm-cli` and `BrewMDM` app | Local user | Read local device status over signed-peer XPC; the companion can forward self-service catalogue requests to the daemon and executes nothing itself. |
 
-See [setup](docs/setup.md) for the runtime requirements and enrolment flow, and
-[diagnostics](docs/endpoint-diagnostics.md) for local status and support export.
-The [macOS agent documentation](docs/index.md) explains the source contracts.
-It is not evidence of a distributed package or a live installation.
+[Package.swift](Package.swift) defines the Swift targets. The inventory parser comes from the shared `brewmdm-agent-core` package and wire contracts come from `brewmdm-protocol`.
+
+## Security principles
+
+- Native Homebrew at `/opt/homebrew/bin/brew` is the only production executable authority; an external Homebrew manager may be observed but never becomes authority.
+- The P-256 device key stays in `System.keychain` behind `brewmdm-root-helper`; no other process holds private key material.
+- The agent polls for updates and verifies trust locally against compiled-in roots. See [how updates work](docs/endpoint-update.md).
+- Everything crossing a trust boundary is bounded and fails closed. See [reporting transport](docs/reporting-transport.md), [enrolment transport](docs/enrollment-transport.md) and [device identity custody](docs/device-identity.md).
+
+## Explicit boundaries
+
+- **Not a general command runner:** there is no generic shell executor or arbitrary `brew` wrapper.
+- **Fail-closed cask installation:** cask installs fail closed before planning or mutation; only policy-admitted upgrades of already-installed outdated casks run through containment.
+- **Not a host sandbox:** containment bounds supported agent operations and does not sandbox Homebrew itself or a local administrator.
+- **Source contract, not release proof:** repository checks and documentation describe what the source implements, not a distributed package or verified host installation.
+
+## Documentation
+
+| Topic | Guide |
+| --- | --- |
+| Documentation overview | [macOS agent documentation](docs/index.md) |
+| Runtime requirements and enrolment | [Setup](docs/setup.md) and [Network requirements](docs/network-requirements.md) |
+| Local status and support export | [Diagnostics](docs/endpoint-diagnostics.md) and [Status companion](docs/gui-status-companion.md) |
+| Component and trust boundaries | [Architecture](docs/architecture.md) and [Device identity](docs/device-identity.md) |
+| Transport and update contracts | [Enrolment transport](docs/enrollment-transport.md), [Reporting transport](docs/reporting-transport.md) and [Updates](docs/endpoint-update.md) |
 
 ## Supported development matrix
 
-The official runtime target is Apple Silicon (`arm64`) on macOS 27 or later.
-GitHub CI and the restricted package workflow assert a macOS 27 floor before they
-build or test the product.
+The official runtime target is Apple Silicon (`arm64`) on macOS 27 or later. GitHub CI and the restricted package workflow assert a macOS 27 floor before building or testing the product.
 
 ## Development
 
@@ -53,20 +80,31 @@ Requirements:
 
 - macOS 27 or later on Apple Silicon;
 - Swift 6.2 or newer;
-- `just` 1.58.0 (`brew install just`);
+- `just` (`brew install just`);
 - Git.
 
-Run the complete local gate:
+Resolve dependencies and install the pre-push hook once:
+
+```bash
+just setup
+```
+
+Run the fast portable checks (no Swift build):
+
+```bash
+just check-fast
+```
+
+Run the complete local gate on Apple Silicon macOS:
 
 ```bash
 just check
 ```
 
-[Package.swift](Package.swift) declares the protocol and agent-core
-requirements; [Package.resolved](Package.resolved) records the exact revisions
-SwiftPM resolves. Developers need read access to the pinned dependencies.
+[Package.swift](Package.swift) declares the protocol and agent-core requirements; [Package.resolved](Package.resolved) records the exact revisions SwiftPM resolves. Developers need read access to the pinned dependencies while the repositories remain private.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules and [SECURITY.md](SECURITY.md) for security reporting.
 
 ## Licence
 
-Copyright 2026 BrewMDM contributors. Licensed under Apache-2.0; see
-[LICENSE](LICENSE) and [NOTICE](NOTICE).
+Copyright 2026 BrewMDM contributors. Licensed under Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
