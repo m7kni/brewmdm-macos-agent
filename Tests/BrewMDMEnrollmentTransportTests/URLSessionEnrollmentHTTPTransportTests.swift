@@ -275,6 +275,60 @@ struct URLSessionEnrollmentHTTPTransportTests {
     case confirmed, ordinary, withdrawn, absent, expired, outlivesClaim, wrongKey, replaced, lost, malformed, failure
   }
 
+  @Test(arguments: [ReaderScenario.confirmed, .ordinary, .expired])
+  func pendingReaderSelection(_ outcome: ReaderScenario) async throws {
+    defer { EnrollmentHTTPStubURLProtocol.reset() }
+    let now = Mutex<UInt64>(1_785_751_200)
+    let client = InteractiveDeviceEnrollmentClient(
+      origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: EnrollmentTestSigningKey(), transport: try makeTransport(),
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { now.withLock { $0 } }, idempotencyKey: { "enrollment-operation-0001" }
+    )
+    EnrollmentHTTPStubURLProtocol.reset(defaultPlan: .claim)
+    let pending = try await client.begin(proposedDeviceName: "Build Mac", proposedPlacement: "engineering/macos")
+    EnrollmentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, bodyChunks: []))
+    try await pending.provePreapproval()
+    let refused = EnrollmentHTTPStubPlan.http(statusCode: 403, bodyChunks: [])
+    EnrollmentHTTPStubURLProtocol.reset(defaultPlan: refused)
+    for _ in 0..<2 {
+      do {
+        _ = try await pending.complete()
+        Issue.record("an unapproved claim completed")
+      } catch {
+        try #require(error as? EnrollmentTransportError == .retryable(.completion), "pending Owner approval must retain the interactive claim")
+      }
+    }
+    let path = "/agent/v1/enrollment/reader-selection"
+    let polls = EnrollmentHTTPStubURLProtocol.capturedRequests()
+    #expect(polls.map(\.path) == [path, path])
+    #expect(polls.allSatisfy { $0.claimID == testClaimId && $0.body == Data("{}".utf8) })
+    if outcome == .expired {
+      now.withLock { $0 = pending.presentation.expiresAt }
+      await #expect(throws: EnrollmentTransportError.terminal) { _ = try await pending.complete() }
+      #expect(EnrollmentHTTPStubURLProtocol.capturedRequests().allSatisfy { $0.path == path })
+      return
+    }
+    let enrolment = "55555555-5555-5555-5555-555555555555"
+    let generation = "66666666-6666-6666-6666-666666666666"
+    let selection = readerResponse(outcome, enrolment: enrolment, generation: generation)
+    let pair = try DeviceEnrollmentCommitmentProtocolV1.encodePairedProposal(.init(
+      authenticationGeneration: generation, claimId: testClaimId, deviceId: testDeviceId,
+      enrolmentId: enrolment, instanceId: testInstanceId, keyId: testKeyId
+    ))
+    let proposal = outcome == .ordinary ? canonicalMacOSProposal : pair
+    EnrollmentHTTPStubURLProtocol.reset(sequence: [
+      selection, .http(statusCode: 200, bodyChunks: [try challengeResponse(bodyDigest: digest(proposal))]),
+      selection, selection, .http(statusCode: 200, bodyChunks: [completionResponse(credentialState: "issued")]),
+    ])
+    let result = try await pending.complete()
+    #expect(result.receipt.keyId == testKeyId)
+    let requests = EnrollmentHTTPStubURLProtocol.capturedRequests()
+    try #require(requests.map(\.path) == [path, "/agent/v1/enrollment/challenges", path, path, "/agent/v1/enrollment/complete"])
+    #expect(requests.allSatisfy { $0.claimID == testClaimId })
+    #expect(requests[1].body == proposal)
+  }
+
   @Test(arguments: ReaderScenario.allCases)
   func interactiveReaderSelection(_ scenario: ReaderScenario) async throws {
     defer { EnrollmentHTTPStubURLProtocol.reset() }
@@ -329,7 +383,7 @@ struct URLSessionEnrollmentHTTPTransportTests {
       try #require(requests.map(\.path) == [path, "/agent/v1/enrollment/challenges", path, path, "/agent/v1/enrollment/complete"])
       #expect(requests[1].body == proposal)
       try assertCommitmentProof(requests[4].body, publicKey: publicKey, expectedEnvelope: completionEnvelope(bodyDigest: digest(proposal)))
-    } else if [.withdrawn, .lost, .replaced].contains(scenario) {
+    } else if [ReaderScenario.withdrawn, .lost, .replaced].contains(scenario) {
       #expect(requests.map(\.path) == [path, "/agent/v1/enrollment/challenges", path])
     } else {
       #expect(requests.map(\.path) == [path])
