@@ -67,7 +67,7 @@ struct InteractiveManualPairingTests {
           return values.count
         }
         if count == 1 { throw EnrollmentHTTPTransportError.cancelledPostDispatch }
-        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: completionResponse(credentialState: "not-reissued"))
+        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: interactiveCompletionResponse(credentialState: "not-reissued"))
       }
     )
     await transport.setSelection {

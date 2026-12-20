@@ -319,7 +319,7 @@ struct URLSessionEnrollmentHTTPTransportTests {
     let proposal = outcome == .ordinary ? canonicalMacOSProposal : pair
     EnrollmentHTTPStubURLProtocol.reset(sequence: [
       selection, .http(statusCode: 200, bodyChunks: [try challengeResponse(bodyDigest: digest(proposal))]),
-      selection, selection, .http(statusCode: 200, bodyChunks: [completionResponse(credentialState: "issued")]),
+      selection, selection, .http(statusCode: 200, bodyChunks: [interactiveCompletionResponse(credentialState: "issued")]),
     ])
     let result = try await pending.complete()
     #expect(result.receipt.keyId == testKeyId)
@@ -361,7 +361,7 @@ struct URLSessionEnrollmentHTTPTransportTests {
     }
     EnrollmentHTTPStubURLProtocol.reset(sequence: [
       selection, .http(statusCode: 200, bodyChunks: [challenge]), afterChallenge, selection,
-      .http(statusCode: 200, bodyChunks: [completionResponse(credentialState: "issued")]),
+      .http(statusCode: 200, bodyChunks: [interactiveCompletionResponse(credentialState: "issued")]),
     ])
     let success = scenario == .confirmed || scenario == .ordinary
     do {
