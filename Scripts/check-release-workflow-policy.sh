@@ -245,7 +245,7 @@ test "$(grep -n '      - name: Verify private dependency deploy-key registration
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail
 # Nine pinned actions for packaging. The diagnostic adds one checkout only.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "          just-version: '1.59.0'" "$workflow")" -eq 1 || fail
+test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
