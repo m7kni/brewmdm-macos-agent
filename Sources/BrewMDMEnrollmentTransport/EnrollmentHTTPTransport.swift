@@ -1,7 +1,19 @@
 import BrewMDMDeviceIdentity
 import Foundation
 
+/// Independently confirmed by the claim authority, never decoded from a
+/// proposed binding. A replacement installation gets a new occurrence even
+/// when both MDM coordinates happen to be unchanged.
+typealias ManualEnrollmentSelection = (occurrenceID: String, enrolmentID: String, authenticationGeneration: String)
+
 protocol EnrollmentHTTPTransport: Sendable {
+  /// Verify the current Owner selection and applied installation for this
+  /// reservation. Only an unpaired claim returns nil. Fail on uncertainty,
+  /// revocation or conflict; a preference is not an authority for this read.
+  func verifiedManualSelection(
+    claimID: String, claimSecret: DeviceClaimSecret, instanceID: String, deviceID: String, keyID: String
+  ) async throws -> ManualEnrollmentSelection?
+
   func preparePreauthorisedEnrollment(
     body: Data,
     reconcile: Bool
@@ -30,6 +42,13 @@ protocol EnrollmentHTTPTransport: Sendable {
 }
 
 extension EnrollmentHTTPTransport {
+  // Transports without an independent selection source are ordinary-only.
+  func verifiedManualSelection(
+    claimID _: String, claimSecret _: DeviceClaimSecret, instanceID _: String, deviceID _: String, keyID _: String
+  ) async throws -> ManualEnrollmentSelection? {
+    nil
+  }
+
   func preparePreauthorisedEnrollment(
     body _: Data,
     reconcile _: Bool
