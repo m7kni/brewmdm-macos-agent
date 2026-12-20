@@ -567,6 +567,19 @@ actor EnrollmentTestTransport: EnrollmentHTTPTransport {
   private let claimChallengeHandler: ClaimAction
   private let completeEnrollmentHandler: Completion
   private var counts = [0, 0, 0, 0]
+  typealias Selection = (occurrenceID: String, enrolmentID: String, authenticationGeneration: String)
+  var selection: (@Sendable () -> Selection?)?
+
+  func setSelection(_ provider: @escaping @Sendable () -> Selection?) { selection = provider }
+
+  func verifiedManualSelection(
+    claimID: String, claimSecret: DeviceClaimSecret, instanceID: String, deviceID: String, keyID: String
+  ) async throws -> Selection? {
+    guard selection != nil else { return nil }
+    #expect([claimID, instanceID, deviceID, keyID] == [testClaimId, testInstanceId, testDeviceId, testKeyId])
+    #expect(claimSecret.withUnsafeBytes { Data($0) } == Data(0..<32))
+    return selection?()
+  }
 
   init(
     createClaim: @escaping CreateClaim,
@@ -884,7 +897,7 @@ private let unexpectedCompletion: EnrollmentTestTransport.Completion = { _, _, _
   return EnrollmentHTTPResponse(statusCode: 500, retryAfter: nil, body: Data())
 }
 
-private func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
+func createdResponse(bodyDigest: String, claimSecret: Data) throws -> Data {
   try JSONSerialization.data(
     withJSONObject: [
       "messageType": "interactive-claim-created",
@@ -935,7 +948,7 @@ func challengeResponse(
     ], options: [.sortedKeys])
 }
 
-private func completionResponse(credentialState: String) -> Data {
+func completionResponse(credentialState: String) -> Data {
   let receipt: [String: Any] = [
     "instanceId": testInstanceId,
     "claimId": testClaimId,
@@ -984,7 +997,7 @@ private func preapprovalEnvelope(bodyDigest: String) -> DeviceAuthenticationSign
   )
 }
 
-private func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
+func completionEnvelope(bodyDigest: String) -> DeviceEnrollmentCommitmentSignedEnvelopeV1 {
   DeviceEnrollmentCommitmentSignedEnvelopeV1(
     instanceId: testInstanceId,
     challenge: completionChallenge,
@@ -1006,7 +1019,7 @@ private let macOSPlatformPrefix = try! EnrollmentPlatformPrefixBinding(
   homebrewPrefix: "/opt/homebrew"
 )
 
-private let canonicalMacOSProposal = Data(
+let canonicalMacOSProposal = Data(
   #"{"homebrewPrefix":"/opt/homebrew","platform":"macos"}"#.utf8
 )
 
@@ -1025,7 +1038,7 @@ struct TopologyOmittingPlatformPrefixValidator:
   }
 }
 
-private func assertCommitmentProof(
+func assertCommitmentProof(
   _ body: Data,
   publicKey: String,
   expectedEnvelope: DeviceEnrollmentCommitmentSignedEnvelopeV1
