@@ -300,12 +300,26 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
-    @Test("pre-authorised helper refusals are attributed before dispatch", arguments: [
+    @Test("pre-authorised helper refusals and XPC failures are distinguished before dispatch", arguments: [
         (BrewMDMRootHelperDeviceIdentityClientError.custodyUnavailable, "custody-unavailable"),
         (BrewMDMRootHelperDeviceIdentityClientError.signingFailed, "signing-failed"),
+        (BrewMDMRootHelperDeviceIdentityClientError.denied, "denied"),
+        (BrewMDMRootHelperDeviceIdentityClientError.invalidRequest, "invalid-request"),
+        (
+            BrewMDMRootHelperDeviceIdentityClientError.connectionUnavailable,
+            "unavailable error-type=root-helper-connection-unavailable"
+        ),
+        (
+            BrewMDMRootHelperDeviceIdentityClientError.replyMismatch,
+            "invalid-response error-type=root-helper-reply-mismatch"
+        ),
+        (
+            BrewMDMRootHelperDeviceIdentityClientError.invalidReply,
+            "invalid-response error-type=root-helper-invalid-reply"
+        ),
     ])
     func logsHelperPrepareRefusalBeforeDispatch(
-        _ failure: BrewMDMRootHelperDeviceIdentityClientError, _ cause: String
+        _ failure: BrewMDMRootHelperDeviceIdentityClientError, _ diagnostic: String
     ) async {
         let logger = EndpointLogRecorder()
         let authorizer = ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(
@@ -334,8 +348,9 @@ struct BrewMDMEnrollmentCustodianTests {
                 capability: Data(repeating: 0x41, count: 32)
             )
         }
-        #expect(logger.records.map(\.component) == [.daemon])
-        #expect(logger.records.map(\.message) == ["event=enrollment-refused stage=prepare-sign cause=\(cause)"])
+        let expected = "daemon event=enrollment-refused stage=prepare-sign cause=\(diagnostic)"
+        let logged = logger.records.map { "\($0.component.rawValue) \($0.message)" }
+        #expect(logged == [expected], "Missing bounded prepare-sign diagnostic: \(expected)")
     }
 
     @Test(

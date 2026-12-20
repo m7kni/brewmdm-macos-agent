@@ -275,16 +275,8 @@ package struct ProductionBrewMDMPreauthorisedEnrollmentAuthorizer:
         let signed: BrewMDMPreauthorisedPrepareSigningResult
         do {
             signed = try await prepareSign(request)
-        } catch let error as BrewMDMRootHelperDeviceIdentityClientError
-            where error == .custodyUnavailable || error == .signingFailed
-        {
-            // Keep the local cause before enrolment transport maps it to terminal.
-            logger.record(.init(
-                component: .daemon,
-                event: .enrollmentRefused,
-                stage: .prepareSign,
-                cause: error == .custodyUnavailable ? .custodyUnavailable : .signingFailed
-            ))
+        } catch let error as BrewMDMRootHelperDeviceIdentityClientError {
+            recordPrepareSignFailure(error)
             throw error
         }
         var value = try PreauthorisedEnrollmentProtocolV2.parseRequestSignedBytes(
@@ -299,6 +291,27 @@ package struct ProductionBrewMDMPreauthorisedEnrollmentAuthorizer:
         )
         _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
         return body
+    }
+
+    private func recordPrepareSignFailure(_ error: BrewMDMRootHelperDeviceIdentityClientError) {
+        // An unavailable connection or rejected reply does not establish a helper signing refusal.
+        // Record the bounded class before enrolment transport maps the error to terminal.
+        let diagnostic: (cause: BrewMDMEndpointLogCause, errorType: BrewMDMEndpointLogErrorType?) = switch error {
+        case .connectionUnavailable: (.unavailable, .rootHelperConnectionUnavailable)
+        case .replyMismatch: (.invalidResponse, .rootHelperReplyMismatch)
+        case .invalidReply: (.invalidResponse, .rootHelperInvalidReply)
+        case .denied: (.denied, nil)
+        case .invalidRequest: (.invalidRequest, nil)
+        case .custodyUnavailable: (.custodyUnavailable, nil)
+        case .signingFailed: (.signingFailed, nil)
+        }
+        logger.record(.init(
+            component: .daemon,
+            event: .enrollmentRefused,
+            stage: .prepareSign,
+            cause: diagnostic.cause,
+            errorType: diagnostic.errorType
+        ))
     }
 
     package func verifyResponse(_ response: Data) async throws -> Data {
