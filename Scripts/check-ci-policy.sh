@@ -322,7 +322,7 @@ test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 16 || fail
 test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "          just-version: '1.59.0'" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 3 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
 test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 0 || fail
