@@ -88,25 +88,7 @@ if [ ! -x "$lifecycle" ]; then
     fi
     lifecycle=/usr/bin/true
 fi
-# User and group deletion can each commit before the process sees the
-# deletion on both directory readback paths. Allow one fresh lifecycle per
-# record. Each run takes the operation lock and revalidates the entire state;
-# no diagnostic substitutes for a successful uninstall.
-account_readback='event=install-lifecycle-failed command=uninstall stage=service-account-removal error-type=BrewMDMServiceAccountLifecycleError error=readbackFailed'
-retries=2
-while :; do
-    # Capture only stderr, keeping the lifecycle's normal stdout intact.
-    lifecycle_status=0
-    lifecycle_error=$("$lifecycle" uninstall 2>&1 >&3 3>&-) || lifecycle_status=$?
-    if [ -n "$lifecycle_error" ]; then
-        printf '%s\n' "$lifecycle_error" >&2
-    fi
-    if [ "$lifecycle_status" -eq 0 ]; then break; fi
-    if [ "$lifecycle_status" -ne 70 ] || [ "$lifecycle_error" != "$account_readback" ] || [ "$retries" -eq 0 ]; then
-        exit "$lifecycle_status"
-    fi
-    retries=$((retries - 1))
-done 3>&1
+"$lifecycle" uninstall
 
 remove_and_prove_absent() {
     asset=$1

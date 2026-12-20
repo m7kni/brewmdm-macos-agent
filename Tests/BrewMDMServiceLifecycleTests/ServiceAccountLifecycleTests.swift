@@ -340,6 +340,34 @@ struct ServiceAccountLifecycleTests {
         #expect(pauses == 2)
     }
 
+    @Test("persistent disagreement never authorises the next deletion or reports success", arguments: [true, false])
+    func unboundRemovalRejectsPersistentConflict(afterUser: Bool) {
+        var mutations: [String] = []
+        var pauses = 0
+        var verifications = 0
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try BrewMDMServiceAccountRemoval.perform(
+                inspectState: {
+                    guard mutations.isEmpty else { return .conflicting }
+                    return afterUser ? .exact(userID: 502, groupID: 702, homePresent: false)
+                        : .exactGroupOnly(groupID: 702)
+                },
+                removeHomeDirectory: { _, _ in mutations.append("home") },
+                removeUserRecord: { _, _ in mutations.append("user") },
+                removeGroupRecord: { _ in mutations.append("group") },
+                verifyAbsent: {
+                    verifications += 1
+                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
+                },
+                maximumAttempts: 3,
+                pause: { pauses += 1 }
+            )
+        }
+        #expect(mutations == (afterUser ? ["user"] : ["group"]))
+        #expect(pauses == 2)
+        #expect(verifications == (afterUser ? 0 : 3))
+    }
+
     @Test("record deletion read-back fails closed after its bounded attempts")
     func recordDeletionReadbackRejectsPersistentPresence() {
         var observations = 0

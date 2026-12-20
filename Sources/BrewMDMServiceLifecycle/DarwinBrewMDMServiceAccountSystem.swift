@@ -50,12 +50,6 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private static let shell = "/usr/bin/false"
     private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
     private static let disabledAuthenticationAuthority = ";DisabledUser;"
-    // OpenDirectory on macOS 26 can retain a deleted local record in fresh
-    // nodes for substantially longer than the historical 500 ms window.
-    // Keep the wait bounded, but allow up to 60 seconds for POSIX and a fresh
-    // OpenDirectory node to agree before failing closed.
-    private static let deletionReadbackMaximumAttempts = 241
-    private static let deletionReadbackPauseSeconds = 0.25
 
     private let node: ODNode
 
@@ -212,8 +206,18 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
               try recordGUID(userRecord) == userGUID
         else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
         try rollbackHomeDirectory(identity: home)
+        // Creation rollback has its own GUID-bound sequence. Keep its
+        // per-record readbacks independent of uninstall's whole-state proof.
         try deleteExactUserRecord(userID: userID, groupID: groupID, expectedGUID: userGUID)
+        try waitForDeletedRecordAbsence(
+            recordType: kODRecordTypeUsers,
+            posixRecordIsAbsent: { self.posixUserSnapshot() == nil }
+        )
         try deleteExactGroupRecord(groupID: groupID, expectedGUID: groupGUID)
+        try waitForDeletedRecordAbsence(
+            recordType: kODRecordTypeGroups,
+            posixRecordIsAbsent: { self.posixGroupSnapshot() == nil }
+        )
     }
 
     private func recordGUID(_ record: ODRecord) throws -> UUID? {
@@ -235,7 +239,11 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                 try self.deleteExactGroupRecord(groupID: groupID)
             },
             verifyAbsent: {
-                guard try self.removalState() == .absent else {
+                // Keep the independent record readback as well as the final
+                // whole-state check. Both must agree within the same poll.
+                guard self.posixUserSnapshot() == nil, self.posixGroupSnapshot() == nil,
+                      try self.serviceDirectoryRecordsAreAbsent(),
+                      try self.removalState() == .absent else {
                     throw BrewMDMServiceAccountLifecycleError.readbackFailed
                 }
             }
@@ -488,10 +496,6 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         try userRecord.delete()
-        try waitForDeletedRecordAbsence(
-            recordType: kODRecordTypeUsers,
-            posixRecordIsAbsent: { self.posixUserSnapshot() == nil }
-        )
     }
 
     private func deleteExactGroupRecord(groupID: gid_t, expectedGUID: UUID? = nil) throws {
@@ -508,10 +512,6 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
         try groupRecord.delete()
-        try waitForDeletedRecordAbsence(
-            recordType: kODRecordTypeGroups,
-            posixRecordIsAbsent: { self.posixGroupSnapshot() == nil }
-        )
     }
 
     private func waitForDeletedRecordAbsence(
@@ -519,10 +519,8 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         posixRecordIsAbsent: () -> Bool
     ) throws {
         try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
-            maximumAttempts: Self.deletionReadbackMaximumAttempts,
-            pause: {
-                Thread.sleep(forTimeInterval: Self.deletionReadbackPauseSeconds)
-            },
+            maximumAttempts: BrewMDMServiceRecordDeletionReadback.maximumAttempts,
+            pause: BrewMDMServiceRecordDeletionReadback.pause,
             isAbsent: {
                 guard posixRecordIsAbsent() else { return false }
                 return try self.directoryRecordIsAbsent(recordType: recordType)
