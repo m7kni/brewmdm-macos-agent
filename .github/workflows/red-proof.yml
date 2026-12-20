@@ -185,13 +185,70 @@ jobs:
       - name: Run focused Swift tests
         shell: bash
         env:
-          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
+          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-747a909139a4a16c75170f43f66e1b7cbf2937f0
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
           RUN_PATTERN: ${{ inputs.run_pattern }}
         run: |
           set -euo pipefail
           log="$(mktemp "${TMPDIR:-/tmp}/brewmdm-red-proof.XXXXXX")"
-          trap 'rm -f -- "$log"' EXIT
+          vectors_dir=""
+          cleanup() {
+            rm -f -- "$log"
+            if [ -n "$vectors_dir" ] && [ -e "$vectors_dir" ]; then
+              git -C "$PROTOCOL_CLONE" worktree remove --force "$vectors_dir" >/dev/null 2>&1 || rm -rf -- "$vectors_dir"
+            fi
+          }
+          trap cleanup EXIT
+
+          target_protocol_rev=$(python3 -I - <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          resolved = json.loads(Path("Package.resolved").read_text(encoding="utf-8"))
+          pins = resolved.get("pins")
+          if not pins and isinstance(resolved.get("object"), dict):
+              pins = resolved["object"].get("pins")
+          if not isinstance(pins, list):
+              sys.exit("Package.resolved has no pins array")
+
+          matches = []
+          for pin in pins:
+              if not isinstance(pin, dict):
+                  continue
+              names = [v for v in (pin.get("identity"), pin.get("package")) if isinstance(v, str)]
+              if any(
+                  n in ("brewmdm-protocol", "protocol") or re.fullmatch(r"protocol-[0-9a-f]{40}", n)
+                  for n in names
+              ):
+                  rev = (pin.get("state") or {}).get("revision")
+                  if isinstance(rev, str):
+                      matches.append(rev)
+
+          unique = sorted(set(matches))
+          if len(unique) != 1 or not re.fullmatch(r"[0-9a-f]{40}", unique[0]):
+              sys.exit(f"Package.resolved must pin exactly one 40-hex protocol revision, found: {unique}")
+          print(unique[0])
+          PY
+          )
+
+          checked_out_protocol_rev=$(git -C "$PROTOCOL_CLONE" rev-parse HEAD)
+          if [ "$target_protocol_rev" = "$checked_out_protocol_rev" ]; then
+            protocol_root="$PROTOCOL_CLONE"
+          else
+            if ! git -C "$PROTOCOL_CLONE" cat-file -e "${target_protocol_rev}^{commit}" 2>/dev/null; then
+              echo "::error::Package.resolved protocol revision $target_protocol_rev is absent from $PROTOCOL_CLONE" >&2
+              exit 1
+            fi
+            vectors_dir="$RUNNER_TEMP/protocol-vectors"
+            rm -rf -- "$vectors_dir"
+            git -C "$PROTOCOL_CLONE" worktree prune
+            git -C "$PROTOCOL_CLONE" worktree add --detach "$vectors_dir" "$target_protocol_rev"
+            protocol_root="$vectors_dir"
+          fi
+          export BREWMDM_PROTOCOL_ROOT="$protocol_root"
+
           set +e
           Scripts/run-swift-test-with-progress.sh swift test --no-parallel \
             --filter "$RUN_PATTERN" \
@@ -208,8 +265,11 @@ jobs:
           output = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
           test_status = int(sys.argv[2])
           xctest = sum(
-              int(m.group(1))
-              for m in re.finditer(r"Executed (\d+) tests?, with \d+ failures?", output)
+              max(0, int(m.group(1)) - int(m.group(2) or 0))
+              for m in re.finditer(
+                  r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?\d+ failures?",
+                  output,
+              )
           )
           swift_testing = sum(
               int(m.group(1))

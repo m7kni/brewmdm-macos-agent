@@ -545,6 +545,10 @@ perl -0pi -e 's/swift test executed 0 tests/skipped check/' "$temporary_root/red
 expect_failure red-proof-drops-zero-test-check "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/          export BREWMDM_PROTOCOL_ROOT="\$protocol_root"\n//' "$temporary_root/red-proof.yml"
+expect_failure red-proof-drops-protocol-root-export "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
 perl -0pi -e 's/      contents: read/      contents: write/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-write-permission "$temporary_root/red-proof.yml"
 

@@ -141,6 +141,9 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            --scratch-path "$SWIFTPM_SCRATCH_PATH" \' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            --disable-dependency-cache \' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          export BREWMDM_PROTOCOL_ROOT="$protocol_root"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'git -C "$PROTOCOL_CLONE" cat-file -e "${target_protocol_rev}^{commit}"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '            vectors_dir="$RUNNER_TEMP/protocol-vectors"' "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'swift test executed 0 tests' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*(BREWMDM_BUILD_VARIANT|INPUT_REF|INPUT_RUN_PATTERN|INPUT_VARIANT|ref|RUN_PATTERN): \$\{\{ inputs\.' "$workflow")" -eq "$(grep -Fc '${{ inputs.' "$workflow")" || fail
     reclaim_line=$(grep -nF '        run: just reclaim-disk' "$workflow" | head -n 1 | cut -d: -f1)
