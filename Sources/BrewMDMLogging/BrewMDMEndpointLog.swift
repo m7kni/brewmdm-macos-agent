@@ -26,6 +26,9 @@ package enum BrewMDMEndpointLogErrorType: String, Equatable, Sendable {
     case prepareBindingUnsafeRecord = "prepare-binding-unsafe-record"
     case prepareBindingPersistence = "prepare-binding-persistence"
     case enrollmentResponseTrust = "enrollment-response-trust"
+    case rootHelperConnectionUnavailable = "root-helper-connection-unavailable"
+    case rootHelperReplyMismatch = "root-helper-reply-mismatch"
+    case rootHelperInvalidReply = "root-helper-invalid-reply"
     case unclassified
 
     package init(error: any Error) {
