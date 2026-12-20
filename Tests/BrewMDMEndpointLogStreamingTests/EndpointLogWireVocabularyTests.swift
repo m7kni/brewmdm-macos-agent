@@ -57,6 +57,37 @@ func postEnrolmentRefusalsStayInsidePinnedVocabulary() async throws {
     #expect(try await box.losses().isEmpty)
 }
 
+@Test("a local Homebrew denial keeps the command in diagnostics, not in the V1 batch")
+func localHomebrewAttributionStaysOffV1Wire() async throws {
+    let vocabulary = try PinnedEndpointLogVocabulary.load()
+    let directory = try vocabularyTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let box = try EndpointLogStreamOutbox(
+        location: directory.appendingPathComponent("outbox.json"),
+        signingKey: VocabularyTestKey()
+    )
+    try await box.apply(
+        configuration: .init(state: .enabled, issuedAt: 1, expiresAt: 1_000, retentionClass: .diagnostic),
+        now: 1
+    )
+    let denial = BrewMDMEndpointLogRecord(
+        component: .containment, event: .containmentTerminal, stage: .admission,
+        disposition: .denied, localCommand: .update
+    )
+    #expect(denial.message == "event=containment-terminal stage=admission disposition=denied local-command=update")
+    try await box.record(denial, atUnixNanoseconds: 1, now: 1)
+
+    let batch = try #require(await box.pendingBatch(now: 1))
+    let envelope = try JSONDecoder().decode(EndpointLogBatchEnvelopeV1.self, from: gunzip(batch.requestBytes))
+    let records = envelope.resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
+    let record = try #require(records.first)
+    #expect(records.count == 1)
+    #expect(vocabulary.admits(record))
+    #expect(record.attributes.map(\.key) == ["brewmdm.component", "brewmdm.event", "brewmdm.stage", "brewmdm.disposition"])
+    #expect(record.attributes.map(\.value.stringValue) == ["containment", "containment-terminal", "admission", "denied"])
+    #expect(try await box.losses().isEmpty)
+}
+
 @Test("an event the device origin cannot accept is counted as an invalid record, not sent")
 func unrepresentableEventIsCountedAsInvalidRecord() async throws {
     let vocabulary = try PinnedEndpointLogVocabulary.load()

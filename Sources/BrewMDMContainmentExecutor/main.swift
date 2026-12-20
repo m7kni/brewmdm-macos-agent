@@ -151,13 +151,19 @@ enum BrewMDMContainmentExecutorMain {
         // argv is its closed request vocabulary, never the user's text.
         if commandArguments == ["update"] {
             let result = try await forwardedUpdate(policyStore: policyStore, stateCollector: stateCollector, processRunner: processRunner)
-            return localPresentation(result, logger: logger)
+            return localPresentation(result, command: .update, logger: logger)
         }
         if commandArguments == ["upgrade"] {
-            let result = try await forwardedUpgradeAll(
+            let batch = try await forwardedUpgradeAll(
                 policyStore: policyStore, stateCollector: stateCollector, reportSink: reportSink, mirrorGuard: mirrorGuard
             )
-            return localPresentation(result, logger: logger)
+            let noTargets = if case .attempted(let attempts) = batch { attempts.isEmpty } else { false }
+            return localPresentation(
+                HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch),
+                command: .upgradeAll,
+                noTargets: noTargets,
+                logger: logger
+            )
         }
 
         let result = try await HomebrewContainmentLocalInvocationRunner(
@@ -179,7 +185,8 @@ enum BrewMDMContainmentExecutorMain {
             commandArguments: commandArguments,
             outcome: result.outcome
         )
-        return localPresentation(result, logger: logger)
+        let command = commandArguments.first.flatMap { BrewMDMEndpointLogLocalCommand(rawValue: $0) }
+        return localPresentation(result, command: command, logger: logger)
     }
 
     /// A forwarded `brew update`: native update under the lease, with every
@@ -216,7 +223,7 @@ enum BrewMDMContainmentExecutorMain {
         stateCollector: HomebrewInventoryAuthoritativeStateCollector,
         reportSink: HomebrewContainmentOneShotReportSink,
         mirrorGuard: HomebrewMirrorLocalGuard
-    ) async throws -> HomebrewContainmentExecutionResult {
+    ) async throws -> HomebrewContainmentLocalUpgradeBatch {
         let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
             stateCollector: stateCollector,
             operationRunner: HomebrewContainmentCoordinator(
@@ -240,19 +247,24 @@ enum BrewMDMContainmentExecutorMain {
                 outcome: attempt.result.outcome
             )
         }
-        return HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch)
+        return batch
     }
 
     /// The closed presentation and terminal log record every local run shares.
     private static func localPresentation(
         _ result: HomebrewContainmentExecutionResult,
+        command: BrewMDMEndpointLogLocalCommand?,
+        noTargets: Bool = false,
         logger: any BrewMDMEndpointLogging
     ) -> ContainmentCommandPresentation {
         let presentation = HomebrewContainmentCommandPresentation(result: result)
+        let fleetDenied = result.localWritesDenied && !result.reportDeliveryPending
         logger.record(BrewMDMEndpointLogRecord(
             component: .containment,
             event: .containmentTerminal,
-            disposition: localDisposition(for: result)
+            stage: fleetDenied ? .admission : nil,
+            disposition: localDisposition(for: result, noTargets: noTargets),
+            localCommand: command
         ))
         return ContainmentCommandPresentation(
             standardOutput: presentation.standardOutput,
@@ -280,9 +292,13 @@ enum BrewMDMContainmentExecutorMain {
     }
 
     private static func localDisposition(
-        for result: HomebrewContainmentExecutionResult
+        for result: HomebrewContainmentExecutionResult,
+        noTargets: Bool
     ) -> BrewMDMEndpointLogDisposition {
         guard !result.reportDeliveryPending else { return .reportPending }
+        // A fleet refusal has no denied target. An empty upgrade has no execution.
+        if result.localWritesDenied { return .denied }
+        if noTargets { return .completed }
         switch result.outcome {
         case .policyUnavailableOrCorrupt:
             return .policyUnavailableOrCorrupt

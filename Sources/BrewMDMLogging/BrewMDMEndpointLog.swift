@@ -390,6 +390,15 @@ package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
     case prepareRelease = "prepare-release"
 }
 
+/// The forwarded action, never the user's arguments. For local diagnostics only.
+package enum BrewMDMEndpointLogLocalCommand: String, Equatable, Sendable {
+    case update
+    case upgradeAll = "upgrade-all"
+    case upgrade
+    case install
+    case uninstall
+}
+
 package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     package let component: BrewMDMEndpointLogComponent
     package let event: BrewMDMEndpointLogEvent
@@ -397,6 +406,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
     package let cause: BrewMDMEndpointLogCause?
     package let errorType: BrewMDMEndpointLogErrorType?
     package let disposition: BrewMDMEndpointLogDisposition?
+    package let localCommand: BrewMDMEndpointLogLocalCommand?
     /// A base64url SHA-256 digest identifying a document this record is about.
     ///
     /// The one field here that is not drawn from a closed vocabulary, and
@@ -424,6 +434,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         cause: BrewMDMEndpointLogCause? = nil,
         errorType: BrewMDMEndpointLogErrorType? = nil,
         disposition: BrewMDMEndpointLogDisposition? = nil,
+        localCommand: BrewMDMEndpointLogLocalCommand? = nil,
         digest: String? = nil,
         lineage: BrewMDMEndpointLogTrustLineage? = nil,
         protocolRevision: String? = nil,
@@ -443,6 +454,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         self.cause = cause
         self.errorType = errorType
         self.disposition = disposition
+        self.localCommand = localCommand
         self.digest = digest
         self.lineage = lineage
         self.protocolRevision = protocolRevision
@@ -465,6 +477,7 @@ package struct BrewMDMEndpointLogRecord: Equatable, Sendable {
         if let cause { fields.append("cause=\(cause.value)") }
         if let errorType { fields.append("error-type=\(errorType.rawValue)") }
         if let disposition { fields.append("disposition=\(disposition.rawValue)") }
+        if let localCommand { fields.append("local-command=\(localCommand.rawValue)") }
         if let digest { fields.append("digest=\(digest)") }
         if let lineage { fields.append("lineage=\(lineage.rawValue)") }
         if let protocolRevision { fields.append("protocol-revision=\(protocolRevision)") }
