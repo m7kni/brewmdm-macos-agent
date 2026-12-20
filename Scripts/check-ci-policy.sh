@@ -93,7 +93,7 @@ fi
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
 revision='b9f9628880ecf8cb997ad946cd8c864b3a9194be'
-core_revision='a5f4eca9e91084ebe06ec6b1d35222f3e3c4cad2'
+core_revision='3bae121ff0e12219bdb0fe84a536d15c75758c72'
 
 case "$(sed -n 1p "$workflow")" in
   'name: Focused Swift red-proof')
