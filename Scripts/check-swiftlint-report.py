@@ -217,13 +217,13 @@ def main(argv: list[str]) -> int:
     errors = sum(1 for item in entries if str(item.get("severity", "")).lower() == "error")
     warnings = sum(1 for item in entries if str(item.get("severity", "")).lower() == "warning")
 
-    if total > args.baseline:
+    over_baseline = total > args.baseline
+    if over_baseline:
         print(
             f"SwiftLint violations {total} exceed baseline {args.baseline} "
             f"(errors: {errors}, warnings: {warnings})",
             file=sys.stderr,
         )
-        return 1
 
     resolved_root = os.path.realpath(args.repo_root)
     try:
@@ -233,10 +233,11 @@ def main(argv: list[str]) -> int:
     except DiffBaseError as exc:
         print(f"SwiftLint PR diff base error: {exc}", file=sys.stderr)
         return 1
-    if skip_note is not None:
+    if skip_note is not None and not over_baseline:
         print(f"note: {skip_note}")
 
     strict_failures: list[str] = []
+    changed_file_lines: dict[tuple[str, str], list[int]] = {}
     for item in entries:
         file_value = item.get("file")
         if not isinstance(file_value, str):
@@ -250,10 +251,21 @@ def main(argv: list[str]) -> int:
             rule_id = item.get("rule_id", "unknown")
             reason = item.get("reason", "")
             strict_failures.append(f"{rel}:{line_num}: {severity}: {rule_id}: {reason}")
+        elif over_baseline and rel in changed_lines and isinstance(line_num, int):
+            # Length rules can point to an unchanged declaration in a changed file.
+            rule_id = item.get("rule_id", "unknown")
+            if (isinstance(rule_id, str) and re.fullmatch(r"[a-z0-9_]+", rule_id)
+                    and ".." not in pathlib.PurePosixPath(rel).parts):
+                changed_file_lines.setdefault((rel, rule_id), []).append(line_num)
 
     if strict_failures:
         for failure in strict_failures:
             print(f"SwiftLint strict violation on changed line: {failure}", file=sys.stderr)
+        return 1
+
+    if over_baseline:
+        for (rel, rule_id), lines in sorted(changed_file_lines.items()):
+            print(f"SwiftLint changed file: {rel}: {rule_id}: {len(lines)} at lines {sorted(lines)}", file=sys.stderr)
         return 1
 
     print(

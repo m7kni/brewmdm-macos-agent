@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMPolicy
 import BrewMDMProtocol
+import Foundation
 
 package enum PolicyRefreshError: String, Error, Equatable, Sendable,
   CustomStringConvertible, CustomDebugStringConvertible
@@ -40,6 +41,13 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   package func refresh(
     authority: PolicyBootstrapAuthority
   ) async throws -> PolicyTrustAcceptance {
+    try await refreshOnline(authority: authority).acceptance
+  }
+
+  /// Only the current network response may supply script authority, never the cache.
+  package func refreshOnline(
+    authority: PolicyBootstrapAuthority, scriptSession: DeviceSessionCredential? = nil
+  ) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
     let manager = PolicyTrustManager(store: store)
     let bootstrapRequirement: PolicyTrustBootstrapRequirement
     do {
@@ -86,12 +94,12 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       }
     }
 
-    let credential = try await acquireSession()
+    var credential = try await acquireSession()
     var response = try await requestEffectivePolicy(credential: credential)
     if response.statusCode == 401 {
       await sessionAcquirer.invalidateSession(rejectedCredential: credential)
-      let replacement = try await acquireSession()
-      response = try await requestEffectivePolicy(credential: replacement)
+      credential = try await acquireSession()
+      response = try await requestEffectivePolicy(credential: credential)
     }
     try Self.classifyEffectivePolicyStatus(response.statusCode)
     guard response.statusCode == 200 else {
@@ -109,7 +117,9 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
         envelope, metadata: response.policyDelivery, outcome: .applied, reason: nil
       )
       await recordVersionLockReceipt(envelope, outcome: .applied, reason: nil)
-      return acceptance
+      // A replacement bearer can refresh regular policy, but its response
+      // cannot inherit readiness from a previous session.
+      return (acceptance, credential === scriptSession ? envelope.originalV11 : nil)
     } catch {
       let refreshError = Self.mapManagerError(error)
       switch refreshError {

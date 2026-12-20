@@ -18,7 +18,7 @@ struct DeviceSessionClientTests {
     let transport = SessionTestTransport(
       challenge: { body in
         #expect(body == candidate)
-        let decoded = try ReaderCapabilitiesProtocolV6.decode(body)
+        let decoded = try ReaderCandidateCodecV9.decode(body)
         #expect(decoded.readerCapabilities == expectedReaderCapabilities)
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
@@ -69,7 +69,7 @@ struct DeviceSessionClientTests {
     #expect(transport.requestCounts() == [1, 1])
   }
 
-  @Test("the session challenge advertises local writes, upgrade safety and ceilings but not scripts")
+  @Test("the session challenge binds scripts and the full enforcing reader set")
   func sessionChallengeAdvertisesEnforcingReaders() async throws {
     let sent = SentChallengeBodies()
     let transport = SessionTestTransport(
@@ -96,8 +96,8 @@ struct DeviceSessionClientTests {
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(object["readerCapabilities"] as? [String] == expectedReaderCapabilities)
     #expect(Set(object.keys) == ["deviceId", "keyId", "readerCapabilities", "schemaId"])
-    #expect(object["schemaId"] as? String == "urn:brewmdm:protocol:reader-capability-candidate:v6")
-    let decoded = try ReaderCapabilitiesProtocolV6.decode(body)
+    #expect(object["schemaId"] as? String == "urn:brewmdm:protocol:reader-capability-candidate:v9", "missing v9 script reader challenge")
+    let decoded = try ReaderCandidateCodecV9.decode(body)
     #expect(decoded.readerCapabilities == expectedReaderCapabilities)
   }
 
@@ -510,14 +510,16 @@ private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
 private let expectedReaderCapabilities = [
-  "local-homebrew-writes-reader/v1", "upgrade-safety-reader/v1", "version-ceilings-enforcement/v1",
+  "local-homebrew-writes-reader/v1", "managed-scripts-reader/v3", "upgrade-safety-reader/v1",
+  "version-ceilings-enforcement/v1", "version-locking-visibility/v1",
 ]
 
 private func exactCandidateBytes() -> Data {
   let fixture =
     #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","#
-    + #""readerCapabilities":["local-homebrew-writes-reader/v1","upgrade-safety-reader/v1","version-ceilings-enforcement/v1"],"#
-    + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v6"}"#
+    + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","upgrade-safety-reader/v1","#
+    + #""version-ceilings-enforcement/v1","version-locking-visibility/v1"],"#
+    + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v9"}"#
   return Data(fixture.utf8)
 }
 
@@ -813,7 +815,7 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
   }
 
   func challenge(body: Data) async throws -> AgentHTTPResponse {
-    let candidate = try ReaderCapabilitiesProtocolV6.decode(body)
+    let candidate = try ReaderCandidateCodecV9.decode(body)
     guard candidate.deviceId == trustedDeviceId,
       candidate.keyId == trustedKeyId,
       candidate.readerCapabilities == expectedReaderCapabilities

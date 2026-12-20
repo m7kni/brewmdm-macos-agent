@@ -20,7 +20,7 @@ struct ManagedScriptStart: Sendable {
 }
 
 /// A snapshot-only provider cannot serialise admission with publication.
-private protocol ScriptAdmissionProviding: HomebrewPolicyEnforcementContextProviding {
+package protocol ScriptAdmissionProviding: HomebrewPolicyEnforcementContextProviding {
     func withAcceptedHead<Result: Sendable>(
         _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
     ) async throws -> Result
@@ -41,7 +41,7 @@ package struct ManagedScriptPolicyProvider<Store: PolicyTrustStore>: HomebrewPol
 }
 
 extension ManagedScriptPolicyProvider: ScriptAdmissionProviding {
-    func withAcceptedHead<Result: Sendable>(
+    package func withAcceptedHead<Result: Sendable>(
         _ decide: @Sendable (PolicyEnforcementContext) throws -> Result
     ) async throws -> Result {
         try await manager.withEnforcementContext(authority: authority, decide)
@@ -77,23 +77,35 @@ package struct ManagedScriptRunPlan: Sendable {
         let scripts = try authority.scripts(in: policy)
         let candidate = scripts.first { script in
             !attempted.contains(script.identity) && script.schedule.isDue(
-                revision: script.revision, lastStart: records[script.identity], now: startedAt
+                revision: script.revision, lastStart: records[script.replayKey], now: startedAt
             )
         }
         guard let candidate else { return nil }
         guard let admission = provider as? any ScriptAdmissionProviding else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        let reservation = ManagedScriptRunRecord(revision: candidate.revision, startedAt: startedAt)
+        let reservation = ManagedScriptRunRecord(
+            revision: candidate.revision, startedAt: startedAt,
+            once: candidate.onceReservation
+        )
         try await admission.withAcceptedHead { head in
             try checkAdmission(candidate, policy: policy, head: head)
-            try ledger.recordStart(of: candidate.identity, reservation, current: Set(scripts.map(\.identity)))
+            guard candidate.admits(at: startedAt) else { throw HomebrewContainmentCoordinatorError.invalidState }
+            try ledger.recordStart(of: candidate.replayKey, reservation, current: Set(scripts.map(\.replayKey)))
         }
         // A withdrawal can win after reservation. Mint the start only inside
         // the final transaction; execution takes place after it returns.
         return try await admission.withAcceptedHead { head in
             try checkAdmission(candidate, policy: policy, head: head)
-            guard try ledger.records()[candidate.identity] == reservation, now() >= startedAt else {
+            guard try ledger.records()[candidate.replayKey] == reservation else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            // Verification and ledger I/O can outlast the authenticated session.
+            // Recheck synchronously, still under the accepted-head transaction.
+            try (authority as? ManagedScriptOnlineAuthority)?.checkBinding()
+            try Task.checkCancellation()
+            let instant = now()
+            guard instant >= startedAt, candidate.admits(at: instant) else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             return ManagedScriptStart(script: candidate, startedAt: startedAt)
@@ -142,6 +154,25 @@ package struct ManagedScriptContainmentAdapter: Sendable {
         }
     }
 
+    /// Reserve and persist under the same lease. Never hold the lease across the POST.
+    package func runAndDeliver(
+        send: @Sendable (Data) async throws -> Void
+    ) async throws {
+        guard let ledger = plan.ledger as? DarwinManagedScriptRunLedger else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var attempted: Set<String> = []
+        while !Task.isCancelled {
+            try await ledger.deliverPending(gate: invocationGate, send: send)
+            let lease = try invocationGate.acquire()
+            defer { lease.release() }
+            guard let run = try await coordinator.executeNextManagedScript(plan, excluding: attempted) else { return }
+            let body = try ManagedScriptResultRecordV1.encode(run, limits: .pinned)
+            try ledger.replacePendingResult(expected: nil, with: body)
+            attempted.insert(run.identity)
+        }
+    }
+
     private func runNext(excluding attempted: Set<String>) async throws -> ManagedScriptRun? {
         let lease = try invocationGate.acquire()
         defer { lease.release() }
@@ -165,6 +196,10 @@ package struct ManagedScriptLedgerIdentity: Codable, Equatable, Sendable {
         )
     }
 
+    fileprivate func matches(instance: String, device: String) -> Bool {
+        instanceID == instance && deviceID == device
+    }
+
     package init(origin: String, instanceID: String, deviceID: String) throws {
         guard EffectivePolicyProtocolV2.isCanonicalHTTPSOrigin(origin),
               UUID(uuidString: instanceID)?.uuidString.lowercased() == instanceID,
@@ -186,6 +221,7 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         let identity: ManagedScriptLedgerIdentity
         let publicationID: String
         var records: [String: ManagedScriptRunRecord]
+        var pending: Data?
 
         func encoded() throws -> Data {
             let encoder = JSONEncoder()
@@ -261,10 +297,51 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         try withDirectory { parent in
             var envelope = try read(parent)
             let previous = envelope.records[identity]
-            guard !identity.isEmpty, current.contains(identity), record.revision > 0,
+            guard envelope.pending == nil, !identity.isEmpty, current.contains(identity), record.revision > 0,
+                  !identity.hasPrefix("admin:") || record.once != nil,
+                  previous?.revision != record.revision || previous?.once != true,
                   record.revision >= (previous?.revision ?? 0), record.startedAt >= (previous?.startedAt ?? 0)
             else { throw Failure.persistenceFailure }
             envelope.records[identity] = record
+            let bytes = try envelope.encoded()
+            // Leave room for a base64 result before committing a consumed start.
+            if record.once != nil, bytes.count + 2 * Int(ScriptResultIngress.maximumRecordBytes) > Self.maximumBytes {
+                throw Failure.persistenceFailure
+            }
+            try persist(bytes, in: parent, exclusive: false)
+        }
+    }
+
+    /// A single pending result back-pressures admission. Compare exact bytes before removing it.
+    package func pendingResult() throws -> Data? {
+        try withDirectory { try read($0).pending }
+    }
+
+    package func deliverPending(
+        gate: any HomebrewContainmentInvocationGating, send: @Sendable (Data) async throws -> Void
+    ) async throws {
+        guard let body = try pendingResult() else { return }
+        try await send(body)
+        let lease = try gate.acquire()
+        defer { lease.release() }
+        try replacePendingResult(expected: body, with: nil)
+    }
+
+    package func replacePendingResult(expected: Data?, with replacement: Data?) throws {
+        try withDirectory { parent in
+            var envelope = try read(parent)
+            guard envelope.pending == expected, expected == nil || replacement == nil else {
+                throw Failure.persistenceFailure
+            }
+            if let replacement {
+                let result = try decodeManagedScriptResultV1(replacement)
+                guard result.purpose == ManagedScriptV1Constants.purposeAdmin,
+                      binding.matches(instance: result.instanceId, device: result.deviceId),
+                      let record = envelope.records[result.purpose + ":" + result.scriptId],
+                      record.revision == result.scriptRevision, record.startedAt == result.startedAt
+                else { throw Failure.persistenceFailure }
+            }
+            envelope.pending = replacement
             try persist(envelope.encoded(), in: parent, exclusive: false)
         }
     }
@@ -322,7 +399,9 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: bytes),
               envelope.version == 1, envelope.identity == binding,
               Self.isPublicationID(envelope.publicationID), pending || envelope.publicationID == expectedPublicationID,
-              envelope.records.allSatisfy({ !$0.key.isEmpty && $0.value.revision > 0 }),
+              envelope.records.allSatisfy({
+                  !$0.key.isEmpty && $0.value.revision > 0 && (!$0.key.hasPrefix("admin:") || $0.value.once != nil)
+              }),
               (try? envelope.encoded()) == bytes else { throw Failure.historyInvalid }
         if sync {
             guard fsync(fileFD) == 0, fsync(parent) == 0,

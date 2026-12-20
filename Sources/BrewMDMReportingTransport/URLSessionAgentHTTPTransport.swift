@@ -1006,6 +1006,30 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
 
+  /// Containment validates the complete record and its target. Transport binds the
+  /// receipt to those unchanged bytes and keeps readiness a distinct message.
+  package func submitScriptResult(
+    _ body: Data, origin: String, runID: String, bodyLimit: Int, credential: DeviceSessionCredential
+  ) async throws {
+    guard body.count <= bodyLimit, ScriptReadinessWire.isCanonicalID(runID),
+          let record = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+          record["scriptReadiness"] == nil, record["runId"] as? String == runID
+    else { throw AgentHTTPTransportError.invalidRequest }
+    let response = try await sendScriptReadiness(
+      body: body, bodyLimit: bodyLimit, origin: origin, credential: credential
+    )
+    try StrictCompletionJSON.validate(response.body)
+    guard let reply = try JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+          Set(reply.keys) == ["status", "receipt"], let status = reply["status"] as? String,
+          status == "committed" || status == "replayed",
+          let receipt = reply["receipt"] as? [String: String], Set(receipt.keys) == ["runId", "acceptedAt"],
+          receipt["runId"] == runID, let accepted = receipt["acceptedAt"]
+    else { throw AgentHTTPTransportError.invalidResponse }
+    let date = ISO8601DateFormatter()
+    if accepted.contains(".") { date.formatOptions.insert(.withFractionalSeconds) }
+    guard date.date(from: accepted) != nil else { throw AgentHTTPTransportError.invalidResponse }
+  }
+
   func sendScriptReadiness(
     body: Data, bodyLimit: Int, origin: String, credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {

@@ -1,6 +1,7 @@
 import BrewMDMDeviceIdentity
 import BrewMDMLogging
 import BrewMDMMacOSProcess
+import BrewMDMPolicy
 import BrewMDMProtocol
 import BrewMDMXPC
 import CryptoKit
@@ -610,6 +611,128 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 1)
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("production convergence admits a signed assignment and retries only the recorded non-root refusal")
+    func daemonManagedScriptConvergence() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-convergence.example.invalid")
+        let custodian = fixture.custodian
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let directory = fixture.directory.directory
+        // The actual runner must refuse even when CI happens to run as the service user.
+        try Data().write(to: directory.appending(path: "managed-script-workspaces"))
+        let policy = try await ScriptConvergenceFixture(directory: directory.path, binding: fixture.enrolled)
+        ScriptConvergenceHTTP.exchange.withLock { $0 = .init(policy: policy.response, publication: ack.publicationID) }
+        defer { ScriptConvergenceHTTP.exchange.withLock { $0 = nil } }
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ScriptConvergenceHTTP.self]
+        )
+        var scripts = policy.cycle(custodian: custodian, disk: fixture.directory.store, keys: KeyProviderFixture(fixture.signingKey))
+        scripts.makeTransport = { _ in transport }
+        let client = PolicyRefreshClient(sessionAcquirer: custodian, transport: transport, store: policy.store)
+        let authority = try fixture.enrolled.policyBootstrapAuthority()
+        let convergence = HomebrewRemotePolicyConvergenceRefresher(
+            refreshOnline: { try await client.refreshOnline(authority: authority, scriptSession: $0) },
+            policyProvider: policy, scripts: scripts, upgradeSafetyDrainer: NoUpgradeSafetyDrainer(),
+            logger: BrewMDMDiscardingEndpointLogger()
+        )
+        await convergence.refresh()
+        let pending = try #require(try ledger.pendingResult())
+        let record = try decodeManagedScriptResultV1(pending)
+        #expect(record.effectiveRevision == 14)
+        #expect(record.purpose == "admin")
+        #expect(record.outcome.kind == "refused")
+        #expect(record.outcome.reason == "containment-unavailable")
+        await convergence.refresh()
+        let exchange = try #require(ScriptConvergenceHTTP.exchange.withLock { $0 })
+        #expect(exchange.results == [pending, pending])
+        let results = "/agent/v1/scripts/results"
+        let effective = "/agent/v1/policy/effective"
+        #expect(exchange.paths == [results, effective, results, results, results, effective])
+        #expect(try ledger.pendingResult() == nil)
+        #expect(try ledger.records()["admin:" + record.scriptId]?.revision == 7)
+        let unrelated = try credential(0x77)
+        let mismatch = try await client.refreshOnline(authority: authority, scriptSession: unrelated)
+        #expect(mismatch.acceptance == .idempotent)
+        #expect(mismatch.originalV11 == nil)
+    }
+
+    @Test("a session invalidated after reservation cannot cross final script admission")
+    func daemonManagedScriptInvalidation() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-results.example.invalid")
+        let custodian = fixture.custodian
+        let session = try await custodian.acquireSession()
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let policy = try await ScriptConvergenceFixture(directory: fixture.directory.directory.path, binding: fixture.enrolled) {
+            if try !ledger.records().isEmpty { await custodian.invalidateSession(rejectedCredential: session) }
+        }
+        let manager = PolicyTrustManager(store: policy.store)
+        _ = try await manager.accept(TolerantEffectivePolicyEnvelope.decode(policy.response))
+        let cycle = policy.cycle(custodian: custodian, disk: fixture.directory.store, keys: KeyProviderFixture(fixture.signingKey))
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
+        )
+        // A regular file cannot serve as a workspace, even on an incorrectly configured host.
+        try Data().write(to: fixture.directory.directory.appending(path: "managed-script-workspaces"))
+        let ready = try await ScriptPolicyConvergence.Ready(
+            directory: fixture.directory.directory.path, publicationID: ack.publicationID, binding: fixture.enrolled,
+            publicKey: fixture.signingKey.publicKeyX963(), transport: transport, credential: session, custodian: custodian
+        )
+        await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
+            try await cycle.run(original: policy.response, ready: ready)
+        }
+        #expect(await custodian.hasActiveSession() == false)
+        #expect(try ledger.records()["admin:10000000-0000-4000-8000-000000000001"]?.revision == 7)
+        #expect(try ledger.pendingResult() == nil, "invalidated session reached the script runner")
+    }
+
+    @Test("daemon drains the same result after a lost receipt only under the current session")
+    func daemonManagedScriptResultRetry() async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-results.example.invalid")
+        let custodian = fixture.custodian
+        let port = try await fixture.makeTransport()
+        let ack = try await custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let script = "10000000-0000-4000-8000-000000000001"
+        let replay = "admin:" + script
+        try ledger.recordStart(of: replay, .init(revision: 7, startedAt: 1800000001, once: true), current: [replay])
+        let body = Data("""
+            {"schemaId":"urn:brewmdm:protocol:managed-script-result:v1","instanceId":"\(fixture.enrolled.instanceID)",
+             "deviceId":"\(fixture.enrolled.deviceID)","effectiveRevision":20,"scriptId":"\(script)","scriptRevision":7,
+             "runId":"40000000-0000-4000-8000-000000000001","purpose":"admin","startedAt":1800000001,
+             "durationMilliseconds":25,"outcome":{"kind":"exited","exitCode":0},
+             "stdout":{"maskedText":"fixture","truncated":false},"stderr":{"maskedText":"","truncated":false}}
+            """.utf8)
+        try ledger.replacePendingResult(expected: nil, with: body)
+        ResultRetryURLFixture.requests.withLock { $0 = [] }
+        let transport = try URLSessionAgentHTTPTransport(
+            baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
+        )
+        let ready = try await ScriptPolicyConvergence.Ready(
+            directory: fixture.directory.directory.path, publicationID: ack.publicationID,
+            binding: fixture.enrolled, publicKey: fixture.signingKey.publicKeyX963(), transport: transport,
+            credential: custodian.acquireSession(), custodian: custodian
+        )
+        let gate = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: fixture.directory.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let foreign = try #require(String(bytes: body, encoding: .utf8)).replacingOccurrences(
+            of: fixture.enrolled.deviceID, with: "50000000-0000-4000-8000-000000000002"
+        )
+        await #expect(throws: ManagedScriptPolicyError.invalidEntry) { try await ready.send(Data(foreign.utf8)) }
+        #expect(ResultRetryURLFixture.requests.withLock { $0.isEmpty })
+        await #expect(throws: AgentHTTPTransportError.transportFailed) { try await ready.retryPending(gate: gate) }
+        #expect(try ledger.pendingResult() == body)
+        try await ready.retryPending(gate: gate)
+        #expect(try ledger.pendingResult() == nil)
+        #expect(ResultRetryURLFixture.requests.withLock { $0 } == [body, body])
+        await custodian.releaseEstablishedSession()
+        await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) { try await ready.send(body) }
+        #expect(ResultRetryURLFixture.requests.withLock { $0 } == [body, body])
     }
 
     @Test("passive bootstrap validates the acknowledged publication, even after a late pending write")
@@ -1930,6 +2053,33 @@ private enum ScriptBootstrapRefusalScenario: CaseIterable, Equatable, Sendable {
     }
 }
 
+private final class ResultRetryURLFixture: URLProtocol {
+    static let requests = Mutex<[Data]>([])
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let body = scriptRequestBody(request)
+        let count = Self.requests.withLock { $0.append(body); return $0.count }
+        guard count == 2, let url = request.url, url.path == "/agent/v1/scripts/results",
+              request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") != nil,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+            return
+        }
+        let reply = """
+            {"status":"replayed","receipt":{"runId":"40000000-0000-4000-8000-000000000001",
+            "acceptedAt":"2026-09-06T12:00:00Z"}}
+            """
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// Isolated URLSession responder for the last await on each refusal path.
 private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
     typealias Reply = @Sendable ([String: String]) throws -> [String: String]
@@ -1953,7 +2103,7 @@ private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
 
     override func startLoading() {
         do {
-            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: requestBody())
+            let envelope = try JSONDecoder().decode([String: [String: String]].self, from: scriptRequestBody(request))
             guard let fields = envelope["scriptReadiness"], let operation = fields["operation"],
                   let url = request.url, url.path == "/agent/v1/scripts/results", request.httpMethod == "POST",
                   let response = HTTPURLResponse(
@@ -1977,19 +2127,19 @@ private final class ScriptBootstrapRefusalURLFixture: URLProtocol {
     }
 
     override func stopLoading() {}
+}
 
-    private func requestBody() -> Data {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var body = Data()
-        var buffer = [UInt8](repeating: 0, count: 1_024)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count > 0 else { return body }
-            body.append(contentsOf: buffer.prefix(count))
-        }
+func scriptRequestBody(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var body = Data()
+    var buffer = [UInt8](repeating: 0, count: 1_024)
+    while true {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        guard count > 0 else { return body }
+        body.append(contentsOf: buffer.prefix(count))
     }
 }
 

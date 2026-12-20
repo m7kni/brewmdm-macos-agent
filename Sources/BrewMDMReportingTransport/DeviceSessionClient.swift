@@ -111,13 +111,8 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         throw DeviceSessionAcquisitionError.terminal
       }
 
-      let candidateBytes = try ReaderCapabilitiesProtocolV6.encode(
-        ReaderCapabilityCandidateV6(
-          schemaId: readerCapabilityCandidateSchemaIdV6,
-          deviceId: deviceId,
-          keyId: keyId,
-          readerCapabilities: MacEffectivePolicyReader.capabilities
-        )
+      let candidateBytes = try ReaderCandidateCodecV9.encode(
+        ReaderCapabilityCandidateV9(deviceId: deviceId, keyId: keyId)
       )
       let challengeResponse = try await transport.challenge(body: candidateBytes)
       guard challengeResponse.statusCode == 200 else {
@@ -340,7 +335,7 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   }
 }
 
-private enum StrictCompletionJSON {
+enum StrictCompletionJSON {
   static func validate(_ data: Data) throws {
     guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes,
       String(data: data, encoding: .utf8) != nil

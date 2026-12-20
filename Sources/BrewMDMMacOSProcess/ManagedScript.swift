@@ -40,9 +40,12 @@ package struct ManagedScriptRunRecord: Codable, Equatable, Sendable {
     /// Unix seconds.
     package let startedAt: UInt64
 
-    package init(revision: UInt64, startedAt: UInt64) {
+    let once: Bool?
+
+    package init(revision: UInt64, startedAt: UInt64, once: Bool? = nil) {
         self.revision = revision
         self.startedAt = startedAt
+        self.once = once
     }
 }
 
@@ -57,6 +60,7 @@ package enum ManagedScriptSchedule: Equatable, Sendable {
         // Never advance a revision or replace its start with an earlier time.
         guard now >= lastStart.startedAt else { return false }
         guard lastStart.revision == revision else { return lastStart.revision < revision }
+        guard lastStart.once != true else { return false }
         switch self {
         case .once:
             return false
@@ -73,10 +77,10 @@ package enum ManagedScriptExecutionContext: String, CaseIterable, Sendable {
     case coordinatorRoot = "coordinator-root"
     /// An interactive-user request can be decoded but the agent never fulfils it.
     case signedInUser = "signed-in-user"
-    /// The agent's non-root service account. Attribute scripts only.
+    /// The agent's non-root service account. Legacy v2 allows attributes only.
     case daemonNonRoot = "daemon-non-root"
 
-    /// Checks the wire pairing, not whether this agent can run in that context.
+    /// Checks the legacy v2 pairing. A v3 administrator needs online authority.
     package func isAllowed(for purpose: ManagedScriptPurpose) -> Bool {
         switch (self, purpose) {
         case (.coordinatorRoot, .admin), (.signedInUser, .admin), (.daemonNonRoot, .attribute): true
@@ -154,9 +158,16 @@ package struct ManagedScript: Equatable, Sendable, CustomStringConvertible, Cust
         self.body = body
     }
 
-    /// The only supported local context. Never substitute it for a different signed context.
+    // Only the original-byte v11 reader in this file can authorise a v3 administrator entry.
+    fileprivate var window: Range<UInt64>?
+
+    var replayKey: String { window == nil ? identity : purpose.wireValue + ":" + identity }
+    var onceReservation: Bool? { window == nil ? nil : schedule == .once }
+
+    func admits(at time: UInt64) -> Bool { window?.contains(time) ?? true }
+
     var permitsServiceAccountExecution: Bool {
-        executionContext == .daemonNonRoot && executionContext.isAllowed(for: purpose)
+        executionContext == .daemonNonRoot && (executionContext.isAllowed(for: purpose) || window != nil)
     }
 
     // The body may hold a secret, so it never reaches a log by description.
@@ -283,9 +294,57 @@ package protocol ManagedScriptRunning: Sendable {
     func run(_ script: ManagedScript) async -> ManagedScriptResult
 }
 
-/// Reads the scripts the verified policy carries. `ManagedScriptPolicyEntries`
-/// decodes the signed list; nothing in production implements this until the
-/// agent accepts an effective policy that can carry one.
+/// Reads the scripts the verified policy carries.
 package protocol ManagedScriptAuthorityReading: Sendable {
     func scripts(in policy: PolicyEnforcementContext) throws -> [ManagedScript]
+}
+
+/// The authenticated online response must still be the accepted head on each read.
+package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
+    private let original: Data
+    private let instanceID: String
+    private let deviceID: String
+    private let now: @Sendable () -> UInt64
+
+    let checkBinding: @Sendable () throws -> Void
+
+    package init(
+        original: Data, instanceID: String, deviceID: String, now: @escaping @Sendable () -> UInt64,
+        checkBinding: @escaping @Sendable () throws -> Void
+    ) {
+        self.checkBinding = checkBinding
+        self.original = original
+        self.instanceID = instanceID
+        self.deviceID = deviceID
+        self.now = now
+    }
+
+    package func scripts(in policy: PolicyEnforcementContext) throws -> [ManagedScript] {
+        try checkBinding()
+        let verified = try EffectivePolicyProtocolV11.authenticate(
+            original, capabilities: ScriptAuthorityV3.readerSet, pinned: policy.pinnedTrust, now: now()
+        )
+        guard policy.instanceId == instanceID, policy.deviceId == deviceID,
+              verified.identity.effectiveRevision == policy.effectiveRevision,
+              verified.identity.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest
+        else { throw ManagedScriptPolicyError.invalidEntry }
+        // Collection is a separate operation. Never turn it into an administrator run.
+        return try (verified.envelope.payload.managedScripts ?? []).compactMap { entry in
+            guard entry.purpose == ManagedScriptV1Constants.purposeAdmin else { return nil }
+            guard entry.executionContext == ManagedScriptExecutionContext.daemonNonRoot.rawValue,
+                  let interpreter = ManagedScriptInterpreter(rawValue: entry.interpreter),
+                  let output = Int(exactly: entry.runLimits.outputBytesPerStream)
+            else { throw ManagedScriptPolicyError.invalidEntry }
+            var script = ManagedScript(
+                identity: entry.scriptId, revision: entry.scriptRevision, purpose: .admin,
+                interpreter: interpreter, executionContext: .daemonNonRoot,
+                schedule: entry.schedule.intervalSeconds.map { .every(seconds: $0) } ?? .once,
+                runLimits: ManagedScriptRunLimits(
+                    timeoutMilliseconds: entry.runLimits.timeoutMilliseconds, outputBytesPerStream: output
+                ), body: entry.body
+            )
+            script.window = verified.envelope.issuedAt..<entry.expiresAt
+            return script
+        }
+    }
 }
