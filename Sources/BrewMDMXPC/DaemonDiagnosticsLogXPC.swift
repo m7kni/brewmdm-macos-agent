@@ -43,6 +43,7 @@ public enum BrewMDMDiagnosticsLogRedaction {
         let key = String(parts[0])
         let value = String(parts[1])
         guard allowedKeys.contains(key), validValue(key: key, value: value) else { continue }
+        if key == "local-command", fields.first != "event=containment-terminal" { continue }
         fields.append("\(key)=\(value)")
       }
       guard fields.first?.hasPrefix("event=") == true else { return nil }
@@ -52,7 +53,7 @@ public enum BrewMDMDiagnosticsLogRedaction {
   }
 
   private static let allowedKeys: Set<String> = [
-    "event", "stage", "cause", "disposition", "digest", "lineage",
+    "event", "stage", "cause", "disposition", "local-command", "digest", "lineage",
     "protocol-revision", "enrollment-origin", "key-provider", "policy-trust-roots",
     "gatekeeper", "metadata-reader", "package-identifier", "developer-team-identifier",
     "agent-version", "macos-version",
@@ -77,6 +78,7 @@ public enum BrewMDMDiagnosticsLogRedaction {
     guard !value.isEmpty, value.utf8.count <= 256 else { return false }
     return switch key {
     case "event": allowedEvents.contains(value)
+    case "local-command": BrewMDMLocalHomebrewAction(rawValue: value) != nil
     default:
       value.unicodeScalars.allSatisfy {
         (0x30...0x39).contains($0.value)

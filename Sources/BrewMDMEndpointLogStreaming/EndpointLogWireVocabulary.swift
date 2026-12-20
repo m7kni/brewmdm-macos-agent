@@ -188,6 +188,8 @@ package enum EndpointLogWireDisposition: String, CaseIterable, Sendable {
 /// cause that is true of it, and a record whose event the protocol does not
 /// list, or lists at another severity, has no projection: the outbox counts it
 /// as a `record-invalid` loss instead of sending a batch the origin refuses.
+/// The local command stays in device diagnostics: this wire record has no
+/// command attribute, and its disposition alone does not identify a command.
 package struct EndpointLogWireRecord: Equatable, Sendable {
     package let component: BrewMDMEndpointLogComponent
     package let event: EndpointLogWireEvent
