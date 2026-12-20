@@ -383,8 +383,8 @@ uninstaller="$temporary_root/brewmdm-uninstall"
 transform_uninstaller "$uninstaller"
 
 # The Swift fixture supplies the lifecycle's actual failure line. No binding,
-# device key or staged capability is present. Each process can commit one
-# deletion before its independent readback times out (user, then group).
+# device key or staged capability is present. The lifecycle owns readback:
+# neither success nor a persistent failure may replay the entire operation.
 if [ "${1:-}" = account-readback ]; then
   printf '%s\n' "$2" > "$temporary_root/diagnostic"
   cat > "$temporary_root/lifecycle-fixture" <<'EOF'
@@ -393,13 +393,11 @@ set -eu
 [ "$1" = uninstall ] || exit 64
 root=${BREWMDM_TEST_EVENTS%/*}
 printf 'lifecycle uninstall\n' >> "$BREWMDM_TEST_EVENTS"
-[ "$(grep -Fxc 'lifecycle uninstall' "$BREWMDM_TEST_EVENTS")" -le 3 ] || exit 71
+[ "$(grep -Fxc 'lifecycle uninstall' "$BREWMDM_TEST_EVENTS")" -eq 1 ] || exit 71
 [ -f "$root/db/brewmdm-installer/install-state.v1" ] || exit 69
 for record in user group; do
   if [ -f "$root/$record" ]; then
     rm "$root/$record"
-    cat "$root/diagnostic" >&2
-    exit 70
   fi
 done
 if [ -f "$root/refuse" ]; then cat "$root/refuse" >&2; exit 70; fi
@@ -417,7 +415,7 @@ EOF
       fresh) : > "$temporary_root/user"; : > "$temporary_root/group" ;;
       partial) : > "$temporary_root/group" ;;
       unrelated) sed 's/service-account-removal/device-identity-key-removal/' "$temporary_root/diagnostic" > "$temporary_root/refuse"; expected=1 ;;
-      persistent) cp "$temporary_root/diagnostic" "$temporary_root/refuse"; expected=3 ;;
+      persistent) cp "$temporary_root/diagnostic" "$temporary_root/refuse"; expected=1 ;;
     esac
     result=0
     run_uninstaller "$uninstaller" 0 || result=$?
@@ -431,6 +429,8 @@ EOF
     fi
     [ "$result" = 0 ] || exit "$result"
     [ ! -s "$state" ]
+    [ ! -e "$temporary_root/user" ]
+    [ ! -e "$temporary_root/group" ]
     [ ! -e "$install_state_file" ]
     [ ! -e "$lifecycle" ]
     [ ! -e "$temporary_root/library/brewmdm-uninstall" ]
