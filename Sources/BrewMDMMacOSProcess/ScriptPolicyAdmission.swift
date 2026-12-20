@@ -1,0 +1,60 @@
+import BrewMDMProtocol
+import Foundation
+
+/// The daemon supplies the acknowledged enrolment, online response and session
+/// checks. Only containment can construct the runner, workspace and run plan.
+package struct ScriptPolicyAdmission: Sendable {
+    private let ledger: DarwinManagedScriptRunLedger
+    private let directory: String
+    private let instanceID: String
+    private let deviceID: String
+
+    package init(directory: String, origin: String, instanceID: String, deviceID: String, publicationID: String) throws {
+        let identity = try ManagedScriptLedgerIdentity(origin: origin, instanceID: instanceID, deviceID: deviceID)
+        ledger = DarwinManagedScriptRunLedger(
+            directory: directory, binding: identity, expectedPublicationID: publicationID
+        )
+        try ledger.validateExisting()
+        self.directory = directory
+        self.instanceID = instanceID
+        self.deviceID = deviceID
+    }
+
+    package func retryPending(
+        gate: any HomebrewContainmentInvocationGating, send: @Sendable (Data) async throws -> Void
+    ) async throws {
+        try await ledger.deliverPending(gate: gate, send: send)
+    }
+
+    package func apply(
+        onlineResponse: Data, gate: any HomebrewContainmentInvocationGating,
+        coordinator: HomebrewContainmentCoordinator, now: @escaping @Sendable () -> UInt64,
+        checkBinding: @escaping @Sendable () throws -> Void, send: @Sendable (Data) async throws -> Void
+    ) async throws {
+        let bounds = ManagedScriptManifestLimits.pinned.admin
+        guard let limits = ManagedScriptLimits(
+            bodyBytes: bounds.bodyBytes.upperBound, outputBytes: bounds.outputBytesPerStream.upperBound,
+            timeoutSeconds: bounds.timeoutMilliseconds.upperBound / 1000
+        ) else { throw ManagedScriptPolicyError.invalidManifest }
+        let authority = ManagedScriptOnlineAuthority(
+            original: onlineResponse, instanceID: instanceID, deviceID: deviceID, now: now, checkBinding: checkBinding
+        )
+        let plan = ManagedScriptRunPlan(
+            authority: authority, ledger: ledger,
+            runner: MacOSManagedScriptRunner(workspaceRoot: directory + "/managed-script-workspaces", limits: limits),
+            now: now
+        )
+        try await ManagedScriptContainmentAdapter(
+            invocationGate: gate, coordinator: coordinator, plan: plan
+        ).runAndDeliver(send: send)
+    }
+
+    /// Check the complete wire record again on every delivery, including after restart.
+    package func resultIdentity(_ body: Data) throws -> (runID: String, maximumBytes: Int) {
+        let run = try decodeManagedScriptResultV1(body)
+        guard run.instanceId == instanceID, run.deviceId == deviceID,
+              run.purpose == ManagedScriptV1Constants.purposeAdmin
+        else { throw ManagedScriptPolicyError.invalidEntry }
+        return (run.runId, Int(ManagedScriptLimitsV1.adminResultIngressBytes))
+    }
+}

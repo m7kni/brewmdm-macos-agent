@@ -166,8 +166,9 @@ struct URLSessionAgentHTTPTransportTests {
         "Content-Type": "application/json", "Cache-Control": "no-store",
       ], bodyChunks: [Data(receipt.utf8)]))
       do {
-        try await transport.submitManagedScriptResult(
-          body, origin: origin, instanceID: instance, deviceID: device, credential: credential
+        try await transport.submitScriptResult(
+          body, origin: origin, runID: run, bodyLimit: Int(ManagedScriptLimitsV1.adminResultIngressBytes),
+          credential: credential
         )
         #expect(reply == run)
       } catch AgentHTTPTransportError.invalidResponse {

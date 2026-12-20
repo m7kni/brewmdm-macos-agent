@@ -662,8 +662,9 @@ struct BrewMDMEnrollmentCustodianTests {
             baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
         )
         // A regular file cannot serve as a workspace, even on an incorrectly configured host.
-        let ready = try await ManagedScriptDaemonCycle.Ready(
-            ledger: ledger, workspace: fixture.directory.v4URL.path, binding: fixture.enrolled,
+        try Data().write(to: fixture.directory.directory.appending(path: "managed-script-workspaces"))
+        let ready = try await ScriptPolicyConvergence.Ready(
+            directory: fixture.directory.directory.path, publicationID: ack.publicationID, binding: fixture.enrolled,
             publicKey: fixture.signingKey.publicKeyX963(), transport: transport, credential: session, custodian: custodian
         )
         await #expect(throws: DeviceSessionAcquisitionError.retryable(retryAfter: nil)) {
@@ -696,14 +697,19 @@ struct BrewMDMEnrollmentCustodianTests {
         let transport = try URLSessionAgentHTTPTransport(
             baseOrigin: #require(URL(string: fixture.enrolled.origin)), protocolClasses: [ResultRetryURLFixture.self]
         )
-        let ready = try await ManagedScriptDaemonCycle.Ready(
-            ledger: fixture.ledger(expected: ack.publicationID), workspace: fixture.directory.directory.path,
+        let ready = try await ScriptPolicyConvergence.Ready(
+            directory: fixture.directory.directory.path, publicationID: ack.publicationID,
             binding: fixture.enrolled, publicKey: fixture.signingKey.publicKeyX963(), transport: transport,
             credential: custodian.acquireSession(), custodian: custodian
         )
         let gate = DarwinHomebrewContainmentInvocationGate(
             testDirectory: fixture.directory.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
         )
+        let foreign = String(decoding: body, as: UTF8.self).replacingOccurrences(
+            of: fixture.enrolled.deviceID, with: "50000000-0000-4000-8000-000000000002"
+        )
+        await #expect(throws: ManagedScriptPolicyError.invalidEntry) { try await ready.send(Data(foreign.utf8)) }
+        #expect(ResultRetryURLFixture.requests.withLock { $0.isEmpty })
         await #expect(throws: AgentHTTPTransportError.transportFailed) { try await ready.retryPending(gate: gate) }
         #expect(try ledger.pendingResult() == body)
         try await ready.retryPending(gate: gate)

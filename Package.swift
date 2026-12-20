@@ -192,7 +192,7 @@ let package = Package(
                 "BrewCommandObservationRuntime.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
-                "ManagedScriptDaemonCycle.swift",
+                "ScriptPolicyConvergence.swift",
             ],
             swiftSettings: variantSwiftSettings
         ),
@@ -238,7 +238,7 @@ let package = Package(
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
-                "ManagedScriptDaemonCycle.swift",
+                "ScriptPolicyConvergence.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -279,7 +279,7 @@ let package = Package(
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
-                "ManagedScriptDaemonCycle.swift",
+                "ScriptPolicyConvergence.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]

@@ -8,7 +8,7 @@ import Foundation
 struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
     let refreshOnline: @Sendable (DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?)
     let policyProvider: any HomebrewPolicyEnforcementContextProviding
-    let scripts: ManagedScriptDaemonCycle
+    let scripts: ScriptPolicyConvergence
     let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
     let logger: any BrewMDMEndpointLogging
 
@@ -30,7 +30,7 @@ struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergence
 
 /// A readiness decision lasts only for the current convergence cycle. The
 /// publication and outstanding evidence survive session and process changes.
-struct ManagedScriptDaemonCycle: Sendable {
+struct ScriptPolicyConvergence: Sendable {
     let custodian: BrewMDMEnrollmentCustodian
     let bindingStore: any BrewMDMEnrollmentBindingStoring
     let keyProvider: any DeviceIdentityKeyProvider
@@ -40,8 +40,7 @@ struct ManagedScriptDaemonCycle: Sendable {
     var makeTransport: @Sendable (URL) throws -> URLSessionAgentHTTPTransport = { try URLSessionAgentHTTPTransport(baseOrigin: $0) }
 
     struct Ready: Sendable {
-        let ledger: DarwinManagedScriptRunLedger
-        let workspace: String
+        let admission: ScriptPolicyAdmission
         let binding: BrewMDMEnrollmentBinding
         let publicKey: Data
         let transport: URLSessionAgentHTTPTransport
@@ -49,11 +48,13 @@ struct ManagedScriptDaemonCycle: Sendable {
         let custodian: BrewMDMEnrollmentCustodian
         let checkSession: @Sendable () throws -> Void
 
-        init(ledger: DarwinManagedScriptRunLedger, workspace: String, binding: BrewMDMEnrollmentBinding,
+        init(directory: String, publicationID: String, binding: BrewMDMEnrollmentBinding,
              publicKey: Data, transport: URLSessionAgentHTTPTransport, credential: DeviceSessionCredential,
-             custodian: BrewMDMEnrollmentCustodian) {
-            self.ledger = ledger
-            self.workspace = workspace
+             custodian: BrewMDMEnrollmentCustodian) throws {
+            admission = try ScriptPolicyAdmission(
+                directory: directory, origin: binding.origin, instanceID: binding.instanceID,
+                deviceID: binding.deviceID, publicationID: publicationID
+            )
             self.binding = binding
             self.publicKey = publicKey
             self.transport = transport
@@ -65,14 +66,14 @@ struct ManagedScriptDaemonCycle: Sendable {
         }
 
         func retryPending(gate: any HomebrewContainmentInvocationGating) async throws {
-            try await ledger.deliverPending(gate: gate) { try await send($0) }
+            try await admission.retryPending(gate: gate) { try await send($0) }
         }
 
         func send(_ body: Data) async throws {
             try await custodian.requireCurrentReportingSession(credential, binding: binding)
-            try await transport.submitManagedScriptResult(
-                body, origin: binding.origin, instanceID: binding.instanceID, deviceID: binding.deviceID,
-                credential: credential
+            let result = try admission.resultIdentity(body)
+            try await transport.submitScriptResult(
+                body, origin: binding.origin, runID: result.runID, bodyLimit: result.maximumBytes, credential: credential
             )
             try await custodian.requireCurrentReportingSession(credential, binding: binding)
         }
@@ -97,15 +98,8 @@ struct ManagedScriptDaemonCycle: Sendable {
         try await custodian.requireCurrentReportingSession(session, binding: binding)
         let ready = try disk.withScriptBootstrapBinding(verifyingWith: key) { current, directory in
             guard current == binding else { throw ScriptReplayBootstrapError.retry }
-            let identity = try ManagedScriptLedgerIdentity(
-                origin: binding.origin, instanceID: binding.instanceID, deviceID: binding.deviceID
-            )
-            let ledger = DarwinManagedScriptRunLedger(
-                directory: directory, binding: identity, expectedPublicationID: ack.publicationID
-            )
-            try ledger.validateExisting()
-            return Ready(
-                ledger: ledger, workspace: directory + "/managed-script-workspaces", binding: binding,
+            return try Ready(
+                directory: directory, publicationID: ack.publicationID, binding: binding,
                 publicKey: key, transport: transport, credential: session, custodian: custodian
             )
         }
@@ -115,27 +109,14 @@ struct ManagedScriptDaemonCycle: Sendable {
 
     func run(original: Data, ready: Ready) async throws {
         try await custodian.requireCurrentReportingSession(ready.credential, binding: ready.binding)
-        let bounds = ManagedScriptManifestLimits.pinned.admin
-        guard let limits = ManagedScriptLimits(
-            bodyBytes: bounds.bodyBytes.upperBound, outputBytes: bounds.outputBytesPerStream.upperBound,
-            timeoutSeconds: bounds.timeoutMilliseconds.upperBound / 1000
-        ) else { throw ManagedScriptPolicyError.invalidManifest }
-        let authority = ManagedScriptOnlineAuthority(
-            original: original, instanceID: ready.binding.instanceID, deviceID: ready.binding.deviceID, now: now
-        ) {
-            guard try bindingStore.read(verifyingWith: ready.publicKey) == ready.binding else {
-                throw ScriptReplayBootstrapError.refused
-            }
-            try ready.checkSession()
-        }
-        let plan = ManagedScriptRunPlan(
-            authority: authority, ledger: ready.ledger,
-            runner: MacOSManagedScriptRunner(workspaceRoot: ready.workspace, limits: limits), now: now
+        try await ready.admission.apply(
+            onlineResponse: original, gate: gate, coordinator: coordinator, now: now,
+            checkBinding: {
+                guard try bindingStore.read(verifyingWith: ready.publicKey) == ready.binding else {
+                    throw ScriptReplayBootstrapError.refused
+                }
+                try ready.checkSession()
+            }, send: { try await ready.send($0) }
         )
-        try await ManagedScriptContainmentAdapter(
-            invocationGate: gate, coordinator: coordinator, plan: plan
-        ).runAndDeliver { body in
-            try await ready.send(body)
-        }
     }
 }

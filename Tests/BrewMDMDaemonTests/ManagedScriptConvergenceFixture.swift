@@ -78,7 +78,7 @@ struct ScriptConvergenceFixture: ScriptAdmissionProviding {
     }
 
     func cycle(custodian: BrewMDMEnrollmentCustodian, disk: DarwinBrewMDMEnrollmentBindingStore,
-               keys: any DeviceIdentityKeyProvider) -> ManagedScriptDaemonCycle {
+               keys: any DeviceIdentityKeyProvider) -> ScriptPolicyConvergence {
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: self, predictor: MacOSHomebrewDependencyPlanPredictor(),
             stateCollector: HomebrewInventoryAuthoritativeStateCollector(collectContent: { throw CancellationError() }),
@@ -86,8 +86,8 @@ struct ScriptConvergenceFixture: ScriptAdmissionProviding {
             reportSink: HomebrewContainmentReportSink { _ in throw CancellationError() },
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
-        return ManagedScriptDaemonCycle(custodian: custodian, bindingStore: disk, keyProvider: keys,
-                                        gate: gate, coordinator: coordinator, now: Self.now)
+        return ScriptPolicyConvergence(custodian: custodian, bindingStore: disk, keyProvider: keys,
+                                       gate: gate, coordinator: coordinator, now: Self.now)
     }
 }
 

@@ -396,7 +396,7 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 refreshOnline: policyRefresher.refreshOnline,
                 policyProvider: policyProvider,
-                scripts: ManagedScriptDaemonCycle(
+                scripts: ScriptPolicyConvergence(
                     custodian: custodian, bindingStore: bindingStore, keyProvider: keyProvider,
                     gate: invocationGate, coordinator: coordinator, now: Self.unixSeconds
                 ),
