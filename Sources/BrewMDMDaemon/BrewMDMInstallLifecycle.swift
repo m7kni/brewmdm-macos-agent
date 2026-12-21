@@ -89,6 +89,7 @@ package enum BrewCommandPathShimFailure: Equatable, Sendable {
     case deactivationFailed
     case statusPublicationFailed
     case activationReconciliationFailed
+    case shellHookUnavailable
 
     fileprivate var logFields: String {
         switch self {
@@ -106,6 +107,7 @@ package enum BrewCommandPathShimFailure: Equatable, Sendable {
         case .deactivationFailed: return "cause=deactivation-failed"
         case .statusPublicationFailed: return "cause=status-publication-failed"
         case .activationReconciliationFailed: return "cause=activation-reconciliation-failed"
+        case .shellHookUnavailable: return "cause=shell-hook-unavailable"
         }
     }
 }
@@ -804,10 +806,16 @@ package protocol BrewCommandPathShimFileSystem: Sendable {
     func atomicallyActivatePath(_ bytes: Data) throws
     func uninstallToForwardingTombstone() throws
     func isInactiveAfterUninstall() throws -> Bool
+    /// Writes the system-wide zsh hook only where no foreign `/etc/zshenv`
+    /// exists, and removes it only while it still carries the managed marker.
+    func atomicallyInstallShellHook(_ bytes: Data) throws
+    func removeShellHook() throws
 }
 
 extension BrewCommandPathShimFileSystem {
     package func isInactiveAfterUninstall() throws -> Bool { false }
+    package func atomicallyInstallShellHook(_ bytes: Data) throws {}
+    package func removeShellHook() throws {}
 }
 
 package enum BrewCommandPathShimFileSystemError: Error, Equatable, Sendable {
@@ -971,11 +979,44 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
                 continue
             }
         }
-        return true
+        return (try? shellHookOwnership()) != .managed
     }
 
     package func atomicallyActivatePath(_ bytes: Data) throws { try atomic(bytes, at: "private/etc/paths.d/00-brewmdm", mode: 0o644) }
     package func uninstallToForwardingTombstone() throws { try atomic(Data("#!/bin/sh\nexec /opt/homebrew/bin/brew \"$@\"\n".utf8), at: "opt/brewmdm/bin/brew", mode: 0o755) }
+
+    private enum ShellHookOwnership: Equatable {
+        case absent
+        case managed
+        case foreign
+    }
+
+    /// A file that is not exactly a root-owned 0644 regular file carrying the
+    /// managed marker is foreign: it is never replaced or removed.
+    private func shellHookOwnership() throws -> ShellHookOwnership {
+        do {
+            let existing = try validatedBytes(at: BrewCommandShellHook.relativePath, mode: 0o644)
+            return BrewCommandShellHook.isManaged(existing) ? .managed : .foreign
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .absent
+        } catch is BrewCommandPathShimFileSystemError {
+            return .foreign
+        }
+    }
+
+    package func atomicallyInstallShellHook(_ bytes: Data) throws {
+        guard try shellHookOwnership() != .foreign else {
+            throw BrewCommandPathShimFileSystemError.unsafePath
+        }
+        try atomic(bytes, at: BrewCommandShellHook.relativePath, mode: 0o644)
+    }
+
+    package func removeShellHook() throws {
+        // Anything unreadable or not ours is left alone: an administrator's
+        // own file, or a symlink to one, must never fail an uninstall.
+        guard (try? shellHookOwnership()) == .managed else { return }
+        try remove(BrewCommandShellHook.relativePath)
+    }
 
     /// Reads the lifecycle's fixed state only after validating every asset
     /// required for an active user-origin handoff. A marker is never enough to
@@ -1490,6 +1531,7 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
                 recordFailure(.deactivationFailed)
                 degraded = true
             }
+            try? files.removeShellHook()
             do { try files.atomicallyWriteMarker(status.markerBytes) } catch {
                 recordFailure(.statusPublicationFailed)
                 degraded = true
@@ -1506,15 +1548,22 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
             // descriptor readback. paths.d activation is deliberately last.
             try files.reconcileHandoffRuntimeDirectory()
             try files.atomicallyActivatePath(BrewCommandPathShimActivation.bytes)
-            return .available
         } catch {
             recordFailure(.activationReconciliationFailed)
             try? files.deactivateActivation()
+            try? files.removeShellHook()
             try? files.atomicallyWriteMarker(
                 BrewCommandPathShimStatus.collisionCheckUnavailable.markerBytes
             )
             return .collisionCheckUnavailable
         }
+        // PATH order alone cannot keep the launcher first once a user's own
+        // profile runs Homebrew's shell setup, so the zsh hook follows
+        // activation. It is optional: a failure leaves the shim active.
+        do { try files.atomicallyInstallShellHook(BrewCommandShellHook.bytes) } catch {
+            recordFailure(.shellHookUnavailable)
+        }
+        return .available
     }
 
     package func isInactiveAfterUninstall() throws -> Bool {
@@ -1524,6 +1573,9 @@ package struct BrewCommandPathShimLifecycle: BrewCommandPathShimReconciling, Sen
     package func uninstallToTombstone() throws {
         var firstError: (any Error)?
         do { try files.deactivateActivation() } catch { firstError = error }
+        do { try files.removeShellHook() } catch {
+            if firstError == nil { firstError = error }
+        }
         do { try files.uninstallToForwardingTombstone() } catch {
             if firstError == nil { firstError = error }
         }

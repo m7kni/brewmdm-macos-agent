@@ -55,6 +55,7 @@ public struct BrewMDMDoctorCLI: Sendable {
     private let client: any BrewMDMDaemonStatusRequesting
     private let isExecutable: @Sendable (String) -> Bool
     private let pathActivationActive: @Sendable () -> Bool
+    private let brewResolution: @Sendable () -> BrewMDMBrewResolution
     private let now: @Sendable () -> UInt64
     private let json: Bool
 
@@ -63,7 +64,8 @@ public struct BrewMDMDoctorCLI: Sendable {
         json: Bool = false,
         now: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) },
         isExecutable: (@Sendable (String) -> Bool)? = nil,
-        pathActivationActive: (@Sendable () -> Bool)? = nil
+        pathActivationActive: (@Sendable () -> Bool)? = nil,
+        brewResolution: (@Sendable () -> BrewMDMBrewResolution)? = nil
     ) {
         self.client = client
         self.json = json
@@ -78,6 +80,14 @@ public struct BrewMDMDoctorCLI: Sendable {
                 return resolvedExecutable(Self.activeLauncherPath)
             }
             return Self.hasActivePathFile(at: Self.pathActivationPath)
+        }
+        // A test that injects the filesystem view gets a matching answer and
+        // never starts the real login shell of the machine running it.
+        self.brewResolution = brewResolution ?? {
+            if injectedExecutable {
+                return resolvedExecutable(Self.activeLauncherPath) ? .managed : .bypassed
+            }
+            return BrewMDMBrewResolutionProbe().resolve()
         }
     }
 
@@ -122,6 +132,7 @@ public struct BrewMDMDoctorCLI: Sendable {
                 "/opt/homebrew/bin/brew",
                 "/usr/local/bin/brew",
             ].contains(where: isExecutable),
+            brewResolution: brewResolution(),
             now: now()
         )
         let exitStatus = checks.allSatisfy { !$0.tested || $0.passed } ? EXIT_SUCCESS : EXIT_FAILURE
@@ -171,6 +182,7 @@ public struct BrewMDMDoctorCLI: Sendable {
         containmentLaunchable: Bool,
         pathShimIntact: Bool,
         homebrewReachable: Bool,
+        brewResolution: BrewMDMBrewResolution = .managed,
         now: UInt64
     ) -> [BrewMDMDoctorCheck] {
         // The doctor runs as the invoking user and has no authenticated path to
@@ -203,6 +215,7 @@ public struct BrewMDMDoctorCLI: Sendable {
                   detail: pathShimIntact
                       ? "active PATH shim is installed"
                       : "active PATH shim is missing or incomplete"),
+            brewResolutionCheck(brewResolution),
             .init(name: "homebrew-reachable", passed: homebrewReachable,
                   detail: homebrewReachable ? "fixed Homebrew executable exists" : "Homebrew executable is unavailable"),
             checkIn,
@@ -210,6 +223,29 @@ public struct BrewMDMDoctorCLI: Sendable {
                   detail: "not tested: doctor does not contact the control plane; the check-in above may be old",
                   tested: false),
         ]
+    }
+
+    /// The installed files cannot show the shell's lookup order, so this asks a
+    /// fresh login shell. A bypass means local `brew` changes never reach
+    /// BrewMDM, whatever the other checks say.
+    static func brewResolutionCheck(_ resolution: BrewMDMBrewResolution) -> BrewMDMDoctorCheck {
+        let name = "brew-resolves-to-managed-command"
+        switch resolution {
+        case .managed:
+            return .init(name: name, passed: true, detail: "a fresh login shell runs the managed brew command")
+        case .bypassed:
+            return .init(
+                name: name, passed: false,
+                detail: "a fresh login shell does not run the managed brew command, so local brew changes bypass BrewMDM; "
+                    + "check your shell profile for a brew alias, function or PATH change"
+            )
+        case .untested:
+            return .init(
+                name: name, passed: false,
+                detail: "not tested: doctor could not read how your login shell resolves brew",
+                tested: false
+            )
+        }
     }
 }
 

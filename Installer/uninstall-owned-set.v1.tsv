@@ -31,6 +31,7 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm-installer/.install-state.v1.tmp	file	lifecycle	shell
 /private/var/db/brewmdm-installer/.install-state.v1.lock	file	lifecycle	shell
 /private/etc/paths.d/00-brewmdm	file	lifecycle	lifecycle
+/private/etc/zshenv	file	lifecycle	lifecycle
 /private/var/db/brewmdm-runtime	directory	lifecycle	lifecycle
 /private/var/db/brewmdm-runtime/command-observation.v1.sock	file	lifecycle	lifecycle
 /opt/brewmdm/bin/brew	file	lifecycle	kept

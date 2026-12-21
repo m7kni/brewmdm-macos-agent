@@ -59,10 +59,14 @@ resolves `brew`. In a fresh login shell on a Mac with the active launcher,
 Run `/usr/local/bin/brewmdm doctor` to check the installation. A failure on
 `path-shim-intact` means the packaged template, active launcher or PATH entry
 is missing or does not match what the agent expects. Ask your administrator to
-check the signed agent installation. If that check passes but your shell
-still resolves another command, check for an alias, shell function or PATH
-setting that takes precedence. `doctor` checks the installed files, not your
-shell's lookup order.
+check the signed agent installation. `path-shim-intact` checks the installed
+files only. A failure on `brew-resolves-to-managed-command` means a fresh
+login shell of yours resolves `brew` to another command, so your local
+changes bypass BrewMDM: check your shell profile for an alias, shell function
+or PATH setting that takes precedence. `doctor` starts your own login shell
+(`zsh` or `bash`, from `SHELL`) as an interactive shell with no input, asks it
+`type brew` and gives up after ten seconds; any other shell, or a shell that
+cannot be read, is reported as not tested and never as a pass.
 
 Use the subcommand first, as in `brew upgrade`. The launcher sends a write
 with leading options to the CLI for refusal. It never drops an option and
@@ -93,17 +97,42 @@ with mode `0644` and exactly these bytes:
 ```
 
 The final newline is required. The filename sorts the entry before other
-numeric `paths.d` entries; the two lines remain adjacent and in this order. The
-second line is load-bearing: it makes `brew shellenv` see the native prefix
-already present and emit no PATH prepend. The acceptance proof is resolution
-order, not the existence of the file: a fresh login shell must resolve the
-BrewMDM launcher before `/opt/homebrew/bin/brew`, and
-`brew shellenv | grep '^export PATH'` must produce no output.
+numeric `paths.d` entries; the two lines remain adjacent and in this order, so
+a shell that has not read a user profile resolves the launcher first and a
+missing launcher falls through to native Homebrew. The acceptance proof is
+resolution order, not the existence of the file: a fresh login shell must
+resolve `brew` to the managed command, which `doctor` checks.
 
-No shell profile, dotfile, alias, shell function, or user-owned file is read or
-modified. A user who later replaces `PATH` explicitly has opted out of this
-observation point; the stream is unavailable for invocations that do not
-resolve through the launcher, not zero.
+PATH order alone does not survive Homebrew's standard shell setup. A user whose
+profile runs `eval "$(/opt/homebrew/bin/brew shellenv)"` has the native prefix
+prepended after `paths.d` was read, so typing `brew` ran native Homebrew,
+which failed on the service-owned prefix. A shell function wins over any PATH
+entry, so the installer also owns a system-wide zsh startup file. No user-owned
+file is read or modified:
+
+- `/private/etc/zshenv` is a root-owned regular file, mode `0644`, whose first
+  line is the marker `# BrewMDM-managed: brew command v1`. macOS ships no such
+  file. In an interactive zsh it defines `brew` as a function that runs
+  `/opt/brewmdm/bin/brew` when that is executable and otherwise runs
+  `command brew`, so a missing launcher never breaks `brew`. Non-interactive
+  shells and scripts do not define it.
+- The installer writes it after the `paths.d` activation, with the same atomic,
+  no-follow, read-back discipline. It replaces the file only while it carries
+  the marker. Any other `/etc/zshenv` (an administrator's own file, or a link to
+  one) is never replaced or removed: the shim stays active, the installer logs
+  `cause=shell-hook-unavailable`, and `doctor` reports the bypass.
+- Deactivation (an external manager or an unavailable collision check) and
+  uninstall remove the file only while it carries the marker.
+- Bash and other shells have no system-wide startup file that runs after a
+  user's profile and is not part of macOS, so they are not covered. `doctor`
+  reports `brew-resolves-to-managed-command` as failed there. Showing the
+  bypass in the console needs a new user-origin status value on the device
+  origin route, a protocol and control plane change that is not made here.
+
+A user who later replaces `PATH` explicitly, or defines their own `brew`
+alias or function, has opted out of this observation point; the stream is
+unavailable for invocations that do not resolve through the launcher, not
+zero.
 
 The installed system has three shim assets. The package carries the first two;
 the lifecycle creates the active launcher from the packaged template:
@@ -290,8 +319,9 @@ from argv.
 Install and upgrade use this order:
 
 1. reconcile the existing service-account, ownership, and install-state work;
-2. deactivate `/etc/paths.d/00-brewmdm` immediately if collision detection or
-   asset validation says the shim must be unavailable;
+2. deactivate `/etc/paths.d/00-brewmdm` and remove the marked zsh hook
+   immediately if collision detection or asset validation says the shim must be
+   unavailable;
 3. validate the packaged observer's designated requirement and validate the
    exact root-owned launcher template without executing either one;
 4. create and validate the fixed prefix directories descriptor-relatively,
@@ -320,8 +350,8 @@ have passed read-back.
 
 The supported [`brewmdm-uninstall`](../Installer/brewmdm-uninstall) entry
 point invokes the locked install lifecycle. Its `uninstallToTombstone` step
-removes `/etc/paths.d/00-brewmdm`, atomically replaces the launcher at
-`/opt/brewmdm/bin/brew` with a script that forwards to native Homebrew, and
+removes `/etc/paths.d/00-brewmdm` and the marked zsh hook, atomically replaces
+the launcher at `/opt/brewmdm/bin/brew` with a script that forwards to native Homebrew, and
 removes the observer handoff runtime directory. The lifecycle must complete
 this step before restoring Homebrew ownership or removing the account, key
 and install state. The outer uninstaller continues package cleanup after the
@@ -354,6 +384,10 @@ Implementation tests must cover:
 
 - exact paths-file bytes, ordering, ownership, mode, no-follow creation,
   atomic replacement, read-back, and activation-last ordering;
+- the zsh hook: written after activation, rewritten only while it carries the
+  marker, left alone when foreign, removed on deactivation and uninstall, and
+  in a real interactive zsh winning over a PATH that lists native Homebrew
+  first while falling through when the launcher is absent;
 - fresh zsh, Bash and POSIX-sh resolution order, including native fall-through
   when the launcher is absent or non-executable;
 - byte-exact argv, environment, working directory, stdio, signal/job-control
