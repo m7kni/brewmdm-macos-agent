@@ -79,7 +79,7 @@ public struct BrewMDMBrewResolutionProbe: Sendable {
             return .untested
         }
         guard reading.wait(timeout: .now() + .seconds(2)) == .success else { return .untested }
-        return Self.classify(String(decoding: collected.data, as: UTF8.self))
+        return Self.classify(String(bytes: collected.data, encoding: .utf8) ?? "")
     }
 }
 

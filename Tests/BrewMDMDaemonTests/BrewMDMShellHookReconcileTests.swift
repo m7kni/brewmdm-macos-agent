@@ -15,7 +15,8 @@ struct BrewMDMShellHookReconcileTests {
 
         #expect(status == .available)
         #expect(try root.read("private/etc/paths.d/00-brewmdm") == Data("/opt/brewmdm/bin\n/opt/homebrew/bin\n".utf8))
-        let hook = String(decoding: try root.read("private/etc/zshenv"), as: UTF8.self)
+        let hookBytes = try root.read("private/etc/zshenv")
+        let hook = String(bytes: hookBytes, encoding: .utf8) ?? ""
         #expect(hook.hasPrefix("# BrewMDM-managed: brew command v1\n"))
         #expect(hook.contains("[[ -o interactive ]]"))
         #expect(hook.contains("brew() {"))
