@@ -262,6 +262,15 @@ struct HomebrewProcessSpecification: Sendable {
         timeout = readBoundary.timeout
     }
 
+    /// A signed-in user's read-only command. The caller has already validated
+    /// the argv against its closed verb, option and name lists.
+    init(localRead arguments: [String]) {
+        self.arguments = arguments
+        stdoutLimit = 16 * 1024 * 1024
+        stderrLimit = 64 * 1024
+        timeout = .seconds(120)
+    }
+
     // Package-local fixture constructor. It is used only to exercise the POSIX
     // launch boundary without invoking Homebrew from unit tests.
     init(testArguments: [String], timeout: Duration = .seconds(15)) {
@@ -686,6 +695,30 @@ private struct HomebrewLegacyOutputAccumulator: HomebrewProcessOutputAccumulatin
   }
 }
 
+/// Keeps standard output whatever the exit status, since `brew outdated <name>`
+/// and `brew missing` report a finding by failing. Standard error is dropped.
+private struct HomebrewLocalReadAccumulator: HomebrewProcessOutputAccumulating {
+  private var stdout: BoundedOutputCapture
+
+  init(specification: HomebrewProcessSpecification) {
+    stdout = BoundedOutputCapture(limit: specification.stdoutLimit, stream: .stdout)
+  }
+
+  mutating func append(_ bytes: UnsafeRawBufferPointer, stream: HomebrewOutputStream) throws {
+    guard stream == .stdout else { return }
+    try stdout.append(Data(bytes))
+  }
+
+  func complete(status: Int32) throws -> HomebrewLocalReadOutput {
+    guard (status & 0x7f) == 0 else { throw MacOSHomebrewProcessError.terminatedBySignal }
+    return HomebrewLocalReadOutput(stdout: stdout.data, exitStatus: (status >> 8) & 0xff)
+  }
+
+  func complete(error _: MacOSHomebrewProcessError) -> HomebrewLocalReadOutput {
+    HomebrewLocalReadOutput(stdout: Data(), exitStatus: EXIT_FAILURE)
+  }
+}
+
 private struct HomebrewSafeOutputAccumulator: HomebrewProcessOutputAccumulating {
   private var gateway = HomebrewOperationOutputGateway()
   private var stdoutRedactor: HomebrewStreamingExactValueRedactor
@@ -914,7 +947,24 @@ package struct HomebrewReadOnlyCommandExecution: Equatable, Sendable {
   }
 }
 
+/// What a signed-in user's read-only command printed, for that user's terminal.
+package struct HomebrewLocalReadOutput: Equatable, Sendable {
+  package let stdout: Data
+  package let exitStatus: Int32
+
+  package init(stdout: Data, exitStatus: Int32) {
+    self.stdout = stdout
+    self.exitStatus = exitStatus
+  }
+}
+
 private protocol HomebrewReadOnlyCommandOutputCapturing: HomebrewProcessExecuting {
+  func executeLocalRead(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String],
+    beforeSpawn: (@Sendable () throws -> Void)?
+  ) async throws -> HomebrewLocalReadOutput
+
   func executeReadOnlyCommand(
     specification: HomebrewProcessSpecification,
     environment: [String: String],
@@ -1839,36 +1889,13 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
     _ command: HomebrewReadOnlyCommand
   ) async -> HomebrewReadOnlyCommandExecution {
     do {
-      let specification = HomebrewProcessSpecification(readOnlyCommand: command)
-      let context = try CurrentMacOSHost.context()
-      try MacOSHostSupport.validate(
-        effectiveUserID: context.effectiveUserID,
-        architecture: context.architecture,
-        operatingSystemMajor: context.operatingSystemMajor
-      )
-      let baseline = HomebrewProcessEnvironment.make(
-        accountName: context.accountName,
-        homeDirectory: homeDirectory ?? context.homeDirectory,
-        temporaryDirectory: context.temporaryDirectory
-      )
-      let configuration = try runner.launchConfigurationStore.launchConfiguration(over: baseline)
-      var environment = configuration.environment
-      let overlay = try runner.networkBoundaryEnvironment(
-        serviceHomeDirectory: context.homeDirectory,
-        childEnvironment: environment,
-        protectedNames: Set(baseline.keys), managedProxy: configuration.proxy
-      )
-      environment.merge(overlay.environment) { _, boundary in boundary }
+      let launch = try prepareLaunch()
       guard let capturing = runner.readOnlyCommandCapturingExecutor else {
-        var output = HomebrewSafeOutputAccumulator()
-        return HomebrewReadOnlyCommandExecution(
-          capture: output.complete(error: .launchFailed),
-          exitStatus: nil
-        )
+        throw MacOSHomebrewProcessError.launchFailed
       }
       return await capturing.executeReadOnlyCommand(
-        specification: specification, environment: environment,
-        beforeSpawn: runner.managedProxyPrecondition(applied: overlay.managedProxyApplied, environment: environment)
+        specification: HomebrewProcessSpecification(readOnlyCommand: command),
+        environment: launch.environment, beforeSpawn: launch.beforeSpawn
       )
     } catch {
       var output = HomebrewSafeOutputAccumulator()
@@ -1877,6 +1904,50 @@ package struct MacOSHomebrewReadOnlyCommandExecutor: HomebrewReadOnlyCommandExec
         exitStatus: nil
       )
     }
+  }
+
+  /// Answers a signed-in user's read-only command in the same service-account
+  /// environment and network boundary as a remote one, returning what it printed.
+  package func executeLocalRead(arguments: [String]) async throws -> HomebrewLocalReadOutput {
+    let launch = try prepareLaunch()
+    guard let capturing = runner.readOnlyCommandCapturingExecutor else {
+      throw MacOSHomebrewProcessError.launchFailed
+    }
+    return try await capturing.executeLocalRead(
+      specification: HomebrewProcessSpecification(localRead: arguments),
+      environment: launch.environment, beforeSpawn: launch.beforeSpawn
+    )
+  }
+
+  private struct Launch {
+    let environment: [String: String]
+    let beforeSpawn: (@Sendable () throws -> Void)?
+  }
+
+  private func prepareLaunch() throws -> Launch {
+    let context = try CurrentMacOSHost.context()
+    try MacOSHostSupport.validate(
+      effectiveUserID: context.effectiveUserID,
+      architecture: context.architecture,
+      operatingSystemMajor: context.operatingSystemMajor
+    )
+    let baseline = HomebrewProcessEnvironment.make(
+      accountName: context.accountName,
+      homeDirectory: homeDirectory ?? context.homeDirectory,
+      temporaryDirectory: context.temporaryDirectory
+    )
+    let configuration = try runner.launchConfigurationStore.launchConfiguration(over: baseline)
+    var environment = configuration.environment
+    let overlay = try runner.networkBoundaryEnvironment(
+      serviceHomeDirectory: context.homeDirectory,
+      childEnvironment: environment,
+      protectedNames: Set(baseline.keys), managedProxy: configuration.proxy
+    )
+    environment.merge(overlay.environment) { _, boundary in boundary }
+    return Launch(
+      environment: environment,
+      beforeSpawn: runner.managedProxyPrecondition(applied: overlay.managedProxyApplied, environment: environment)
+    )
   }
 }
 
@@ -2180,6 +2251,26 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     }
     return await withTaskCancellationHandler {
       await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+  }
+
+  func executeLocalRead(
+    specification: HomebrewProcessSpecification,
+    environment: [String: String],
+    beforeSpawn: (@Sendable () throws -> Void)?
+  ) async throws -> HomebrewLocalReadOutput {
+    let worker = Task.detached { () throws -> HomebrewLocalReadOutput in
+      var output = HomebrewLocalReadAccumulator(specification: specification)
+      var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
+      return try Self.executeSynchronously(
+        specification: specification, environment: environment, spawner: spawner, output: &output,
+        beforeSpawn: beforeSpawn, preObservation: &ignoredObservation
+      )
+    }
+    return try await withTaskCancellationHandler {
+      try await worker.value
     } onCancel: {
       worker.cancel()
     }

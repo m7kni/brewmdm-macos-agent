@@ -44,9 +44,22 @@ In Settings, **Homebrew** > **Allow local Homebrew changes** is on by
 default. Turning it off blocks local writes once the Mac applies the signed
 policy. It does not change scheduled or remote work.
 
-Read-only subcommands such as `list`, `info` and `outdated` still go straight
-to native Homebrew. A working `brew list` does not prove that your shell is
-using the launcher or that policy allows a change.
+Homebrew takes a lock in the prefix to update itself and to refresh package
+data, even for a command that changes nothing. Your account cannot take that
+lock, so the launcher also sends reads such as `outdated`, `info`, `search`
+and `deps` to the CLI. The daemon runs them as the service account and returns
+their standard output and exit status. They accept package names and a fixed
+set of options, never a file or URL, which Homebrew would load as code.
+`outdated` compares against the data from the last managed `brew update`.
+
+Reads of local state, such as `list` and `config`, run native Homebrew as you,
+with its automatic update and package data refresh turned off. A working
+`brew list` does not prove that your shell is using the launcher or that
+policy allows a change.
+
+`doctor` is refused because its advice assumes your account owns the prefix;
+use `brewmdm doctor`. `bundle` and `exec` are refused because they can install
+packages outside the policy.
 
 ### Troubleshoot local `brew` commands
 
@@ -134,7 +147,7 @@ POSIX `sh` program with only three top-level actions:
 1. start an isolated background pipeline that offers the original argument
    vector to the signed observer on standard input as NUL-delimited fields;
 2. when the first argument not starting with a hyphen is one of the fixed
-   mutating subcommands, execute
+   subcommands that change the prefix or need a lock in it, execute
    `exec /usr/local/bin/brewmdm brew "$@"` (see "Managed prefix and local
    changes");
 3. otherwise execute `exec /opt/homebrew/bin/brew "$@"` as the final
@@ -156,8 +169,10 @@ conditional, or shared descriptor on the foreground branch. Failure to fork,
 open a pipe, start the observer, connect, read, classify, send, or persist may
 lose telemetry but cannot select, delay, replace, or suppress the final
 `exec`. The native process replaces the launcher process, retaining its PID,
-stdin, stdout, stderr, working directory, environment, terminal, signal and job
-control, and exit status exactly as a direct invocation would. The native path
+stdin, stdout, stderr, working directory, terminal, signal and job control, and
+exit status exactly as a direct invocation would. The launcher adds only
+`HOMEBREW_NO_AUTO_UPDATE` and, for reads of local state,
+`HOMEBREW_NO_INSTALL_FROM_API` to its environment. The native path
 is absolute, so the launcher cannot recurse or resolve another wrapper.
 
 If the native executable itself is absent or refuses the invocation, the

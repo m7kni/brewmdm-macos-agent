@@ -603,6 +603,11 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     _ request: BrewMDMDaemonLocalHomebrewXPCRequest,
     reply: @escaping (BrewMDMDaemonLocalHomebrewXPCReply) -> Void
   )
+
+  func localHomebrewRead(
+    _ request: BrewMDMDaemonLocalHomebrewReadXPCRequest,
+    reply: @escaping (BrewMDMDaemonLocalHomebrewReadXPCReply) -> Void
+  )
 }
 
 public final class BrewMDMDaemonSelfInstallXPCRequest: NSObject, NSSecureCoding {
@@ -1281,6 +1286,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
   private let localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)?
+  private let localHomebrewReader: (any BrewMDMDaemonLocalHomebrewReading)?
   private let permitsLocalHomebrew: Bool
 
   public init(
@@ -1301,6 +1307,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
     localHomebrewRunner = nil
+    localHomebrewReader = nil
     permitsLocalHomebrew = false
   }
 
@@ -1323,6 +1330,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     readCommandLineTools = nil
     readSetupProgress = nil
     localHomebrewRunner = nil
+    localHomebrewReader = nil
     permitsLocalHomebrew = false
   }
 
@@ -1338,6 +1346,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil,
     localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)? = nil,
+    localHomebrewReader: (any BrewMDMDaemonLocalHomebrewReading)? = nil,
     permitsLocalHomebrew: Bool = false
   ) {
     self.provider = provider
@@ -1351,6 +1360,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
     self.localHomebrewRunner = localHomebrewRunner
+    self.localHomebrewReader = localHomebrewReader
     self.permitsLocalHomebrew = permitsLocalHomebrew
   }
 
@@ -1587,6 +1597,27 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     Task {
       let outcome = await localHomebrewRunner.run(localRequest)
       replySink.send(BrewMDMDaemonLocalHomebrewXPCReply(requestIdentifier: requestIdentifier, outcome: outcome))
+    }
+  }
+
+  /// A signed-in user's read-only `brew` command, under the same peer check.
+  /// It changes no package, so it takes no containment lease.
+  public func localHomebrewRead(
+    _ request: BrewMDMDaemonLocalHomebrewReadXPCRequest,
+    reply: @escaping (BrewMDMDaemonLocalHomebrewReadXPCReply) -> Void
+  ) {
+    let requestIdentifier = request.requestIdentifier
+    guard permitsLocalHomebrew, let localHomebrewReader else {
+      reply(BrewMDMDaemonLocalHomebrewReadXPCReply(
+        requestIdentifier: requestIdentifier, result: .refused(.notPermitted)
+      ))
+      return
+    }
+    let read = request.request
+    let replySink = BrewMDMDaemonStatusReplySink(reply)
+    Task {
+      let result = await localHomebrewReader.read(read)
+      replySink.send(BrewMDMDaemonLocalHomebrewReadXPCReply(requestIdentifier: requestIdentifier, result: result))
     }
   }
 

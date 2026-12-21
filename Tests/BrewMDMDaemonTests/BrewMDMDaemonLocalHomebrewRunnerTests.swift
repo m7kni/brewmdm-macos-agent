@@ -1,3 +1,4 @@
+import BrewMDMMacOSProcess
 import BrewMDMXPC
 import Darwin
 import Foundation
@@ -96,6 +97,20 @@ struct BrewMDMDaemonLocalHomebrewRunnerTests {
         let request = try #require(BrewMDMLocalHomebrewRequest(action: .update))
         let path = NSTemporaryDirectory() + UUID().uuidString + "/absent"
         #expect(await BrewMDMDaemonLocalHomebrewRunner(testExecutablePath: path).run(request) == .unavailable)
+    }
+}
+
+@Suite("managed local Homebrew read runner")
+struct BrewMDMDaemonLocalHomebrewReaderTests {
+    @Test("the reader passes the validated argv and returns its output, or a closed failure")
+    func answersReads() async throws {
+        let read = try #require(BrewMDMLocalHomebrewRead(verb: .outdated, operands: ["--quiet"]))
+        let answering = BrewMDMDaemonLocalHomebrewReader { arguments in
+            HomebrewLocalReadOutput(stdout: Data(arguments.joined(separator: " ").utf8), exitStatus: 1)
+        }
+        #expect(await answering.read(read) == .answered(output: Data("outdated --quiet".utf8), exitStatus: 1))
+        let failing = BrewMDMDaemonLocalHomebrewReader { _ in throw MacOSHomebrewProcessError.timedOut }
+        #expect(await failing.read(read) == .refused(.failed))
     }
 }
 

@@ -308,6 +308,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
 let localHomebrewRunner = BrewMDMDaemonLocalHomebrewRunner()
+let localHomebrewReader = BrewMDMDaemonLocalHomebrewReader()
 let noticesService = BrewMDMDaemonCompanionNotices(custodian: custodian)
 private let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
@@ -337,6 +338,7 @@ let statusListener = BrewMDMDaemonStatusListener(
       },
       readSetupProgress: { await setupProgressReader.read() },
       localHomebrewRunner: localHomebrewRunner,
+      localHomebrewReader: localHomebrewReader,
       permitsLocalHomebrew: permitsLocalHomebrew
     )
   }
