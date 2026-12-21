@@ -31,6 +31,87 @@ struct HomebrewContainmentScheduledLockWindowTests {
         #expect(await policy.prepareProbes == [true])
         #expect(await collector.probes == [true])
     }
+
+    @Test("a check that finds work takes the lock, reads state again under it and then changes")
+    func remediationRereadsStateUnderTheLock() async throws {
+        let directory = try LockWindowDirectory()
+        let gate = directory.gate()
+        let policy = LockProbingPolicy(gate: gate, prohibitedFormulae: ["homebrew/core/wget"])
+        let collector = LockProbingCollector(gate: gate)
+        let operations = LockWindowOperationRunner(gate: gate)
+        let runner = HomebrewContainmentScheduledInvocationRunner(
+            policyEvaluator: policy,
+            stateCollector: collector,
+            operationRunner: operations,
+            invocationGate: gate
+        )
+
+        let result = try await runner.run()
+
+        #expect(result == .contained)
+        // The first read is lock-free; the confirming read and the change are not.
+        #expect(await collector.probes == [true, false])
+        #expect(await operations.probes == [false])
+        #expect(lockIsFree(gate))
+    }
+
+    @Test("a local change that waits for the lock runs once a scheduled check releases it")
+    func waitingLocalChangeRunsAfterTheLockIsReleased() throws {
+        let directory = try LockWindowDirectory()
+        let held = try directory.gate().acquire()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(300)) {
+            held.release()
+        }
+        let local = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid(),
+            waitingUpTo: .seconds(10)
+        )
+
+        let started = ContinuousClock.now
+        let lease = try local.acquire()
+        lease.release()
+
+        #expect(ContinuousClock.now - started >= .milliseconds(250))
+        #expect(ContinuousClock.now - started < .seconds(8))
+    }
+
+    @Test("a local change still gets the busy refusal when the lock is never released")
+    func waitingLocalChangeIsRefusedAfterTheBound() throws {
+        let directory = try LockWindowDirectory()
+        let held = try directory.gate().acquire()
+        defer { held.release() }
+        let local = DarwinHomebrewContainmentInvocationGate(
+            testDirectory: directory.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid(),
+            waitingUpTo: .milliseconds(300)
+        )
+
+        let started = ContinuousClock.now
+        #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+            try local.acquire()
+        }
+
+        #expect(ContinuousClock.now - started >= .milliseconds(250))
+        #expect(ContinuousClock.now - started < .seconds(8))
+    }
+
+    @Test("the production wait is a short fixed bound and the plain gate does not wait")
+    func productionWaitIsBounded() throws {
+        #expect(DarwinHomebrewContainmentInvocationGate.localChangeWaitLimit == .seconds(30))
+        let directory = try LockWindowDirectory()
+        let held = try directory.gate().acquire()
+        defer { held.release() }
+
+        let started = ContinuousClock.now
+        #expect(throws: HomebrewContainmentCoordinatorError.operationInProgress) {
+            try directory.gate().acquire()
+        }
+
+        #expect(ContinuousClock.now - started < .seconds(1))
+    }
 }
 
 private final class LockWindowDirectory: @unchecked Sendable {
@@ -81,10 +162,12 @@ private func lockIsFree(_ gate: DarwinHomebrewContainmentInvocationGate) -> Bool
 
 private actor LockProbingPolicy: HomebrewContainmentScheduledPolicyEvaluating {
     private let gate: DarwinHomebrewContainmentInvocationGate
+    private let prohibitedFormulae: [String]
     private(set) var prepareProbes: [Bool] = []
 
-    init(gate: DarwinHomebrewContainmentInvocationGate) {
+    init(gate: DarwinHomebrewContainmentInvocationGate, prohibitedFormulae: [String] = []) {
         self.gate = gate
+        self.prohibitedFormulae = prohibitedFormulae
     }
 
     func prepare() {
@@ -96,7 +179,7 @@ private actor LockProbingPolicy: HomebrewContainmentScheduledPolicyEvaluating {
         casks: [String]
     ) -> PolicyEvaluationResultV2 {
         PolicyEvaluationResultV2(
-            prohibitedFormulae: [],
+            prohibitedFormulae: prohibitedFormulae,
             prohibitedCasks: [],
             missingRequiredFormulae: [],
             missingRequiredCasks: [],
@@ -121,7 +204,13 @@ private actor LockProbingCollector: HomebrewAuthoritativeStateCollecting {
     }
 }
 
-private struct LockWindowOperationRunner: HomebrewContainmentScheduledOperationRunning {
+private actor LockWindowOperationRunner: HomebrewContainmentScheduledOperationRunning {
+    private let gate: DarwinHomebrewContainmentInvocationGate?
+    private(set) var probes: [Bool] = []
+
+    init(gate: DarwinHomebrewContainmentInvocationGate? = nil) {
+        self.gate = gate
+    }
     func flushPendingReport() -> HomebrewContainmentExecutionResult? { nil }
 
     func executeScheduled(
@@ -129,6 +218,7 @@ private struct LockWindowOperationRunner: HomebrewContainmentScheduledOperationR
         operation: HomebrewContainmentOperation,
         target: HomebrewPackageReferenceV1
     ) -> HomebrewContainmentExecutionResult {
-        HomebrewContainmentExecutionResult(outcome: .executedContained, report: nil)
+        if let gate { probes.append(lockIsFree(gate)) }
+        return HomebrewContainmentExecutionResult(outcome: .executedContained, report: nil)
     }
 }
