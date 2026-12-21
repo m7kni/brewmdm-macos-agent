@@ -105,7 +105,9 @@ package enum BrewMDMServiceAccountRemoval {
     ) throws {
         switch try inspectState() {
         case .absent:
-            return try verifyAbsent()
+            // A previous teardown may still be propagating. Require the same
+            // bounded whole-account proof below without repeating a deletion.
+            break
         case let .exact(userID, groupID, homePresent):
             if homePresent {
                 try removeHomeDirectory(userID, groupID)
