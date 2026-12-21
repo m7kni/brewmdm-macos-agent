@@ -57,13 +57,12 @@ struct FreshServiceAccountReadbackTests {
         try #require(flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0)
         var byte: UInt8 = 0
         for _ in 0..<1_048_576 {
-            if Darwin.write(descriptor, &byte, 1) == -1 {
-                let code = errno
-                if code == EINTR { continue }
-                try #require(code == EAGAIN)
-                try #require(fcntl(descriptor, F_SETFL, flags) == 0)
-                return
-            }
+            guard Darwin.write(descriptor, &byte, 1) == -1 else { continue }
+            let code = errno
+            if code == EINTR { continue }
+            try #require(code == EAGAIN)
+            try #require(fcntl(descriptor, F_SETFL, flags) == 0)
+            return
         }
         Issue.record("could not fill the readback pipe")
         throw POSIXError(.EIO)
@@ -79,16 +78,13 @@ struct FreshServiceAccountReadbackTests {
         return child
     }
 
+    private final class TestBundleAnchor: NSObject {}
+
     private func lifecycleExecutable() -> URL? {
-        var directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-        // SwiftPM puts the executable beside the test bundle, which on macOS
-        // may contain the runner under Contents/MacOS.
-        for _ in 0..<4 {
-            let executable = directory.appendingPathComponent("brewmdm-install-lifecycle")
-            if FileManager.default.isExecutableFile(atPath: executable.path) { return executable }
-            directory.deleteLastPathComponent()
-        }
-        return nil
+        // SwiftPM puts products beside the test bundle, not beside the system test runner.
+        let directory = Bundle(for: TestBundleAnchor.self).bundleURL.deletingLastPathComponent()
+        let executable = directory.appendingPathComponent("brewmdm-install-lifecycle")
+        return FileManager.default.isExecutableFile(atPath: executable.path) ? executable : nil
     }
 
     @Test("the parent launcher decodes the lifecycle executable's read-only reply")
