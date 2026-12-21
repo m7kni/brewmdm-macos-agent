@@ -94,6 +94,18 @@ struct BrewMDMContainmentPolicyContextSourceTests {
         }
         await #expect(throws: PolicyRefreshError.unavailable) { try await refusing() }
     }
+
+    @Test("a stored policy keeps the scheduled refresh refusing when no policy is assigned")
+    func storedPolicyKeepsScheduledRefreshRefusing() async throws {
+        // The scheduled run reconciles required and prohibited packages. A policy
+        // still cached on the device must not be enforced after the server says
+        // none is assigned, so the refresh refuses unless trust is all it holds.
+        let refresh = BrewMDMContainmentPolicyContextSource.refreshTolerating(
+            noPolicyAssigned: { throw PolicyRefreshError.noPolicyAssigned }
+        )
+
+        await #expect(throws: PolicyRefreshError.noPolicyAssigned) { try await refresh() }
+    }
 }
 
 private enum SourceTestError: Error { case unexpected }
