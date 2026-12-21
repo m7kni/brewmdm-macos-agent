@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenDirectory
+import Synchronization
 
 /// The fixed home written to the service account and checked on read-back.
 enum BrewMDMServiceAccountHome {
@@ -41,19 +42,20 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
 
 /// macOS implementation of the closed fixed-account boundary.
 ///
-/// It intentionally uses OpenDirectory rather than a shell or a generic
-/// subprocess runner. Creation is fail-closed and removes only records it
-/// created if a later fixed-contract step fails.
+/// Mutations use OpenDirectory. Post-delete POSIX reads run in a fresh
+/// process that can only look up this identity.
 package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
-    private static let accountName = "brewmdm"
+    fileprivate static let accountName = "brewmdm"
     private static let fullName = "BrewMDM Service"
     private static let shell = "/usr/bin/false"
     private static let hiddenAttribute = "dsAttrTypeNative:IsHidden"
     private static let disabledAuthenticationAuthority = ";DisabledUser;"
 
     private let node: ODNode
+    private let installerExecutable: URL
 
-    package init() throws {
+    package init(installerExecutable: URL) throws {
+        self.installerExecutable = installerExecutable
         node = try ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeLocalNodes))
     }
 
@@ -209,15 +211,9 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         // Creation rollback has its own GUID-bound sequence. Keep its
         // per-record readbacks independent of uninstall's whole-state proof.
         try deleteExactUserRecord(userID: userID, groupID: groupID, expectedGUID: userGUID)
-        try waitForDeletedRecordAbsence(
-            recordType: kODRecordTypeUsers,
-            posixRecordIsAbsent: { self.posixUserSnapshot() == nil }
-        )
+        try waitForDeletedRecordAbsence(recordType: kODRecordTypeUsers, isAbsent: { $0.user.value == nil })
         try deleteExactGroupRecord(groupID: groupID, expectedGUID: groupGUID)
-        try waitForDeletedRecordAbsence(
-            recordType: kODRecordTypeGroups,
-            posixRecordIsAbsent: { self.posixGroupSnapshot() == nil }
-        )
+        try waitForDeletedRecordAbsence(recordType: kODRecordTypeGroups, isAbsent: { $0.group.value == nil })
     }
 
     private func recordGUID(_ record: ODRecord) throws -> UUID? {
@@ -227,8 +223,11 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     package func removeBrewMDMServiceAccountIfExact() throws {
+        let readback = removalReadback
         try BrewMDMServiceAccountRemoval.perform(
-            inspectState: { try self.removalState() },
+            inspectState: {
+                try readback.state(snapshot: freshPOSIXSnapshot())
+            },
             removeHomeDirectory: { userID, groupID in
                 try self.removeExactHomeDirectory(userID: userID, groupID: groupID)
             },
@@ -238,16 +237,14 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             removeGroupRecord: { groupID in
                 try self.deleteExactGroupRecord(groupID: groupID)
             },
-            verifyAbsent: {
-                // Keep the independent record readback as well as the final
-                // whole-state check. Both must agree within the same poll.
-                guard self.posixUserSnapshot() == nil, self.posixGroupSnapshot() == nil,
-                      try self.serviceDirectoryRecordsAreAbsent(),
-                      try self.removalState() == .absent else {
-                    throw BrewMDMServiceAccountLifecycleError.readbackFailed
-                }
-            }
+            readback: readback.afterDeletion { try self.freshPOSIXSnapshot(before: $0) }
         )
+    }
+
+    private func freshPOSIXSnapshot(
+        before deadline: ContinuousClock.Instant = ContinuousClock.now.advanced(by: .seconds(1))
+    ) throws -> BrewMDMServiceAccountPOSIXReadback.Snapshot {
+        try BrewMDMServiceAccountPOSIXReadback.read(executable: installerExecutable, before: deadline)
     }
 
     private func serviceDirectoryRecordsAreAbsent() throws -> Bool {
@@ -278,12 +275,12 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         return errno == ENOENT
     }
 
-    struct POSIXGroupSnapshot {
+    struct POSIXGroupSnapshot: Codable {
         let name: String
         let groupID: gid_t
     }
 
-    struct POSIXUserSnapshot {
+    struct POSIXUserSnapshot: Codable {
         let name: String
         let userID: uid_t
         let groupID: gid_t
@@ -294,53 +291,76 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     private func removalState() throws -> BrewMDMServiceAccountRemovalState {
         let group = posixGroupSnapshot()
         let user = posixUserSnapshot()
+        return try removalReadback.state(snapshot: .init(user: user, group: group))
+    }
 
-        switch (group, user) {
-        case (nil, nil):
-            guard try serviceDirectoryRecordsAreAbsent(), homeDirectoryIsAbsent() else {
-                return .conflicting
-            }
-            return .absent
-        case let (.some(group), .some(user)):
-            return try Self.pairedRemovalState(
-                group: group,
-                user: user,
-                groupRecordIsExact: { try exactGroupRecord(groupID: group.groupID) != nil },
-                userRecordIsExact: { try exactUserRecord(userID: user.userID, groupID: group.groupID) != nil },
-                homeDirectoryIsAbsent: { homeDirectoryIsAbsent() },
-                hasExactHomeDirectory: { hasExactHomeDirectory(userID: user.userID, groupID: group.groupID) }
+    private var removalReadback: RemovalReadback {
+        RemovalReadback(
+            directoryRecordIsAbsent: { try self.directoryRecordIsAbsent(recordType: $0) },
+            groupRecordIsExact: { try self.exactGroupRecord(groupID: $0) != nil },
+            userRecordIsExact: { try self.exactUserRecord(userID: $0, groupID: $1) != nil },
+            homeDirectoryIsAbsent: { self.homeDirectoryIsAbsent() },
+            hasExactHomeDirectory: { self.hasExactHomeDirectory(userID: $0, groupID: $1) }
+        )
+    }
+
+    struct RemovalReadback {
+        let directoryRecordIsAbsent: (String) throws -> Bool
+        let groupRecordIsExact: (gid_t) throws -> Bool
+        let userRecordIsExact: (uid_t, gid_t) throws -> Bool
+        let homeDirectoryIsAbsent: () -> Bool
+        let hasExactHomeDirectory: (uid_t, gid_t) -> Bool
+
+        func afterDeletion(
+            readPOSIX: @escaping (ContinuousClock.Instant) throws -> BrewMDMServiceAccountPOSIXReadback.Snapshot
+        ) -> BrewMDMServiceAccountRemoval.Readback {
+            BrewMDMServiceAccountRemoval.Readback(
+                inspectAfterUserDeletion: { try state(snapshot: readPOSIX($0)) },
+                verifyAbsentBefore: {
+                    let snapshot = try readPOSIX($0)
+                    // The independent directory and whole-state proofs must
+                    // still agree within the same poll.
+                    guard snapshot.user.value == nil, snapshot.group.value == nil,
+                          try directoryRecordsAreAbsent(),
+                          try state(snapshot: readPOSIX($0)) == .absent
+                    else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+                }
             )
-        case let (.some(group), nil):
-            guard try directoryRecordIsAbsent(recordType: kODRecordTypeUsers),
-                  group.name == Self.accountName,
-                  try exactGroupRecord(groupID: group.groupID) != nil,
-                  homeDirectoryIsAbsent()
-            else {
-                return .conflicting
-            }
-            return .exactGroupOnly(groupID: group.groupID)
-        case let (nil, .some(user)):
-            guard try directoryRecordIsAbsent(recordType: kODRecordTypeGroups),
-                  Self.posixUserIsExact(user),
-                  try exactUserRecord(userID: user.userID, groupID: user.groupID) != nil
-            else {
-                return .conflicting
-            }
-            if homeDirectoryIsAbsent() {
-                return .exactUserOnly(
-                    userID: user.userID,
-                    groupID: user.groupID,
-                    homePresent: false
+        }
+
+        private func directoryRecordsAreAbsent() throws -> Bool {
+            try directoryRecordIsAbsent(kODRecordTypeUsers) && directoryRecordIsAbsent(kODRecordTypeGroups)
+        }
+
+        func state(snapshot: BrewMDMServiceAccountPOSIXReadback.Snapshot) throws -> BrewMDMServiceAccountRemovalState {
+            switch (snapshot.group.value, snapshot.user.value) {
+            case (nil, nil):
+                guard try directoryRecordsAreAbsent(), homeDirectoryIsAbsent() else { return .conflicting }
+                return .absent
+            case let (.some(group), .some(user)):
+                return try DarwinBrewMDMServiceAccountSystem.pairedRemovalState(
+                    group: group,
+                    user: user,
+                    groupRecordIsExact: { try groupRecordIsExact(group.groupID) },
+                    userRecordIsExact: { try userRecordIsExact(user.userID, group.groupID) },
+                    homeDirectoryIsAbsent: homeDirectoryIsAbsent,
+                    hasExactHomeDirectory: { hasExactHomeDirectory(user.userID, group.groupID) }
                 )
+            case let (.some(group), nil):
+                guard try directoryRecordIsAbsent(kODRecordTypeUsers),
+                      group.name == DarwinBrewMDMServiceAccountSystem.accountName,
+                      try groupRecordIsExact(group.groupID), homeDirectoryIsAbsent()
+                else { return .conflicting }
+                return .exactGroupOnly(groupID: group.groupID)
+            case let (nil, .some(user)):
+                guard try directoryRecordIsAbsent(kODRecordTypeGroups),
+                      DarwinBrewMDMServiceAccountSystem.posixUserIsExact(user),
+                      try userRecordIsExact(user.userID, user.groupID)
+                else { return .conflicting }
+                let homePresent = !homeDirectoryIsAbsent()
+                guard !homePresent || hasExactHomeDirectory(user.userID, user.groupID) else { return .conflicting }
+                return .exactUserOnly(userID: user.userID, groupID: user.groupID, homePresent: homePresent)
             }
-            guard hasExactHomeDirectory(userID: user.userID, groupID: user.groupID) else {
-                return .conflicting
-            }
-            return .exactUserOnly(
-                userID: user.userID,
-                groupID: user.groupID,
-                homePresent: true
-            )
         }
     }
 
@@ -499,9 +519,10 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func deleteExactGroupRecord(groupID: gid_t, expectedGUID: UUID? = nil) throws {
-        guard posixUserSnapshot() == nil,
+        let snapshot = try freshPOSIXSnapshot()
+        guard snapshot.user.value == nil,
               try directoryRecordIsAbsent(recordType: kODRecordTypeUsers),
-              let group = posixGroupSnapshot(),
+              let group = snapshot.group.value,
               group.name == Self.accountName,
               group.groupID == groupID,
               let groupRecord = try exactGroupRecord(groupID: groupID)
@@ -516,13 +537,13 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
 
     private func waitForDeletedRecordAbsence(
         recordType: String,
-        posixRecordIsAbsent: () -> Bool
+        isAbsent: (BrewMDMServiceAccountPOSIXReadback.Snapshot) -> Bool
     ) throws {
         try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
             maximumAttempts: BrewMDMServiceRecordDeletionReadback.maximumAttempts,
             pause: BrewMDMServiceRecordDeletionReadback.pause,
-            isAbsent: {
-                guard posixRecordIsAbsent() else { return false }
+            isAbsentBefore: {
+                guard try isAbsent(self.freshPOSIXSnapshot(before: $0)) else { return false }
                 return try self.directoryRecordIsAbsent(recordType: recordType)
             }
         )
@@ -598,5 +619,159 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
             parentDescriptor: parent,
             identity: identity
         )
+    }
+}
+
+/// A private re-exec of the installer, before any lifecycle composition.
+/// The child cannot select another identity, run a lifecycle verb, or mutate.
+package enum BrewMDMServiceAccountPOSIXReadback {
+    private static let requestKey = "BREWMDM_INTERNAL_SERVICE_ACCOUNT_READBACK"
+    private static let maximumReplyBytes = 4_096
+    private static let lookupBufferBytes = 32_768
+    private static let childLifetimeSeconds = 1
+    private static let activeChild = Mutex<Process?>(nil)
+
+    enum Record<Value: Codable>: Codable {
+        case absent
+        case present(Value)
+
+        var value: Value? {
+            if case let .present(value) = self { return value }
+            return nil
+        }
+    }
+
+    struct Snapshot: Codable {
+        // Both keys are required. A missing key is not a negative lookup.
+        let user: Record<DarwinBrewMDMServiceAccountSystem.POSIXUserSnapshot>
+        let group: Record<DarwinBrewMDMServiceAccountSystem.POSIXGroupSnapshot>
+
+        init(
+            user: DarwinBrewMDMServiceAccountSystem.POSIXUserSnapshot?,
+            group: DarwinBrewMDMServiceAccountSystem.POSIXGroupSnapshot?
+        ) {
+            self.user = user.map(Record.present) ?? .absent
+            self.group = group.map(Record.present) ?? .absent
+        }
+    }
+
+    package static func runChildIfRequested(arguments: [String]) -> Int32? {
+        guard arguments.isEmpty, ProcessInfo.processInfo.environment[requestKey] == "1" else { return nil }
+        guard armChildDeadline() else { return EX_SOFTWARE }
+        do {
+            let snapshot = try Snapshot(user: userSnapshot(), group: groupSnapshot())
+            let reply = try JSONEncoder().encode(snapshot)
+            // The only writer is this fixed mode. It never fills the pipe and
+            // never leaves a descendant holding it open.
+            guard reply.count <= maximumReplyBytes else { return EX_SOFTWARE }
+            try FileHandle.standardOutput.write(contentsOf: reply)
+            return EX_OK
+        } catch {
+            return EX_SOFTWARE
+        }
+    }
+
+    private static func armChildDeadline() -> Bool {
+        // This runs only in the private child. An ignored disposition or a
+        // blocked signal can survive exec, so reset and unblock it first.
+        var action = sigaction()
+        action.__sigaction_u.__sa_handler = nil // Darwin SIG_DFL
+        var unblocked = sigset_t()
+        guard sigaction(SIGALRM, &action, nil) == 0,
+              sigemptyset(&unblocked) == 0, sigaddset(&unblocked, SIGALRM) == 0,
+              pthread_sigmask(SIG_UNBLOCK, &unblocked, nil) == 0
+        else { return false }
+        // Leave the one-shot timer armed through stdout and exit as well as
+        // the lookups. A blocked write must not outlive the child budget.
+        var timer = itimerval(it_interval: timeval(), it_value: timeval(tv_sec: childLifetimeSeconds, tv_usec: 0))
+        return setitimer(ITIMER_REAL, &timer, nil) == 0
+    }
+
+    static func read(executable: URL, before deadline: ContinuousClock.Instant) throws -> Snapshot {
+        let stop = min(deadline, ContinuousClock.now.advanced(by: .seconds(childLifetimeSeconds)))
+        guard ContinuousClock.now < stop else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        let output = Pipe()
+        let child = Process()
+        child.executableURL = executable
+        child.arguments = []
+        child.environment = [requestKey: "1"]
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = output
+        child.standardError = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        child.terminationHandler = { child in
+            releaseChild(child)
+            finished.signal()
+        }
+        // Keep ownership until Foundation observes exit. A poll that times
+        // out must not start more children while the existing one is alive.
+        let acquired = activeChild.withLock { active in
+            guard active == nil else { return false }
+            active = child
+            return true
+        }
+        guard acquired else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        do {
+            try child.run()
+        } catch {
+            releaseChild(child)
+            throw BrewMDMServiceAccountLifecycleError.readbackFailed
+        }
+        try? output.fileHandleForWriting.close()
+        let (seconds, attoseconds) = max(.zero, ContinuousClock.now.duration(to: stop)).components
+        let nanoseconds = Int(seconds * 1_000_000_000 + attoseconds / 1_000_000_000)
+        guard finished.wait(timeout: .now() + .nanoseconds(nanoseconds)) == .success,
+              ContinuousClock.now < stop
+        else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        guard child.terminationReason == .exit, child.terminationStatus == EX_OK,
+              let reply = try? output.fileHandleForReading.readToEnd()
+        else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        return try decode(reply)
+    }
+
+    private static func releaseChild(_ child: Process) {
+        activeChild.withLock { active in
+            if active === child { active = nil }
+        }
+    }
+
+    static func decode(_ reply: Data) throws -> Snapshot {
+        guard reply.count <= maximumReplyBytes,
+              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: reply)
+        else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+        return snapshot
+    }
+
+    private static func userSnapshot() throws -> DarwinBrewMDMServiceAccountSystem.POSIXUserSnapshot? {
+        var scratch = [CChar](repeating: 0, count: lookupBufferBytes)
+        return try scratch.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+            var record = passwd()
+            var result: UnsafeMutablePointer<passwd>?
+            let status = getpwnam_r(DarwinBrewMDMServiceAccountSystem.accountName, &record, base, buffer.count, &result)
+            guard status == 0 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+            guard result != nil else { return nil }
+            guard let nameBytes = record.pw_name, let homeBytes = record.pw_dir, let shellBytes = record.pw_shell,
+                  let name = String(validatingCString: nameBytes), let home = String(validatingCString: homeBytes),
+                  let shell = String(validatingCString: shellBytes)
+            else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+            return .init(name: name, userID: record.pw_uid, groupID: record.pw_gid, homeDirectory: home, shell: shell)
+        }
+    }
+
+    private static func groupSnapshot() throws -> DarwinBrewMDMServiceAccountSystem.POSIXGroupSnapshot? {
+        var scratch = [CChar](repeating: 0, count: lookupBufferBytes)
+        return try scratch.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+            var record = group()
+            var result: UnsafeMutablePointer<group>?
+            let status = getgrnam_r(DarwinBrewMDMServiceAccountSystem.accountName, &record, base, buffer.count, &result)
+            guard status == 0 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+            guard result != nil else { return nil }
+            guard let nameBytes = record.gr_name, let name = String(validatingCString: nameBytes) else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            return .init(name: name, groupID: record.gr_gid)
+        }
     }
 }

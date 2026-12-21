@@ -94,12 +94,40 @@ package enum BrewMDMServiceAccountCreation {
 }
 
 package enum BrewMDMServiceAccountRemoval {
+    struct Readback {
+        let inspectAfterUserDeletion: (ContinuousClock.Instant) throws -> BrewMDMServiceAccountRemovalState
+        let verifyAbsentBefore: (ContinuousClock.Instant) throws -> Void
+    }
+
     package static func perform(
+        inspectState: @escaping () throws -> BrewMDMServiceAccountRemovalState,
+        removeHomeDirectory: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
+        removeUserRecord: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
+        removeGroupRecord: (_ groupID: UInt32) throws -> Void,
+        verifyAbsent: @escaping () throws -> Void,
+        maximumAttempts: Int = BrewMDMServiceRecordDeletionReadback.maximumAttempts,
+        pause: () -> Void = BrewMDMServiceRecordDeletionReadback.pause
+    ) throws {
+        try perform(
+            inspectState: inspectState,
+            removeHomeDirectory: removeHomeDirectory,
+            removeUserRecord: removeUserRecord,
+            removeGroupRecord: removeGroupRecord,
+            readback: Readback(
+                inspectAfterUserDeletion: { _ in try inspectState() },
+                verifyAbsentBefore: { _ in try verifyAbsent() }
+            ),
+            maximumAttempts: maximumAttempts,
+            pause: pause
+        )
+    }
+
+    static func perform(
         inspectState: () throws -> BrewMDMServiceAccountRemovalState,
         removeHomeDirectory: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
         removeUserRecord: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
         removeGroupRecord: (_ groupID: UInt32) throws -> Void,
-        verifyAbsent: () throws -> Void,
+        readback: Readback,
         maximumAttempts: Int = BrewMDMServiceRecordDeletionReadback.maximumAttempts,
         pause: () -> Void = BrewMDMServiceRecordDeletionReadback.pause
     ) throws {
@@ -117,7 +145,7 @@ package enum BrewMDMServiceAccountRemoval {
             // together. Never retry a deletion or act on a conflicting view.
             try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
                 maximumAttempts: maximumAttempts, pause: pause,
-                isAbsent: { try inspectState() == .exactGroupOnly(groupID: groupID) }
+                isAbsentBefore: { try readback.inspectAfterUserDeletion($0) == .exactGroupOnly(groupID: groupID) }
             )
             try removeGroupRecord(groupID)
         case let .exactGroupOnly(groupID):
@@ -134,8 +162,8 @@ package enum BrewMDMServiceAccountRemoval {
         // single agreeing lookup of that record alone is not the final proof.
         try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
             maximumAttempts: maximumAttempts, pause: pause,
-            isAbsent: {
-                try verifyAbsent()
+            isAbsentBefore: {
+                try readback.verifyAbsentBefore($0)
                 return true
             }
         )
@@ -154,23 +182,34 @@ package enum BrewMDMServiceRecordDeletionReadback {
         pause: () -> Void,
         isAbsent: () throws -> Bool
     ) throws {
+        try waitForAbsence(maximumAttempts: maximumAttempts, pause: pause, isAbsentBefore: { _ in try isAbsent() })
+    }
+
+    static func waitForAbsence(
+        maximumAttempts: Int,
+        pause: () -> Void,
+        isAbsentBefore: (ContinuousClock.Instant) throws -> Bool
+    ) throws {
         guard maximumAttempts > 0 else {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
 
+        // Child lookup time comes out of the existing wait, not on top of it.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         for attempt in 1...maximumAttempts {
+            guard ContinuousClock.now < deadline else { break }
             do {
                 // A failed independent lookup is not evidence of absence. Keep
                 // retrying so transient POSIX/OpenDirectory propagation or
                 // lookup failures can settle within the bounded window.
-                if try isAbsent() {
+                if try isAbsentBefore(deadline) {
                     return
                 }
             } catch {
                 // Fail closed after the bound below; an unavailable lookup
                 // must never be converted into a successful read-back.
             }
-            if attempt < maximumAttempts {
+            if attempt < maximumAttempts, ContinuousClock.now < deadline {
                 pause()
             }
         }
