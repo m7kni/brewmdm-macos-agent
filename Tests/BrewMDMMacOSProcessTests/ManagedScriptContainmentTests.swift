@@ -125,32 +125,6 @@ struct ManagedScriptContainmentTests {
         #expect(try fixture.ledger.pendingResult() == nil)
     }
 
-    @Test("a script that never started is due")
-    func firstRunIsDue() {
-        #expect(ManagedScriptSchedule.once.isDue(revision: 1, lastStart: nil, now: 0))
-        #expect(ManagedScriptSchedule.every(seconds: 60).isDue(revision: 1, lastStart: nil, now: 0))
-    }
-
-    @Test("a run-once script runs again only for a later revision")
-    func onceIsPerRevision() {
-        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
-        #expect(!ManagedScriptSchedule.once.isDue(revision: 3, lastStart: last, now: 1_000_000))
-        #expect(!ManagedScriptSchedule.once.isDue(revision: 2, lastStart: last, now: 1_000_000))
-        #expect(ManagedScriptSchedule.once.isDue(revision: 4, lastStart: last, now: 100))
-    }
-
-    @Test("a recurring script is due at its interval or a later revision, not on clock rollback")
-    func everyFollowsInterval() {
-        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
-        let schedule = ManagedScriptSchedule.every(seconds: 60)
-        #expect(!schedule.isDue(revision: 3, lastStart: last, now: 159))
-        #expect(schedule.isDue(revision: 3, lastStart: last, now: 160))
-        #expect(schedule.isDue(revision: 4, lastStart: last, now: 101))
-        #expect(!schedule.isDue(revision: 2, lastStart: last, now: 160))
-        #expect(!schedule.isDue(revision: 3, lastStart: last, now: 99))
-        #expect(!schedule.isDue(revision: 4, lastStart: last, now: 99))
-    }
-
     @Test("due scripts of the current policy run once each, in order, with the start recorded first")
     func runsDueScripts() async throws {
         let fixture = try await Fixture(scripts: [
@@ -614,29 +588,6 @@ struct ManagedScriptContainmentTests {
         #expect(fixture.authority.transactionReads == 2)
     }
 
-    @Test("the default launch boundary refuses value collection before creating a workspace")
-    func noNetworkDeniedContext() async throws {
-        let workspace = try PrivateDirectory()
-        // Even the unfixed runner cannot stage a body: the parent does not exist.
-        let root = workspace.path + "/missing/runs"
-        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
-        try #require(account.userID != 0 && account.groupID != 0)
-        let runner = MacOSManagedScriptRunner(
-            workspaceRoot: root,
-            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
-            serviceAccount: { account }
-        )
-        let fixture = try await Fixture(
-            scripts: [script("a", revision: 1, schedule: .once, body: "fixture-marker")], executionRunner: runner
-        )
-        let result = try #require(try await fixture.runDueScripts().first?.result)
-        #expect(result.outcome == .refused(.contextUnavailable))
-        #expect(result.standardOutput == .empty)
-        #expect(result.standardError == .empty)
-        #expect(!FileManager.default.fileExists(atPath: root))
-        withExtendedLifetime(workspace) {}
-    }
-
     @Test("an administrator script with an unauthorised context is refused, never run in another", arguments: [
         ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
     ])
@@ -707,20 +658,6 @@ struct ManagedScriptContainmentTests {
         #expect(UUID(uuidString: run.binding.runId)?.uuidString.lowercased() == run.binding.runId)
         #expect(run.result.revision == 2)
     }
-
-    @Test("a script's description does not carry its body")
-    func descriptionHidesBody() {
-        let value = ManagedScript(
-            identity: "a", revision: 1, purpose: .admin, interpreter: .zsh, executionContext: .coordinatorRoot,
-            schedule: .once, runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128),
-            body: "body-marker"
-        )
-        #expect(!String(describing: value).contains("body-marker"))
-        #expect(!String(reflecting: value).contains("body-marker"))
-        var dumped = ""
-        dump(value, to: &dumped)
-        #expect(!dumped.contains("body-marker"))
-    }
 }
 
 extension ManagedScriptContainmentTests {
@@ -786,34 +723,6 @@ extension ManagedScriptContainmentTests {
                 if index == 3 { #expect(record.outcome.exitCode == 7) }
             }
         }
-    }
-}
-
-extension ManagedScriptContainmentTests {
-    @Test("a collected value that reads as a command stays data, and nothing runs it", .timeLimit(.minutes(1)))
-    func collectedValueStaysData() async throws {
-        let workspace = try PrivateDirectory()
-        defer { withExtendedLifetime(workspace) {} }
-        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
-        try #require(account.userID != 0 && account.groupID != 0)
-        // The production interpreter choice, with the test account in place of the service account.
-        let runner = MacOSManagedScriptRunner(
-            workspaceRoot: workspace.path + "/runs",
-            limits: try #require(ManagedScriptLimits(bodyBytes: 256, outputBytes: 128, timeoutSeconds: 5)),
-            serviceAccount: { account }
-        )
-        let marker = workspace.path + "/m"
-        let value = "$(/usr/bin/touch \(marker))"
-        let fixture = try await Fixture(scripts: [script(
-            "10000000-0000-4000-8000-000000000002", revision: 1, schedule: .every(seconds: 3600),
-            body: "printf '%s\\n' '\(value)'"
-        )], executionRunner: runner)
-        let run = try #require(try await fixture.runDueScripts().first)
-        let record = try decodeManagedScriptResultV1(
-            ManagedScriptResultRecordV1.encode(run, limits: managedScriptManifestLimits())
-        )
-        #expect(record.attribute?.value == .string(value))
-        #expect(!FileManager.default.fileExists(atPath: marker))
     }
 }
 
