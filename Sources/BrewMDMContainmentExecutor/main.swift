@@ -79,14 +79,20 @@ enum BrewMDMContainmentExecutorMain {
             runner: processRunner,
             clock: SystemInventoryClock()
         )
-        let scheduledPolicyProvider = FreshContainmentPolicyProvider(
+        // No policy assigned is an open default, never a refusal (macos-agent #665).
+        let policySource = BrewMDMContainmentPolicyContextSource(
+            cached: { try await currentPolicyContext(store: policyStore) },
             refresh: { try await refreshPolicy(store: policyStore) },
-            current: {
-                try await currentPolicyContext(store: policyStore)
-            }
+            openDefault: { try await openDefaultPolicyContext(store: policyStore) }
+        )
+        let scheduledPolicyProvider = FreshContainmentPolicyProvider(
+            refresh: BrewMDMContainmentPolicyContextSource.refreshTolerating(
+                noPolicyAssigned: { try await refreshPolicy(store: policyStore) }
+            ),
+            current: { try await policySource.enforcementContext() }
         )
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector(collectContents: {
-            let policy = try await currentPolicyContext(store: policyStore)
+            let policy = try await policySource.enforcementContext()
             let content = try await inventory.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
@@ -150,12 +156,12 @@ enum BrewMDMContainmentExecutorMain {
         // operand (macos-agent #440). The daemon is the only caller; the fixed
         // argv is its closed request vocabulary, never the user's text.
         if commandArguments == ["update"] {
-            let result = try await forwardedUpdate(policyStore: policyStore, stateCollector: stateCollector, processRunner: processRunner)
+            let result = try await forwardedUpdate(policySource: policySource, stateCollector: stateCollector, processRunner: processRunner)
             return localPresentation(result, command: .update, logger: logger)
         }
         if commandArguments == ["upgrade"] {
             let batch = try await forwardedUpgradeAll(
-                policyStore: policyStore, stateCollector: stateCollector, reportSink: reportSink, mirrorGuard: mirrorGuard
+                policySource: policySource, stateCollector: stateCollector, reportSink: reportSink, mirrorGuard: mirrorGuard
             )
             let noTargets = if case .attempted(let attempts) = batch { attempts.isEmpty } else { false }
             return localPresentation(
@@ -167,9 +173,7 @@ enum BrewMDMContainmentExecutorMain {
         }
 
         let result = try await HomebrewContainmentLocalInvocationRunner(
-            policyProvider: HomebrewPolicyEnforcementContextProvider {
-                try await currentPolicyContext(store: policyStore)
-            },
+            policyProvider: policySource,
             predictor: MacOSHomebrewDependencyPlanPredictor(),
             stateCollector: stateCollector,
             executor: MacOSHomebrewFixedOperationExecutor(),
@@ -192,14 +196,12 @@ enum BrewMDMContainmentExecutorMain {
     /// A forwarded `brew update`: native update under the lease, with every
     /// package it brings in checked against the verified policy.
     private static func forwardedUpdate(
-        policyStore: DarwinAtomicPolicyTrustStore,
+        policySource: BrewMDMContainmentPolicyContextSource,
         stateCollector: HomebrewInventoryAuthoritativeStateCollector,
         processRunner: MacOSHomebrewProcessRunner
     ) async throws -> HomebrewContainmentExecutionResult {
         let result = try await HomebrewContainmentLocalUpdateRunner(
-            policyProvider: HomebrewPolicyEnforcementContextProvider {
-                try await currentPolicyContext(store: policyStore)
-            },
+            policyProvider: policySource,
             stateCollector: stateCollector,
             updater: processRunner,
             reportLatch: DarwinHomebrewContainmentReportLatch()
@@ -219,7 +221,7 @@ enum BrewMDMContainmentExecutorMain {
     /// A forwarded `brew upgrade` with no operand: each outdated formula as
     /// its own coordinator upgrade, each recorded like a local invocation.
     private static func forwardedUpgradeAll(
-        policyStore: DarwinAtomicPolicyTrustStore,
+        policySource: BrewMDMContainmentPolicyContextSource,
         stateCollector: HomebrewInventoryAuthoritativeStateCollector,
         reportSink: HomebrewContainmentOneShotReportSink,
         mirrorGuard: HomebrewMirrorLocalGuard
@@ -227,9 +229,7 @@ enum BrewMDMContainmentExecutorMain {
         let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
             stateCollector: stateCollector,
             operationRunner: HomebrewContainmentCoordinator(
-                policyProvider: HomebrewPolicyEnforcementContextProvider {
-                    try await currentPolicyContext(store: policyStore)
-                },
+                policyProvider: policySource,
                 predictor: MacOSHomebrewDependencyPlanPredictor(),
                 stateCollector: stateCollector,
                 executor: MacOSHomebrewFixedOperationExecutor(),
@@ -361,6 +361,17 @@ enum BrewMDMContainmentExecutorMain {
     ) async throws -> PolicyEnforcementContext {
         let identity = try await validatedIdentity()
         return try await PolicyTrustManager(store: store).enforcementContext(
+            authority: try identity.binding.policyBootstrapAuthority()
+        )
+    }
+
+    /// The open default for a device the control plane reports has no policy
+    /// (macos-agent #665). It reads only the stored verified trust.
+    private static func openDefaultPolicyContext(
+        store: DarwinAtomicPolicyTrustStore
+    ) async throws -> PolicyEnforcementContext {
+        let identity = try await validatedIdentity()
+        return try await PolicyTrustManager(store: store).openDefaultEnforcementContext(
             authority: try identity.binding.policyBootstrapAuthority()
         )
     }
