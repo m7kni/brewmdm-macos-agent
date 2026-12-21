@@ -82,16 +82,18 @@ struct BrewMDMContainmentPolicyContextSourceTests {
         #expect(await counts.snapshot() == SourceCallCounts.Snapshot(cached: 2, refresh: 1, openDefault: 0))
     }
 
-    @Test("the scheduled refresh tolerates only no policy assigned")
+    @Test("the scheduled refresh tolerates only no policy assigned, and only with no policy held")
     func scheduledRefreshToleratesOnlyNoPolicyAssigned() async throws {
-        let tolerant = BrewMDMContainmentPolicyContextSource.refreshTolerating {
-            throw PolicyRefreshError.noPolicyAssigned
-        }
+        let tolerant = BrewMDMContainmentPolicyContextSource.refreshTolerating(
+            noPolicyAssigned: { throw PolicyRefreshError.noPolicyAssigned },
+            holdsPolicy: { false }
+        )
         try await tolerant()
 
-        let refusing = BrewMDMContainmentPolicyContextSource.refreshTolerating {
-            throw PolicyRefreshError.unavailable
-        }
+        let refusing = BrewMDMContainmentPolicyContextSource.refreshTolerating(
+            noPolicyAssigned: { throw PolicyRefreshError.unavailable },
+            holdsPolicy: { false }
+        )
         await #expect(throws: PolicyRefreshError.unavailable) { try await refusing() }
     }
 

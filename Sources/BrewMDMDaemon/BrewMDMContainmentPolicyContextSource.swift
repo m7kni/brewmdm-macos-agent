@@ -53,16 +53,21 @@ package actor BrewMDMContainmentPolicyContextSource: HomebrewPolicyEnforcementCo
         return try await openDefault()
     }
 
-    /// For the scheduled run, which refreshes before every read: an unassigned
-    /// device is not a refresh failure, and the read that follows decides.
+    /// For the scheduled run, which refreshes before every read: a device that
+    /// holds trust only and has no policy assigned is not a refresh failure, and
+    /// the read that follows decides. A device that still holds an accepted
+    /// policy keeps the refusal it had, so the scheduled run never reconciles a
+    /// cached policy the server has stopped assigning. `holdsPolicy` defaults to
+    /// true: unless the caller can say the device holds none, the refusal stands.
     package static func refreshTolerating(
-        noPolicyAssigned refresh: @escaping @Sendable () async throws -> Void
+        noPolicyAssigned refresh: @escaping @Sendable () async throws -> Void,
+        holdsPolicy: @escaping @Sendable () async -> Bool = { true }
     ) -> @Sendable () async throws -> Void {
         return {
             do {
                 try await refresh()
             } catch PolicyRefreshError.noPolicyAssigned {
-                return
+                if await holdsPolicy() { throw PolicyRefreshError.noPolicyAssigned }
             }
         }
     }

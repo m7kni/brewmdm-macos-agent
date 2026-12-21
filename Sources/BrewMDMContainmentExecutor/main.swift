@@ -87,7 +87,8 @@ enum BrewMDMContainmentExecutorMain {
         )
         let scheduledPolicyProvider = FreshContainmentPolicyProvider(
             refresh: BrewMDMContainmentPolicyContextSource.refreshTolerating(
-                noPolicyAssigned: { try await refreshPolicy(store: policyStore) }
+                noPolicyAssigned: { try await refreshPolicy(store: policyStore) },
+                holdsPolicy: { (try? await currentPolicyContext(store: policyStore)) != nil }
             ),
             current: { try await policySource.enforcementContext() }
         )
