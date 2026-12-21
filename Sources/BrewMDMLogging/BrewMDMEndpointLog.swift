@@ -390,7 +390,7 @@ package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
     case prepareRelease = "prepare-release"
 }
 
-/// The forwarded action, never the user's arguments. For local diagnostics only.
+/// The forwarded action, never the user's arguments. Only qualified terminal outcomes carry it on the wire.
 package enum BrewMDMEndpointLogLocalCommand: String, Equatable, Sendable {
     case update
     case upgradeAll = "upgrade-all"

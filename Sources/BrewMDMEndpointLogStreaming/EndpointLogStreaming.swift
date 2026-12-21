@@ -1668,6 +1668,9 @@ private extension EndpointLogStreamOutbox {
         if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }
         if let cause = record.cause { result.append(attribute("brewmdm.cause", cause)) }
         if let disposition = record.disposition { result.append(attribute("brewmdm.disposition", disposition.rawValue)) }
+        if let kind = record.localCommandKind {
+            result.append(attribute(EndpointLogLocalCommandKindV1.attributeKey, kind.rawValue))
+        }
         return result
     }
 
@@ -1678,6 +1681,9 @@ private extension EndpointLogStreamOutbox {
         if let stage = record.stage { result.append(attribute("brewmdm.stage", stage.rawValue)) }
         if let cause = record.cause { result.append(attribute("brewmdm.cause", cause.value)) }
         if let disposition = record.disposition { result.append(attribute("brewmdm.disposition", disposition.rawValue)) }
+        if let kind = EndpointLogWireRecord.qualifiedLocalCommand(in: record) {
+            result.append(attribute(EndpointLogLocalCommandKindV1.attributeKey, kind.rawValue))
+        }
         return result
     }
 
