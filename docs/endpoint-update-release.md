@@ -207,10 +207,12 @@ leaves no note makes the next one a guess.
 | 2026-09-04 | `0.3.50-wave88.f35666a` | 400 | **WAVE 89 LANE A — SUCCEEDED, HAND-INSTALLED, AND PROVED AUTHENTICATED READER CAPABILITIES.** Run 33815528509 from exact `main` SHA `f35666aa5052c8db5fb3497d4fab827ce603a623` completed successfully; the complete repository gate, OpenBao read, signing, notarisation, stapling, artifact upload and cleanup all passed, while the production endpoint-update key correctly skipped for `build_variant=test`. Artifact `brewmdm-macos-agent-test-f35666aa5052c8db5fb3497d4fab827ce603a623` (19,615,843 bytes) contained `BrewMDM-0.3.50-wave88.f35666a-test.pkg`; its own `.sha256` sidecar and local/endpoint checks matched package SHA-256 `190483f8c275ba0bc69ca0ce6e5619e9eca7a3a7253031cba4f842e4a9b51f20`. Gatekeeper accepted the notarised Developer ID package. Hand-install proceeded on macos26 first: receipt became `0.3.50-wave88.f35666a-test`, fresh daemon/root-helper PIDs were 46854/46872, and fresh authenticated server sessions stored exactly `{upgrade-safety-reader/v1}`. Only then macos27 was upgraded: receipt became `0.3.50-wave88.f35666a-test`, fresh daemon/root-helper PIDs were 15276/15291, and fresh authenticated server sessions stored exactly `{upgrade-safety-reader/v1}`. The prior fresh sessions for both endpoints held `{}`. Floor held at 400. Counts: one pre-existing successful run, one artifact download, two hand-installs, two temporary endpoint package copies removed, and one local temporary artifact directory removed. No dispatch was made. |
 
 
-**Keep macOS CI idle during a package release.** The [release workflow](../.github/workflows/release-package.yml)
-targets `brewmdm-signing`. The macOS jobs in [CI](../.github/workflows/ci.yml)
-target `macos-pool`. These labels select runners, not physical machines. Do not
-infer which jobs can share a host from the labels alone.
+**A release no longer shares a host with macOS CI.** Since 2026-12-21 the
+[release workflow](../.github/workflows/release-package.yml) runs on a fresh
+GitHub-hosted `xcode-27` Mac, while the macOS jobs in [CI](../.github/workflows/ci.yml)
+target `macos-pool`. Before that it targeted the self-hosted `brewmdm-signing`
+label, and labels select runners, not physical machines, which is why the
+history below happened.
 
 On 2026-08-23, a release and a CI build ran on the same physical Mac. The
 release stalled at the SwiftPM mutex and timed out after 90 minutes, which

@@ -50,7 +50,8 @@ bao write "auth/gha/role/$role" - <<EOF
     "repository_owner_id": "$repository_owner_id",
     "repository_id": "$repository_id",
     "ref": "refs/heads/main",
-    "runner_environment": "self-hosted",
+    "runner_environment": "github-hosted",
+    "environment": "release-signing",
     "event_name": "workflow_dispatch"
   },
   "token_policies": ["$policy"],
@@ -92,7 +93,8 @@ assert role["bound_claims"] == {
     "repository_owner_id": "312016889",
     "repository_id": repository_id,
     "ref": "refs/heads/main",
-    "runner_environment": "self-hosted",
+    "runner_environment": "github-hosted",
+    "environment": "release-signing",
     "event_name": "workflow_dispatch",
 }
 assert role["token_policies"] == ["gha-brewmdm-macos-agent-release-deploy-key-preflight"]
