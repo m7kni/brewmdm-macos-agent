@@ -441,59 +441,6 @@ struct PolicyTrustManagerTests {
     #expect(await store.validState()?.lastKnownGood?.effectiveRevision == bundle.effectiveRevision)
   }
 
-  @Test("the open default needs verified trust and no accepted policy")
-  func openDefaultNeedsVerifiedTrustAndNoPolicy() async throws {
-    let fixture = try PolicyTrustFixture()
-    let store = PolicyTrustManagerTestStore()
-    let manager = PolicyTrustManager(store: store)
-
-    // No verified trust yet: nothing opens.
-    await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      try await manager.openDefaultEnforcementContext(authority: fixture.authority())
-    }
-
-    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
-    let context = try await manager.openDefaultEnforcementContext(authority: fixture.authority())
-
-    #expect(context.effectiveRevision == 0)
-    #expect(context.instanceId == fixture.instanceId)
-    #expect(context.deviceId == fixture.deviceId)
-    #expect(context.catalogueFormulaIdentities.isEmpty)
-    #expect(context.localHomebrewWrites == nil)
-    #expect(context.versionCeilings == nil)
-    #expect(context.upgradeSafety == nil)
-    #expect(context.evaluator.prohibitedFormulae.isEmpty)
-    #expect(context.evaluator.prohibitedCasks.isEmpty)
-    for (kind, identity) in [
-      (PolicyPackageKindV2.formula, "homebrew/core/git"),
-      (.cask, "homebrew/cask/firefox"),
-    ] {
-      #expect(context.evaluator.admission(for: PolicyPackageEvaluationInputV2(
-        kind: kind, identity: identity, isLocalPath: false
-      )) == .admitted)
-    }
-    // The strict read is unchanged: no policy is still no enforcement context.
-    await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      try await manager.enforcementContext(authority: fixture.authority())
-    }
-
-    for staleAuthority in [
-      fixture.authority(substitution: .instance),
-      fixture.authority(substitution: .device),
-      fixture.authority(substitution: .epoch),
-    ] {
-      await #expect(throws: PolicyTrustManagerError.authorityChanged) {
-        try await manager.openDefaultEnforcementContext(authority: staleAuthority)
-      }
-    }
-
-    // Once a policy is accepted the device is never open again.
-    #expect(try await manager.accept(fixture.bundle()) == .accepted)
-    await #expect(throws: PolicyTrustManagerError.stateUnavailable) {
-      try await manager.openDefaultEnforcementContext(authority: fixture.authority())
-    }
-  }
-
   @Test("a signed v3 candidate is accepted then decoded after durable restart")
   func versionLockV3PersistsAcrossRestart() async throws {
     let fixture = try PolicyTrustFixture()
@@ -724,13 +671,13 @@ private func captureAcceptance(
   }
 }
 
-private enum PolicyTrustManagerTestRecordKind: Equatable, Sendable {
+enum PolicyTrustManagerTestRecordKind: Equatable, Sendable {
   case absent
   case valid
   case corrupt
 }
 
-private actor PolicyTrustManagerTestStore: PolicyTrustStore {
+actor PolicyTrustManagerTestStore: PolicyTrustStore {
   private var record: PolicyTrustStoreRecord
   private var failure: PolicyTrustStoreError?
 
@@ -772,7 +719,7 @@ private actor PolicyTrustManagerTestStore: PolicyTrustStore {
   }
 }
 
-private struct PolicyTrustFixture {
+struct PolicyTrustFixture {
   let instanceId = "00112233-4455-6677-8899-aabbccddeeff"
   let deviceId = "10213243-5465-7687-98a9-bacbdcedfe0f"
   let otherInstanceId = "11223344-5566-7788-99aa-bbccddeeff00"
