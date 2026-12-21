@@ -5,6 +5,8 @@ import CryptoKit
 import Foundation
 import Testing
 
+@testable import BrewMDMDaemon
+
 @Suite("Containment policy context source")
 struct BrewMDMContainmentPolicyContextSourceTests {
     @Test("a readable policy is used and the control plane is not asked")
