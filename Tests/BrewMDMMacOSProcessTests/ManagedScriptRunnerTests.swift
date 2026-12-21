@@ -137,6 +137,18 @@ struct ManagedScriptRunnerTests {
         #expect(result.outputBytesPerStream == 4)
     }
 
+    @Test("the production interpreter choice launches attribute collection as well as administrator tasks")
+    func productionPathsAdmitAttributeCollection() async throws {
+        let root = try WorkspaceRoot()
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() }
+        )
+        let result = await runner.run(makeScript("printf 'collected\\n'"))
+        withExtendedLifetime(root) {}
+        #expect(result.outcome == .exited(status: 0))
+        #expect(result.standardOutput == ManagedScriptOutput(text: "collected\n", truncated: false))
+    }
+
     @Test("a missing interpreter is a refusal, not an exit status")
     func refusesMissingInterpreter() async throws {
         let root = try WorkspaceRoot()
