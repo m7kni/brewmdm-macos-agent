@@ -81,10 +81,14 @@ struct BrewMDMLocalBrewCLITests {
     @Test("a local user's brew update and brew upgrade succeed through the daemon")
     func updateAndUpgradeSucceed() async {
         let client = LocalBrewClientFixture(outcomes: [.succeeded, .succeeded])
-        let cli = BrewMDMLocalBrewCLI(client: client)
-
-        let update = await cli.run(arguments: ["update"])
-        let upgrade = await cli.run(arguments: ["upgrade"])
+        let update = await BrewMDMCLIExecutable.run(
+            arguments: ["brew", "update"], signingInfo: LocalBrewSigningInfoFixture(),
+            localHomebrewClientFactory: { _ in client }
+        )
+        let upgrade = await BrewMDMCLIExecutable.run(
+            arguments: ["brew", "upgrade"], signingInfo: LocalBrewSigningInfoFixture(),
+            localHomebrewClientFactory: { _ in client }
+        )
 
         #expect(update.exitStatus == EXIT_SUCCESS)
         #expect(update.standardOutput == "BrewMDM updated Homebrew.\n")
@@ -127,12 +131,18 @@ struct BrewMDMLocalBrewCLITests {
 
     @Test("the local brew refusal names the fleet policy, not a package restriction")
     func fleetRefusalNamesLocalWritesPolicy() async {
-        let client = LocalBrewClientFixture(outcomes: [.refusedByFleetLocalWritesPolicy])
-        let result = await BrewMDMLocalBrewCLI(client: client).run(arguments: ["upgrade"])
+        let client = LocalBrewClientFixture(outcomes: [.refusedByFleetLocalWritesPolicy, .refusedByFleetLocalWritesPolicy])
+        for command in ["update", "upgrade"] {
+            let result = await BrewMDMCLIExecutable.run(
+                arguments: ["brew", command], signingInfo: LocalBrewSigningInfoFixture(),
+                localHomebrewClientFactory: { _ in client }
+            )
 
-        #expect(result.exitStatus == EXIT_FAILURE)
-        #expect(result.standardOutput.contains("fleet's local Homebrew writes policy"))
-        #expect(!result.standardOutput.contains("package policy"))
+            #expect(result.exitStatus == EXIT_FAILURE)
+            #expect(result.standardOutput.contains("fleet's local Homebrew writes policy"))
+            #expect(!result.standardOutput.contains("package policy"))
+        }
+        #expect(await client.actions() == [.update, .upgradeAll])
     }
 
     @Test(arguments: [
