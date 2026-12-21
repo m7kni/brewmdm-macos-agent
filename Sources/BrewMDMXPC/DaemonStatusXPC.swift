@@ -4,6 +4,8 @@ import Foundation
 
 public enum BrewMDMDaemonStatusState: String, Equatable, Sendable {
   case starting
+  /// Unenrolled, with neither a configuration file nor a forced managed preference.
+  case notConfigured = "not-configured"
   case awaitingApproval = "awaiting-approval"
   case enrolled
   case enrolledNotConverging = "enrolled-not-converging"

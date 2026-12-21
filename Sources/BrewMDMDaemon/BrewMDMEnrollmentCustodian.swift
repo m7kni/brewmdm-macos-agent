@@ -640,6 +640,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     private let lifecycleBoundary: @Sendable (String) throws -> Void
+    /// The forced managed-preference token for an API origin, read when a claim starts.
+    private let managedEnrollmentToken: @Sendable (String) -> Data?
+    /// Set while an unenrolled Mac waits for its configuration, so the wait is logged once.
+    private var awaitingConfiguration = false
 
     /// When the cached session was last handed to a consumer, which is also the
     /// last time the server's idle timer for it was touched -- a consumer that
@@ -665,6 +669,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             try await Task.sleep(for: .seconds(seconds))
         },
         lifecycleBoundary: @escaping @Sendable (String) throws -> Void = { _ in },
+        managedEnrollmentToken: (@Sendable (String) -> Data?)? = nil,
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
         },
@@ -685,6 +690,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.now = now
         self.jitter = jitter
         self.lifecycleBoundary = lifecycleBoundary
+        self.managedEnrollmentToken = managedEnrollmentToken ?? { origin in
+            ManagedEnrollmentPreference.read(origin: origin)
+        }
     }
 
     package func establishSession() async throws {
@@ -698,10 +706,12 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             ))
             throw BrewMDMEnrollmentCustodyError.concurrentRun
         }
-        logger.record(.init(component: .daemon, event: .enrollmentAttempt))
+        if !awaitingConfiguration {
+            logger.record(.init(component: .daemon, event: .enrollmentAttempt))
+        }
         runState = .running
         do {
-            let configuration = try configurationReader.read()
+            let configured = try readConfiguration()
             let signingKey: any DeviceIdentitySigningKey
             do {
                 signingKey = try await keyProvider.loadOrCreateSigningKey()
@@ -709,6 +719,15 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 throw BrewMDMEnrollmentCustodyError.keyUnavailable
             }
             let fingerprint = try await Self.fingerprint(signingKey)
+            guard let configuration = configured else {
+                try await resumeWithoutConfiguration(signingKey: signingKey, fingerprint: fingerprint)
+                return
+            }
+            if awaitingConfiguration {
+                // The wait is over, so this attempt has something to try.
+                awaitingConfiguration = false
+                logger.record(.init(component: .daemon, event: .enrollmentAttempt))
+            }
             let preAuthorization = configuration.enrollmentTokenSource == nil
                 ? try preauthorisationConsumer.consume() : nil
             let durableTransition = try transitionJournal?.read()
@@ -735,16 +754,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 if durableTransition?.phase == .enrolled {
                     try transitionJournal?.removeAfterTerminal()
                 }
-                let credential = try await mintSession(binding: binding, signingKey: signingKey)
-                rememberSession(credential, binding: binding)
-                runState = .established
-                statusUpdater.update(BrewMDMDaemonStatusSnapshot(
-                    state: .enrolled,
-                    enrollmentApprovalSource: Self.statusApprovalSource(
-                        binding.approvalProvenance
-                    )
-                ))
-                logger.record(.init(component: .daemon, event: .sessionEstablished))
+                try await resumeSession(binding: binding, signingKey: signingKey)
                 return
             } catch BrewMDMEnrollmentBindingError.absent {
                 // The daemon owns a new memory-only interactive claim below.
@@ -783,9 +793,17 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         } catch is CancellationError {
             runState = .idle
             throw CancellationError()
+        } catch is BrewMDMEnrollmentNotConfigured {
+            // Waiting is not a refusal: report it and let the next attempt read again.
+            runState = .idle
+            activeSession = nil
+            awaitingConfiguration = true
+            statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .notConfigured))
+            throw BrewMDMEnrollmentNotConfigured()
         } catch {
             runState = .idle
             activeSession = nil
+            awaitingConfiguration = false
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .failedClosed))
             logger.record(.init(
                 component: .daemon,
@@ -794,6 +812,70 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             ))
             throw error
         }
+    }
+
+    /// The configuration, or nil when neither a file nor a forced preference supplies one.
+    private nonisolated func readConfiguration() throws -> BrewMDMEnrollmentConfiguration? {
+        do {
+            return try configurationReader.read()
+        } catch is BrewMDMEnrollmentNotConfigured {
+            return nil
+        }
+    }
+
+    /// The origin an enrolled Mac talks to. A configured origin must equal the bound one.
+    /// With no configuration left, the verified binding's own origin stands.
+    private static func boundOrigin(
+        of binding: BrewMDMEnrollmentBinding,
+        configured: BrewMDMEnrollmentConfiguration?
+    ) throws -> URL {
+        if let configured {
+            guard binding.origin == configured.origin.url.absoluteString else {
+                throw BrewMDMEnrollmentCustodyError.bindingConflict
+            }
+            return configured.origin.url
+        }
+        guard let url = URL(string: binding.origin), url.absoluteString == binding.origin,
+              (try? EnrollmentOrigin(url)) != nil
+        else {
+            throw BrewMDMEnrollmentCustodyError.bindingConflict
+        }
+        return url
+    }
+
+    /// An enrolled Mac keeps working from its verified binding when the file and the
+    /// profile are both gone. An unenrolled one waits for either.
+    private func resumeWithoutConfiguration(
+        signingKey: any DeviceIdentitySigningKey,
+        fingerprint: Data
+    ) async throws {
+        let binding: BrewMDMEnrollmentBinding
+        do {
+            binding = try bindingStore.read(verifyingWith: try await signingKey.publicKeyX963())
+        } catch BrewMDMEnrollmentBindingError.absent {
+            throw BrewMDMEnrollmentNotConfigured()
+        }
+        try Self.requireCurrentPlatformPrefix(binding)
+        guard binding.keyFingerprint == fingerprint else {
+            throw BrewMDMEnrollmentCustodyError.bindingConflict
+        }
+        _ = try Self.boundOrigin(of: binding, configured: nil)
+        try await resumeSession(binding: binding, signingKey: signingKey)
+    }
+
+    private func resumeSession(
+        binding: BrewMDMEnrollmentBinding,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws {
+        let credential = try await mintSession(binding: binding, signingKey: signingKey)
+        rememberSession(credential, binding: binding)
+        awaitingConfiguration = false
+        runState = .established
+        statusUpdater.update(BrewMDMDaemonStatusSnapshot(
+            state: .enrolled,
+            enrollmentApprovalSource: Self.statusApprovalSource(binding.approvalProvenance)
+        ))
+        logger.record(.init(component: .daemon, event: .sessionEstablished))
     }
 
     package func hasActiveSession() -> Bool {
@@ -855,18 +937,17 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
         }
         do {
-            let configuration = try configurationReader.read()
+            let configured = try readConfiguration()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read(
                 verifyingWith: try await signingKey.publicKeyX963()
             )
             try Self.requireCurrentPlatformPrefix(binding)
-            guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
-            else {
+            let origin = try Self.boundOrigin(of: binding, configured: configured)
+            guard binding.keyFingerprint == (try await Self.fingerprint(signingKey)) else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
-            return (configuration.origin.url, binding)
+            return (origin, binding)
         } catch BrewMDMEnrollmentCustodyError.bindingConflict {
             throw DeviceSessionAcquisitionError.terminal
         } catch BrewMDMEnrollmentBindingError.absent {
@@ -885,15 +966,14 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             throw DeviceSessionAcquisitionError.retryable(retryAfter: nil)
         }
         do {
-            let configuration = try configurationReader.read()
+            let configured = try readConfiguration()
             let signingKey = try await keyProvider.loadOrCreateSigningKey()
             let binding = try bindingStore.read(
                 verifyingWith: try await signingKey.publicKeyX963()
             )
             try Self.requireCurrentPlatformPrefix(binding)
-            guard binding.origin == configuration.origin.url.absoluteString,
-                  binding.keyFingerprint == (try await Self.fingerprint(signingKey))
-            else {
+            _ = try Self.boundOrigin(of: binding, configured: configured)
+            guard binding.keyFingerprint == (try await Self.fingerprint(signingKey)) else {
                 throw BrewMDMEnrollmentCustodyError.bindingConflict
             }
             if let session = reusableSession() {
@@ -993,7 +1073,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         let token: Data?
         switch source {
         case .profile:
-            token = ManagedEnrollmentPreference.read(origin: configuration.origin.url.absoluteString)
+            token = managedEnrollmentToken(configuration.origin.url.absoluteString)
         case .file:
             token = try preauthorisationConsumer.consume()
             if let token { try preauthorisationConsumer.remove(token) }
@@ -1546,8 +1626,9 @@ extension BrewMDMEnrollmentCustodian {
         try requireScriptBootstrapContext(context)
         do {
             return try disk.withScriptBootstrapBinding(verifyingWith: publicKey) { binding, directory in
-                let configuration = try configurationReader.read()
-                guard binding == context.binding, binding.origin == configuration.origin.url.absoluteString,
+                let configured = try readConfiguration()
+                guard binding == context.binding,
+                      (try? Self.boundOrigin(of: binding, configured: configured)) != nil,
                       binding.keyFingerprint == Data(SHA256.hash(data: publicKey)) else {
                     throw ScriptReplayBootstrapError.retry
                 }

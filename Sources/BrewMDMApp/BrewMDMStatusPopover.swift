@@ -29,7 +29,7 @@ struct BrewMDMStatusView: View {
         if let operation = viewModel.activeOperation {
           operationPopover(operation)
         }
-      case .starting, .enrolled:
+      case .starting, .notConfigured, .enrolled:
         BrewMDMStatusHero(presentation: hero, size: .popover)
         if viewModel.snapshot?.compliance == .nonCompliant {
           complianceAttention
