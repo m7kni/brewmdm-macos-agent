@@ -279,27 +279,9 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         bundleIdentifier: String,
         sampledAt: UInt64
     ) -> PendingAppEvidenceV1 {
-        guard !bundleIdentifier.isEmpty,
-              UInt64(bundleIdentifier.utf8.count) <= AppObservationReceiptsLimitsV1.bundleIdentifierUtf8Bytes,
-              sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
-              let result = processRunner.run(
-                  executablePath: Self.psExecutablePath,
-                  arguments: Self.psArguments,
-                  maximumBytes: maximumProcessOutputBytes,
-                  timeout: processTimeout
-              ),
-              !result.timedOut,
-              !result.truncated,
-              result.exitStatus == 0,
-              let output = String(data: result.stdout, encoding: .utf8)
+        guard Self.accepts(bundleIdentifier: bundleIdentifier, sampledAt: sampledAt),
+              let candidateBundles = self.candidateBundles()
         else {
-            return PendingAppEvidenceV1(result: .unknown)
-        }
-
-        guard let candidateBundles = uniqueCandidateBundles(
-            fromProcessOutput: output,
-            limit: maximumCandidateBundles
-        ) else {
             return PendingAppEvidenceV1(result: .unknown)
         }
 
@@ -328,6 +310,26 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
             observedAt: sampledAt,
             runningState: .notRunning
         )
+    }
+
+    package static func accepts(bundleIdentifier: String, sampledAt: UInt64) -> Bool {
+        !bundleIdentifier.isEmpty
+            && UInt64(bundleIdentifier.utf8.count) <= AppObservationReceiptsLimitsV1.bundleIdentifierUtf8Bytes
+            && sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds)
+    }
+
+    /// Retains reporting's bounded process source and candidate rules. Missing
+    /// paths cannot prove absence, and an unusable sample supplies no candidates.
+    package func candidateBundles() -> (paths: [String], incomplete: Bool)? {
+        guard let result = processRunner.run(
+            executablePath: Self.psExecutablePath,
+            arguments: Self.psArguments,
+            maximumBytes: maximumProcessOutputBytes,
+            timeout: processTimeout
+        ), !result.timedOut, !result.truncated, result.exitStatus == 0,
+            let output = String(data: result.stdout, encoding: .utf8)
+        else { return nil }
+        return uniqueCandidateBundles(fromProcessOutput: output, limit: maximumCandidateBundles)
     }
 
     private static func enclosingAppBundlePaths(forCommandPath path: String) -> [String] {

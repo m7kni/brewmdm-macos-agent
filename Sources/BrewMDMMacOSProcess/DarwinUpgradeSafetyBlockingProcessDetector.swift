@@ -1,4 +1,5 @@
 import BrewMDMInventoryCollector
+import BrewMDMProtocol
 import Darwin
 
 /// Reads apps in all user sessions from Darwin's process table, not the daemon's
@@ -37,18 +38,56 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
             for index in components.indices.dropLast() where components[index].lowercased().hasSuffix(".app") {
                 let bundle = "/" + components[...index].joined(separator: "/")
                 guard bundles.insert(bundle).inserted else { continue }
-                guard bundles.count <= DarwinPendingAppRunningStateObserver.defaultMaximumCandidateBundles,
-                      case .identifier(let observed) = DarwinPendingAppRunningStateObserver.readBundleIdentifier(
-                          atBundlePath: bundle,
-                          maximumBytes: DarwinPendingAppRunningStateObserver.defaultMaximumInfoPlistBytes
-                      )
-                else { throw UpgradeSafetyDeferralError.detectionUnavailable }
-                if let match = identifiers.first(where: { $0.utf8.elementsEqual(observed.utf8) }) {
+                guard bundles.count <= DarwinPendingAppRunningStateObserver.defaultMaximumCandidateBundles else {
+                    throw UpgradeSafetyDeferralError.detectionUnavailable
+                }
+                if let match = try Self.matchingIdentifier(at: bundle, among: identifiers) {
                     running.insert(match)
                 }
             }
         }
         return running.sorted()
+    }
+
+    /// Reuses the detector's bundle match without replacing the reporting probe
+    /// or applying upgrade deferral's requirement for a wholly readable sample.
+    package static func pendingAppObserver(
+        processRunner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
+    ) -> some PendingAppRunningStateObserving {
+        PendingAppObserver(source: DarwinPendingAppRunningStateObserver(processRunner: processRunner))
+    }
+
+    private static func matchingIdentifier(at bundle: String, among identifiers: [String]) throws -> String? {
+        guard case .identifier(let observed) = DarwinPendingAppRunningStateObserver.readBundleIdentifier(
+            atBundlePath: bundle,
+            maximumBytes: DarwinPendingAppRunningStateObserver.defaultMaximumInfoPlistBytes
+        ) else { throw UpgradeSafetyDeferralError.detectionUnavailable }
+        return identifiers.first { $0.utf8.elementsEqual(observed.utf8) }
+    }
+
+    private struct PendingAppObserver: PendingAppRunningStateObserving {
+        let source: DarwinPendingAppRunningStateObserver
+
+        func observeRunningState(bundleIdentifier: String, sampledAt: UInt64) -> PendingAppEvidenceV1 {
+            let unknown = PendingAppEvidenceV1(result: .unknown)
+            let identifiers = [bundleIdentifier]
+            guard DarwinPendingAppRunningStateObserver.accepts(bundleIdentifier: bundleIdentifier, sampledAt: sampledAt),
+                  let sample = source.candidateBundles()
+            else { return unknown }
+
+            var incomplete = sample.incomplete
+            for bundle in sample.paths {
+                do {
+                    if try DarwinUpgradeSafetyBlockingProcessDetector.matchingIdentifier(at: bundle, among: identifiers) != nil {
+                        return PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+                    }
+                } catch {
+                    incomplete = true
+                }
+            }
+            guard !incomplete else { return unknown }
+            return PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .notRunning)
+        }
     }
 }
 
