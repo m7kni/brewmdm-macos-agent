@@ -20,12 +20,11 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
         limits: ManagedScriptLimits,
         serviceAccount: @escaping @Sendable () -> ManagedScriptServiceAccount?,
         processIdentity: @escaping @Sendable () -> ManagedScriptProcessIdentity = { .current() },
+        // Both purposes use a direct interpreter, which keeps the service
+        // account's existing network access. Value collection may use the
+        // network (owner ruling D19); the policy cannot change that access.
         executablePaths: @escaping @Sendable (ManagedScriptPurpose, ManagedScriptInterpreter) -> [String]? = {
-            purpose, interpreter in
-            // A direct interpreter inherits the daemon's network access. No
-            // network-denied child context is available for value collection.
-            guard purpose == .admin else { return nil }
-            return interpreter.executablePaths
+            _, interpreter in interpreter.executablePaths
         }
     ) {
         self.workspaceRoot = workspaceRoot

@@ -72,9 +72,14 @@ struct ScriptPolicyConvergence: Sendable {
         func send(_ body: Data) async throws {
             try await custodian.requireCurrentReportingSession(credential, binding: binding)
             let result = try admission.resultIdentity(body)
-            try await transport.submitScriptResult(
-                body, origin: binding.origin, runID: result.runID, bodyLimit: result.maximumBytes, credential: credential
-            )
+            do {
+                try await transport.submitScriptResult(
+                    body, origin: binding.origin, runID: result.runID, bodyLimit: result.maximumBytes,
+                    credential: credential
+                )
+            } catch ScriptResultSubmissionError.rejected {
+                throw ScriptResultRejected()
+            }
             try await custodian.requireCurrentReportingSession(credential, binding: binding)
         }
     }

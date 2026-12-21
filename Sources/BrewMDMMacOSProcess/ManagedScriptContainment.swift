@@ -321,7 +321,13 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         gate: any HomebrewContainmentInvocationGating, send: @Sendable (Data) async throws -> Void
     ) async throws {
         guard let body = try pendingResult() else { return }
-        try await send(body)
+        do {
+            try await send(body)
+        } catch is ScriptResultRejected {
+            // The server refused these exact bytes for good, for example a late
+            // result after the policy moved on. Resending them can never succeed
+            // and would hold back every later start. The recorded start stays.
+        }
         let lease = try gate.acquire()
         defer { lease.release() }
         try replacePendingResult(expected: body, with: nil)
@@ -335,7 +341,8 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
             }
             if let replacement {
                 let result = try decodeManagedScriptResultV1(replacement)
-                guard result.purpose == ManagedScriptV1Constants.purposeAdmin,
+                guard [ManagedScriptV1Constants.purposeAdmin, ManagedScriptV1Constants.purposeAttribute]
+                          .contains(result.purpose),
                       binding.matches(instance: result.instanceId, device: result.deviceId),
                       let record = envelope.records[result.purpose + ":" + result.scriptId],
                       record.revision == result.scriptRevision, record.startedAt == result.startedAt

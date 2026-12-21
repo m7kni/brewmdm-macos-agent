@@ -2,10 +2,17 @@ import BrewMDMProtocol
 import CryptoKit
 import Foundation
 
-/// A harmless administrator assignment under the fixture store's ephemeral policy key.
+/// A harmless administrator assignment, or attribute assignment, under the
+/// fixture store's ephemeral policy key.
 enum ManagedScriptOnlineFixture {
-    static func response(key: P256.Signing.PrivateKey, issued: UInt64, revision: UInt64, recurring: Bool) throws -> Data {
-        let schedule = recurring ? #"{"kind":"recurring","intervalSeconds":300}"# : #"{"kind":"once"}"#
+    static func response(
+        key: P256.Signing.PrivateKey, issued: UInt64, revision: UInt64, recurring: Bool, attribute: Bool = false
+    ) throws -> Data {
+        let schedule = attribute ? #"{"kind":"recurring","intervalSeconds":900}"#
+            : recurring ? #"{"kind":"recurring","intervalSeconds":300}"# : #"{"kind":"once"}"#
+        let purpose = attribute
+            ? #""purpose":"attribute","attribute":{"definitionId":"50000000-0000-4000-8000-000000000005","valueType":"string"},"#
+            : #""purpose":"admin","#
         let raw = """
         {"schemaId":"urn:brewmdm:protocol:effective-policy:v11","protocolVersion":11,
          "instanceId":"20000000-0000-4000-8000-000000000002","deviceId":"30000000-0000-4000-8000-000000000003",
@@ -15,7 +22,7 @@ enum ManagedScriptOnlineFixture {
            "formulae":{"admission":"open","allowed":[],"required":[],"prohibited":[]},
            "casks":{"admission":"open","allowed":[],"required":[],"prohibited":[]},
            "managedScripts":[{"scriptId":"10000000-0000-4000-8000-000000000001",
-            "sourceId":"10000000-0000-4000-8000-000000000001","scriptRevision":7,"purpose":"admin",
+            "sourceId":"10000000-0000-4000-8000-000000000001","scriptRevision":7,\(purpose)
             "interpreter":"zsh","executionContext":"daemon-non-root","body":"exit 0","schedule":\(schedule),
             "runLimits":{"timeoutMilliseconds":1000,"outputBytesPerStream":128},
             "trigger":"assignment","expiresAt":\(issued + 3600)}]}}

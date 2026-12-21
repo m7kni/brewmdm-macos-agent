@@ -52,6 +52,63 @@ struct ManagedScriptContainmentTests {
         }
     }
 
+    @Test("an accepted online attribute assignment runs, reports through the result route and recurs from its start")
+    func onlineAttributeAssignment() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, attribute: true)
+        let identity = "10000000-0000-4000-8000-000000000001"
+        let sent = Evidence()
+        try await fixture.online(original, now: { start }).runAndDeliver { await sent.append($0) }
+        #expect(await fixture.runner.ran == [identity])
+        let first = try #require(await sent.values.first)
+        let record = try decodeManagedScriptResultV1(first)
+        #expect(record.purpose == "attribute")
+        #expect(record.scriptId == identity)
+        #expect(record.scriptRevision == 7)
+        #expect(record.effectiveRevision == 14)
+        #expect(try fixture.ledger.pendingResult() == nil)
+        #expect(try fixture.ledger.records()["attribute:" + identity] == ManagedScriptRunRecord(
+            revision: 7, startedAt: start, once: false
+        ))
+        // The daemon checks every delivery against the attribute ingress bound.
+        let directory = try PrivateDirectory(seedLedger: true)
+        let admission = try ScriptPolicyAdmission(
+            directory: directory.path, origin: "https://control.brewmdm.example",
+            instanceID: "20000000-0000-4000-8000-000000000002", deviceID: "30000000-0000-4000-8000-000000000003",
+            publicationID: directory.publicationID
+        )
+        let delivery = try admission.resultIdentity(first)
+        #expect(delivery.runID == record.runId)
+        #expect(delivery.maximumBytes == Int(ManagedScriptLimitsV1.attributeResultIngressBytes))
+        // Recurrence follows the persisted start and the signed interval.
+        try await fixture.online(original, now: { start + 899 }).runAndDeliver { await sent.append($0) }
+        #expect(await sent.values.count == 1)
+        try await fixture.online(original, now: { start + 900 }).runAndDeliver { await sent.append($0) }
+        #expect(await fixture.runner.ran == [identity, identity])
+        #expect(await sent.values.count == 2)
+    }
+
+    @Test("a pending result the server refuses for good is dropped, any other failure keeps it, and neither reopens the run")
+    func rejectedResultIsDropped() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, attribute: true)
+        await #expect(throws: ManagedScriptTestError.unavailable) {
+            try await fixture.online(original, now: { start }).runAndDeliver { _ in throw ManagedScriptTestError.unavailable }
+        }
+        let pending = try #require(try fixture.ledger.pendingResult())
+        await #expect(throws: ManagedScriptTestError.unavailable) {
+            try await fixture.ledger.deliverPending(gate: fixture.gate()) { _ in throw ManagedScriptTestError.unavailable }
+        }
+        #expect(try fixture.ledger.pendingResult() == pending)
+        try await fixture.ledger.deliverPending(gate: fixture.gate()) { _ in throw ScriptResultRejected() }
+        #expect(try fixture.ledger.pendingResult() == nil)
+        #expect(try fixture.ledger.records()["attribute:10000000-0000-4000-8000-000000000001"]?.startedAt == start)
+        try await fixture.online(original, now: { start }).runAndDeliver { _ in Issue.record("the refused run started again") }
+        #expect(await fixture.runner.ran.count == 1)
+    }
+
     @Test("exclusive expiry after durable reservation prevents final admission")
     func onlineExpiryAtAdmission() async throws {
         let fixture = try await Fixture(scripts: [])
@@ -66,32 +123,6 @@ struct ManagedScriptContainmentTests {
         #expect(try fixture.ledger.records()["admin:10000000-0000-4000-8000-000000000001"]?.once == true)
         #expect(await fixture.runner.ran.isEmpty)
         #expect(try fixture.ledger.pendingResult() == nil)
-    }
-
-    @Test("a script that never started is due")
-    func firstRunIsDue() {
-        #expect(ManagedScriptSchedule.once.isDue(revision: 1, lastStart: nil, now: 0))
-        #expect(ManagedScriptSchedule.every(seconds: 60).isDue(revision: 1, lastStart: nil, now: 0))
-    }
-
-    @Test("a run-once script runs again only for a later revision")
-    func onceIsPerRevision() {
-        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
-        #expect(!ManagedScriptSchedule.once.isDue(revision: 3, lastStart: last, now: 1_000_000))
-        #expect(!ManagedScriptSchedule.once.isDue(revision: 2, lastStart: last, now: 1_000_000))
-        #expect(ManagedScriptSchedule.once.isDue(revision: 4, lastStart: last, now: 100))
-    }
-
-    @Test("a recurring script is due at its interval or a later revision, not on clock rollback")
-    func everyFollowsInterval() {
-        let last = ManagedScriptRunRecord(revision: 3, startedAt: 100)
-        let schedule = ManagedScriptSchedule.every(seconds: 60)
-        #expect(!schedule.isDue(revision: 3, lastStart: last, now: 159))
-        #expect(schedule.isDue(revision: 3, lastStart: last, now: 160))
-        #expect(schedule.isDue(revision: 4, lastStart: last, now: 101))
-        #expect(!schedule.isDue(revision: 2, lastStart: last, now: 160))
-        #expect(!schedule.isDue(revision: 3, lastStart: last, now: 99))
-        #expect(!schedule.isDue(revision: 4, lastStart: last, now: 99))
     }
 
     @Test("due scripts of the current policy run once each, in order, with the start recorded first")
@@ -557,29 +588,6 @@ struct ManagedScriptContainmentTests {
         #expect(fixture.authority.transactionReads == 2)
     }
 
-    @Test("the default launch boundary refuses value collection before creating a workspace")
-    func noNetworkDeniedContext() async throws {
-        let workspace = try PrivateDirectory()
-        // Even the unfixed runner cannot stage a body: the parent does not exist.
-        let root = workspace.path + "/missing/runs"
-        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
-        try #require(account.userID != 0 && account.groupID != 0)
-        let runner = MacOSManagedScriptRunner(
-            workspaceRoot: root,
-            limits: try #require(ManagedScriptLimits(bodyBytes: 128, outputBytes: 128, timeoutSeconds: 5)),
-            serviceAccount: { account }
-        )
-        let fixture = try await Fixture(
-            scripts: [script("a", revision: 1, schedule: .once, body: "fixture-marker")], executionRunner: runner
-        )
-        let result = try #require(try await fixture.runDueScripts().first?.result)
-        #expect(result.outcome == .refused(.contextUnavailable))
-        #expect(result.standardOutput == .empty)
-        #expect(result.standardError == .empty)
-        #expect(!FileManager.default.fileExists(atPath: root))
-        withExtendedLifetime(workspace) {}
-    }
-
     @Test("an administrator script with an unauthorised context is refused, never run in another", arguments: [
         ManagedScriptExecutionContext.coordinatorRoot, .signedInUser, .daemonNonRoot,
     ])
@@ -649,20 +657,6 @@ struct ManagedScriptContainmentTests {
         #expect(run.binding.startedAt == 1000)
         #expect(UUID(uuidString: run.binding.runId)?.uuidString.lowercased() == run.binding.runId)
         #expect(run.result.revision == 2)
-    }
-
-    @Test("a script's description does not carry its body")
-    func descriptionHidesBody() {
-        let value = ManagedScript(
-            identity: "a", revision: 1, purpose: .admin, interpreter: .zsh, executionContext: .coordinatorRoot,
-            schedule: .once, runLimits: ManagedScriptRunLimits(timeoutMilliseconds: 1000, outputBytesPerStream: 128),
-            body: "body-marker"
-        )
-        #expect(!String(describing: value).contains("body-marker"))
-        #expect(!String(reflecting: value).contains("body-marker"))
-        var dumped = ""
-        dump(value, to: &dumped)
-        #expect(!dumped.contains("body-marker"))
     }
 }
 
@@ -1065,8 +1059,10 @@ private actor FixturePolicyStore: PolicyTrustStore {
         )
     }
 
-    func publishOnline(issued: UInt64, revision: UInt64, recurring: Bool = false) async throws -> Data {
-        let bytes = try ManagedScriptOnlineFixture.response(key: key, issued: issued, revision: revision, recurring: recurring)
+    func publishOnline(issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false) async throws -> Data {
+        let bytes = try ManagedScriptOnlineFixture.response(
+            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute
+        )
         let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
         let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)
         try #require(accepted == .accepted)

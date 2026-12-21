@@ -137,6 +137,54 @@ struct ManagedScriptRunnerTests {
         #expect(result.outputBytesPerStream == 4)
     }
 
+    @Test("the production interpreter choice launches attribute collection as well as administrator tasks")
+    func productionPathsAdmitAttributeCollection() async throws {
+        let root = try WorkspaceRoot()
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() }
+        )
+        let result = await runner.run(makeScript("printf 'collected\\n'"))
+        withExtendedLifetime(root) {}
+        #expect(result.outcome == .exited(status: 0))
+        #expect(result.standardOutput == ManagedScriptOutput(text: "collected\n", truncated: false))
+    }
+
+    @Test("the production launch boundary creates nothing when the workspace cannot be made")
+    func productionBoundaryRefusesWithoutWorkspace() async throws {
+        let root = try WorkspaceRoot()
+        // Value collection may use the network now, so the refusal comes from
+        // the missing workspace parent, before any body is written.
+        let missing = root.parent + "/missing/runs"
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: missing, limits: try limits(), serviceAccount: { fixtureServiceAccount() }
+        )
+        let result = await runner.run(makeScript("fixture-marker"))
+        withExtendedLifetime(root) {}
+        #expect(result.outcome == .refused(.workspaceUnavailable))
+        #expect(result.standardOutput == .empty)
+        #expect(result.standardError == .empty)
+        #expect(!FileManager.default.fileExists(atPath: missing))
+    }
+
+    @Test("a collected value that reads as a command stays data, and nothing runs it", .timeLimit(.minutes(1)))
+    func collectedValueStaysData() async throws {
+        let root = try WorkspaceRoot()
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: root.path, limits: try limits(), serviceAccount: { fixtureServiceAccount() }
+        )
+        let marker = root.parent + "/m"
+        let value = "$(/usr/bin/touch \(marker))"
+        let result = await runner.run(makeScript("printf '%s\\n' '\(value)'"))
+        let run = ManagedScriptRun(binding: ManagedScriptRunBinding(
+            instanceId: "20000000-0000-4000-8000-000000000002", deviceId: "30000000-0000-4000-8000-000000000003",
+            effectiveRevision: 1, runId: "40000000-0000-4000-8000-000000000004", startedAt: 1
+        ), result: result)
+        let record = try decodeManagedScriptResultV1(ManagedScriptResultRecordV1.encode(run, limits: .pinned))
+        #expect(record.attribute?.value == .string(value))
+        #expect(!FileManager.default.fileExists(atPath: marker))
+        withExtendedLifetime(root) {}
+    }
+
     @Test("a missing interpreter is a refusal, not an exit status")
     func refusesMissingInterpreter() async throws {
         let root = try WorkspaceRoot()
