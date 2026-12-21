@@ -773,7 +773,7 @@ private func runAppObservationReporting(
           },
           sessionAcquirer: custodian,
           transport: transport,
-          pendingAppObserver: DarwinPendingAppRunningStateObserver(),
+          pendingAppObserver: DarwinUpgradeSafetyBlockingProcessDetector.pendingAppObserver(),
           patcherProgressObserver: AppAutoPatchProgressCollector(),
           now: currentUnixSeconds
         )
