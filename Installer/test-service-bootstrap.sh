@@ -25,8 +25,17 @@ no_op_sleep="$temporary_root/sleep"
 printf '#!/bin/sh\nexit 0\n' > "$no_op_sleep"
 chmod 700 "$no_op_sleep"
 
+# The postinstall asks the local directory whether the service user exists. A
+# marker file stands for the record: present unless a test removes it.
+fake_dscl="$temporary_root/dscl"
+account_marker="$temporary_root/service-account"
+: > "$account_marker"
+printf '#!/bin/sh\ntest -e "%s"\n' "$account_marker" > "$fake_dscl"
+chmod 700 "$fake_dscl"
+
 sed \
     -e "s|/bin/launchctl|$fake_launchctl|g" \
+    -e "s|/usr/bin/dscl|$fake_dscl|g" \
     -e "s|/bin/sleep|$no_op_sleep|g" \
     -e "s|/usr/bin/id -u|printf 0|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
@@ -203,5 +212,27 @@ echo 'red: lifecycle-compensation mutant was rejected'
 
 assert_lifecycle_failure_compensates "$temporary_root/postinstall"
 echo 'green: lifecycle failure preserves status and restores variant services'
+
+# A lifecycle that fails before the service account exists must not leave any
+# fixed job registered against the missing user. Services of an install whose
+# account is still present stay restored, as asserted above.
+printf '%s\n' "$identifier_prefix.root-helper" "$identifier_prefix.daemon" \
+    "$identifier_prefix.containment" "$identifier_prefix.apply" "$identifier_prefix.user-agent" > "$state"
+rm -f "$account_marker"
+set +e
+run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 42
+absent_account_status=$?
+set -e
+: > "$account_marker"
+if [ "$absent_account_status" -ne 42 ]; then
+    echo "postinstall exited $absent_account_status instead of the lifecycle status 42" >&2
+    exit 1
+fi
+if [ -s "$state" ]; then
+    echo 'postinstall left jobs registered after the service account was never created:' >&2
+    cat "$state" >&2
+    exit 1
+fi
+echo 'green: failed lifecycle with no service account leaves no job registered'
 
 echo 'service bootstrap compensation passed'

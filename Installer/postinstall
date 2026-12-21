@@ -55,7 +55,37 @@ case "$console_uid" in
     ''|*[!0-9]*) exit 70 ;;
 esac
 
+# True while the lifecycle executable has not finished. A failure then may leave
+# no service account, and the jobs run as that account.
+lifecycle_incomplete=0
+
+service_account_present() {
+    /usr/bin/dscl . -read /Users/brewmdm UniqueID >/dev/null 2>&1
+}
+
+# Unregister every fixed job. A job that stays registered against an account
+# that does not exist is launched and fails again and again.
+retire_fixed_services() {
+    for suffix in root-helper daemon containment apply
+    do
+        if /bin/launchctl print "system/$identifier_prefix.$suffix" >/dev/null 2>&1; then
+            /bin/launchctl bootout "system/$identifier_prefix.$suffix" >/dev/null 2>&1 || true
+            wait_for_service_gone "system/$identifier_prefix.$suffix" || true
+        fi
+    done
+    if [ "$console_uid" -ne 0 ] && /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1; then
+        /bin/launchctl bootout "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1 || true
+        wait_for_service_gone "gui/$console_uid/$identifier_prefix.user-agent" || true
+    fi
+}
+
 recover_fixed_services() {
+    # An upgrade keeps its running jobs. A failed lifecycle that left no
+    # service account must not restore jobs that cannot run without it.
+    if [ "$lifecycle_incomplete" -eq 1 ] && ! service_account_present; then
+        retire_fixed_services
+        return 0
+    fi
     recovery_failed=0
     for suffix in root-helper daemon containment apply
     do
@@ -85,7 +115,9 @@ trap 'recover_fixed_services || true' EXIT HUP INT TERM
 # transactional fixed-prefix ownership migration. Compensation must be armed
 # before this first payload lifecycle call because PackageKit has already
 # replaced the on-disk payload.
+lifecycle_incomplete=1
 "$lifecycle" install
+lifecycle_incomplete=0
 
 ensure_system_service "$identifier_prefix.apply"
 restart_system_service "$identifier_prefix.root-helper"

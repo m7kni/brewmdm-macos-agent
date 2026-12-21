@@ -437,6 +437,56 @@ struct BrewMDMInstallLifecycleTests {
         #expect(ownership.applyCalls == 0)
     }
 
+    @Test("a first install whose created account never reads back exact rolls that account back")
+    func firstInstallRollsBackAnAccountItCannotConfirm() throws {
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        service.stateAfterCreation = .absent
+        let ownership = LifecycleOwnershipSystemFixture(initiallyMigrated: false)
+        let state = LifecycleStateStoreFixture(state: nil)
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state
+            ).install()
+        }
+
+        #expect(service.createCalls == 1)
+        #expect(service.rollbackCalls == 1)
+        #expect(try service.inspectBrewMDMServiceAccount() == .absent)
+        #expect(state.writeCalls == 0)
+        #expect(ownership.applyCalls == 0)
+    }
+
+    @Test("a recorded install that recreates an account it cannot confirm leaves nothing half-made")
+    func recordedInstallRollsBackAnAccountItCannotConfirm() throws {
+        // A record without the volume UUID is upgraded once on the first
+        // reconcile, so record it to compare the state byte for byte.
+        let original = BrewMDMInstallState.fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        )
+        let state = LifecycleStateStoreFixture(state: original)
+        let service = LifecycleServiceSystemFixture(initialState: .teardownInProgress)
+        service.stateAfterCreation = .teardownInProgress
+        let ownership = LifecycleOwnershipSystemFixture()
+
+        #expect(throws: BrewMDMServiceAccountLifecycleError.readbackFailed) {
+            try BrewMDMInstallLifecycle(
+                serviceSystem: service,
+                ownershipSystem: ownership,
+                stateStore: state
+            ).install()
+        }
+
+        #expect(service.removalCalls == 1)
+        #expect(service.createCalls == 1)
+        #expect(service.rollbackCalls == 1)
+        #expect(try state.read() == original)
+        #expect(ownership.applyCalls == 0)
+    }
+
     @Test("uninstall restores entries created after the installation snapshot")
     func uninstallRestoresPostMigrationEntries() throws {
         let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
@@ -2250,6 +2300,10 @@ final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @uncheck
     private var state: BrewMDMServiceAccountState
     private(set) var createCalls = 0
     private(set) var removalCalls = 0
+    private(set) var rollbackCalls = 0
+    /// What the next inspection reports once creation has returned. Anything but
+    /// `.exact` models an account the independent readback cannot confirm.
+    var stateAfterCreation: BrewMDMServiceAccountState = .exact
 
     init(
         initialState: BrewMDMServiceAccountState = .exact,
@@ -2268,8 +2322,11 @@ final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @uncheck
     func createBrewMDMServiceAccount() throws -> BrewMDMServiceAccountCreationReceipt {
         createCalls += 1
         let before = state
-        state = .exact
-        let rollback = { self.state = before }
+        state = stateAfterCreation
+        let rollback = {
+            self.rollbackCalls += 1
+            self.state = before
+        }
         return before == .absent ? .fresh(rollback: rollback) : .recovered(rollback: rollback)
     }
 

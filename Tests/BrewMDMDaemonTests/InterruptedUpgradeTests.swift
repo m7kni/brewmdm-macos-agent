@@ -134,6 +134,8 @@ struct InterruptedUpgradeTests {
             .replacingOccurrences(of: "__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__", with: "uk.brewmdm")
             .replacingOccurrences(of: "/Library/", with: "./Library/")
             .replacingOccurrences(of: "/usr/bin/id -u", with: "echo 0")
+            // These cases upgrade an install whose account existed.
+            .replacingOccurrences(of: "/usr/bin/dscl", with: "true")
             .replacingOccurrences(of: "/usr/bin/stat -f '%u' /dev/console", with: "echo 0")
             .replacingOccurrences(of: "/bin/launchctl", with: "launch_fixture")
         let host = #"""

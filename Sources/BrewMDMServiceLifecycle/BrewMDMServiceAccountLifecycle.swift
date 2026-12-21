@@ -274,7 +274,16 @@ package struct BrewMDMServiceAccountLifecycle: Sendable {
                 throw BrewMDMServiceAccountLifecycleError.creationFailed
             }
         }
-        try confirmExact()
+        do {
+            try confirmExact()
+        } catch {
+            // Never leave an account this attempt made without a receipt for
+            // it. The rollback re-reads every identity and refuses to delete
+            // anything it cannot prove is its own, so a failure here leaves
+            // the partial records for the next attempt to resume.
+            if let receipt { try? receipt.rollback() }
+            throw error
+        }
         return receipt
     }
 

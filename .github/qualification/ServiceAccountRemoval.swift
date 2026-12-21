@@ -44,7 +44,7 @@ struct ServiceAccountRemovalQualification {
             switch (arguments[0], arguments.count) {
             case ("prepare", 2): try prepare(scenario)
             case ("measure", 2): try measure(scenario)
-            case ("remove", 2): try makeSystem().removeBrewMDMServiceAccountIfExact()
+            case ("remove", 2): try remove(scenario)
             case ("verify", 3): try verifyAbsence(identifiers: arguments[2], scenario: scenario)
             default: throw Failure.invalidInvocation
             }
@@ -68,6 +68,26 @@ struct ServiceAccountRemovalQualification {
         #else
         try DarwinBrewMDMServiceAccountSystem()
         #endif
+    }
+
+    private static func remove(_ scenario: Scenario) throws {
+        let system = try makeSystem()
+        switch scenario {
+        case .clean:
+            try system.removeBrewMDMServiceAccountIfExact()
+        case .groupOnly:
+            // The installer resumes an interrupted removal in one process: it
+            // inspects the partial account, removes the leftover group, then
+            // ensures a fresh account. Remove that account again so the final
+            // absence check still holds.
+            guard try system.inspectBrewMDMServiceAccount() == .teardownInProgress else { throw Failure.unexpectedFixture }
+            try system.removeBrewMDMServiceAccountIfExact()
+            guard try BrewMDMServiceAccountLifecycle(system: system).ensure()?.ownsWholeAccount == true else {
+                throw Failure.creationNotFresh
+            }
+            guard try system.inspectBrewMDMServiceAccount() == .exact else { throw Failure.unexpectedFixture }
+            try system.removeBrewMDMServiceAccountIfExact()
+        }
     }
 
     private static func prepare(_ scenario: Scenario) throws {
