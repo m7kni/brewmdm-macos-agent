@@ -29,3 +29,7 @@ paths:
   .github/workflows/publish-package.yml:
     ignore:
       - '^label "ubuntu-26\.04" is unknown\.'
+  # xcode-27 is a standard GitHub-hosted arm64 label missing from actionlint 1.7.12.
+  .github/workflows/service-account-qualification.yml:
+    ignore:
+      - '^label "xcode-27" is unknown\.'
