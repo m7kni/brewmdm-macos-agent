@@ -57,35 +57,147 @@ func postEnrolmentRefusalsStayInsidePinnedVocabulary() async throws {
     #expect(try await box.losses().isEmpty)
 }
 
-@Test("a local Homebrew denial keeps the command in diagnostics, not in the V1 batch")
-func localHomebrewAttributionStaysOffV1Wire() async throws {
-    let vocabulary = try PinnedEndpointLogVocabulary.load()
+@Test("the containment buffer signs only the bounded local command tuple and retries the same batch")
+func signedLocalHomebrewOutcomesPreserveCommandKind() async throws {
     let directory = try vocabularyTestDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let box = try EndpointLogStreamOutbox(
-        location: directory.appendingPathComponent("outbox.json"),
-        signingKey: VocabularyTestKey()
-    )
+    let location = directory.appendingPathComponent("outbox.json")
+    let key = VocabularyTestKey()
+    let box = try EndpointLogStreamOutbox(location: location, signingKey: key)
     try await box.apply(
         configuration: .init(state: .enabled, issuedAt: 1, expiresAt: 1_000, retentionClass: .diagnostic),
         now: 1
+    )
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: {
+            try EndpointLogStreamOutbox.makeRecorder(location: location, now: { 1 }, unixNanoseconds: { 1 })
+        },
+        retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(2), attemptTimeout: .seconds(1)),
+        unixNanoseconds: { 1 }
     )
     let denial = BrewMDMEndpointLogRecord(
         component: .containment, event: .containmentTerminal, stage: .admission,
         disposition: .denied, localCommand: .update
     )
     #expect(denial.message == "event=containment-terminal stage=admission disposition=denied local-command=update")
-    try await box.record(denial, atUnixNanoseconds: 1, now: 1)
+    buffer.record(.init(
+        component: .containment, event: .containmentTerminal, disposition: .executedContained,
+        localCommand: .update, digest: "fixture-digest", packageIdentifier: "fixture-package"
+    ))
+    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .completed, localCommand: .upgradeAll))
+    buffer.record(denial)
+    buffer.record(.init(component: .containment, event: .containmentTerminal, stage: .admission, disposition: .denied, localCommand: .upgradeAll))
+    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .reportPending, localCommand: .upgrade))
+    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .targetDenied, localCommand: .install))
+    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .executionFailedContained, localCommand: .uninstall))
+    await buffer.flush()
 
     let batch = try #require(await box.pendingBatch(now: 1))
     let envelope = try JSONDecoder().decode(EndpointLogBatchEnvelopeV1.self, from: gunzip(batch.requestBytes))
     let records = envelope.resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
-    let record = try #require(records.first)
-    #expect(records.count == 1)
-    #expect(vocabulary.admits(record))
-    #expect(record.attributes.map(\.key) == ["brewmdm.component", "brewmdm.event", "brewmdm.stage", "brewmdm.disposition"])
-    #expect(record.attributes.map(\.value.stringValue) == ["containment", "containment-terminal", "admission", "denied"])
+    #expect(records.allSatisfy { $0.severityNumber == 9 && $0.severityText == "INFO" })
+    let expected = [
+        ["disposition=executed-contained", "local-command=update"],
+        ["disposition=completed", "local-command=upgrade-all"],
+        ["stage=admission", "disposition=denied", "local-command=update"],
+        ["stage=admission", "disposition=denied", "local-command=upgrade-all"],
+        ["disposition=report-pending", "local-command=upgrade"],
+        ["disposition=target-denied", "local-command=install"],
+        ["disposition=execution-failed-contained", "local-command=uninstall"],
+    ].map { fields in
+        (["component=containment", "event=containment-terminal"] + fields).map { "brewmdm.\($0)" }
+    }
+    #expect(localOutcomeAttributes(records) == expected, "signed containment batch must include the qualified local command kinds")
     #expect(try await box.losses().isEmpty)
+
+    try await box.apply(outcome: .transportRetrying)
+    let restarted = try EndpointLogStreamOutbox(location: location, signingKey: key)
+    #expect(try await restarted.pendingBatch(now: 2) == batch)
+    try await restarted.apply(outcome: .replayed(
+        batchID: batch.batchID, firstSequence: batch.firstSequence, lastSequence: batch.lastSequence
+    ))
+    #expect(try await restarted.pendingBatch(now: 3) == nil)
+}
+
+@Test("scheduled and unqualified terminal records keep their original diagnostic attributes")
+func unqualifiedLocalHomebrewRecordsStayDiagnostic() async throws {
+    let vocabulary = try PinnedEndpointLogVocabulary.load()
+    let directory = try vocabularyTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let box = try EndpointLogStreamOutbox(location: directory.appendingPathComponent("outbox.json"), signingKey: VocabularyTestKey())
+    try await box.apply(
+        configuration: .init(state: .enabled, issuedAt: 1, expiresAt: 1_000, retentionClass: .diagnostic),
+        now: 1
+    )
+    let sources: [BrewMDMEndpointLogRecord] = [
+        .init(component: .containment, event: .containmentTerminal, disposition: .executedContained),
+        .init(component: .containment, event: .containmentStarted, disposition: .executedContained, localCommand: .update),
+        .init(component: .daemon, event: .containmentTerminal, disposition: .executedContained, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, disposition: .completed, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, disposition: .denied, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, stage: .resolve, disposition: .denied, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, stage: .prepareBinding, disposition: .executedContained, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, cause: .concurrentRun, disposition: .executedContained, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, disposition: .failed, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, localCommand: .update),
+    ]
+    for (offset, source) in sources.enumerated() {
+        try await box.record(source, atUnixNanoseconds: UInt64(offset + 1), now: 1)
+    }
+    let batch = try #require(await box.pendingBatch(now: 1))
+    let envelope = try JSONDecoder().decode(EndpointLogBatchEnvelopeV1.self, from: gunzip(batch.requestBytes))
+    let records = envelope.resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
+    let terminal = ["component=containment", "event=containment-terminal"]
+    let expected = [
+        terminal + ["disposition=executed-contained"],
+        ["component=containment", "event=containment-started", "disposition=executed-contained"],
+        ["component=daemon", "event=containment-terminal", "disposition=executed-contained"],
+        terminal + ["disposition=completed"],
+        terminal + ["disposition=denied"],
+        terminal + ["stage=resolve", "disposition=denied"],
+        terminal + ["disposition=executed-contained"],
+        terminal + ["cause=concurrent-run", "disposition=executed-contained"],
+        terminal + ["disposition=failed"],
+        terminal,
+    ].map { $0.map { "brewmdm.\($0)" } }
+    #expect(localOutcomeAttributes(records) == expected)
+    #expect(records.allSatisfy { vocabulary.admits($0) })
+    #expect(try await box.losses().isEmpty)
+}
+
+@Test("the durable containment retry cannot replace one local command with another")
+func localHomebrewContainmentRetryRejectsChangedCommandKind() async throws {
+    let directory = try vocabularyTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let box = try EndpointLogStreamOutbox(location: directory.appendingPathComponent("outbox.json"), signingKey: VocabularyTestKey())
+    try await box.apply(
+        configuration: .init(state: .enabled, issuedAt: 1, expiresAt: 1_000, retentionClass: .diagnostic),
+        now: 1
+    )
+    let id = UUID()
+    func operation(_ command: BrewMDMEndpointLogLocalCommand) -> ContainmentEndpointLogOperation {
+        .init(
+            id: id,
+            records: [.init(component: .containment, event: .containmentTerminal, stage: .admission,
+                            disposition: .denied, localCommand: command)],
+            losses: [], firstObservedAtUnixNanoseconds: 1, lastObservedAtUnixNanoseconds: 1
+        )
+    }
+    try await box.recordContainment(operation(.update), atUnixNanoseconds: 1, now: 1)
+    try await box.recordContainment(operation(.update), atUnixNanoseconds: 1, now: 1)
+    await #expect(throws: EndpointLogStreamError.persistence) {
+        try await box.recordContainment(operation(.upgradeAll), atUnixNanoseconds: 1, now: 1)
+    }
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.losses().isEmpty)
+}
+
+private func localOutcomeAttributes(_ records: [EndpointLogRecordV1]) -> [[String]] {
+    records.map { record in
+        record.attributes.map { "\($0.key)=\($0.value.stringValue)" }
+    }
 }
 
 @Test("an event the device origin cannot accept is counted as an invalid record, not sent")

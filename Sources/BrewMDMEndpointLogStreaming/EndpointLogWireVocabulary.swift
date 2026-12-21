@@ -1,4 +1,5 @@
 import BrewMDMLogging
+import BrewMDMProtocol
 
 // The closed record vocabulary of the pinned protocol's endpoint-log batch
 // schema. The device origin checks every streamed record against it and
@@ -188,14 +189,15 @@ package enum EndpointLogWireDisposition: String, CaseIterable, Sendable {
 /// cause that is true of it, and a record whose event the protocol does not
 /// list, or lists at another severity, has no projection: the outbox counts it
 /// as a `record-invalid` loss instead of sending a batch the origin refuses.
-/// The local command stays in device diagnostics: this wire record has no
-/// command attribute, and its disposition alone does not identify a command.
+/// The command travels only with a qualified local outcome. Unqualified
+/// command tags stay in device diagnostics; the legacy wire record is unchanged.
 package struct EndpointLogWireRecord: Equatable, Sendable {
     package let component: BrewMDMEndpointLogComponent
     package let event: EndpointLogWireEvent
     package let stage: EndpointLogWireStage?
     package let cause: String?
     package let disposition: EndpointLogWireDisposition?
+    package let localCommandKind: EndpointLogLocalCommandKindV1?
 
     package init?(_ record: BrewMDMEndpointLogRecord) {
         guard let event = EndpointLogWireEvent(rawValue: record.event.rawValue),
@@ -206,6 +208,31 @@ package struct EndpointLogWireRecord: Equatable, Sendable {
         stage = record.stage.flatMap { EndpointLogWireStage(rawValue: $0.rawValue) }
         cause = record.cause.map(endpointLogWireCause)
         disposition = record.disposition.flatMap { EndpointLogWireDisposition(rawValue: $0.rawValue) }
+        localCommandKind = Self.qualifiedLocalCommand(in: record)
+    }
+
+    package static func qualifiedLocalCommand(in record: BrewMDMEndpointLogRecord) -> EndpointLogLocalCommandKindV1? {
+        // Qualify the source, not the projection: dropping an unsupported
+        // stage must not make a diagnostic record into an audit outcome.
+        guard record.component == .containment, record.event == .containmentTerminal,
+              record.cause == nil, let disposition = record.disposition,
+              let command = record.localCommand,
+              let kind = EndpointLogLocalCommandKindV1(rawValue: command.rawValue)
+        else { return nil }
+
+        if disposition == .denied { return record.stage == .admission ? kind : nil }
+        guard record.stage == nil else { return nil }
+        switch disposition {
+        case .completed:
+            return kind == .upgradeAll ? kind : nil
+        case .reportPending, .policyUnavailableOrCorrupt, .targetDenied,
+             .predictionUnavailableOrAmbiguous, .predictedMemberDenied, .preStateChanged,
+             .executedContained, .executedWithAdmittedDivergence, .executionFailedContained,
+             .containmentBreach, .containmentUnknown:
+            return kind
+        default:
+            return nil
+        }
     }
 }
 
