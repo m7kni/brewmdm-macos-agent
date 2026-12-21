@@ -263,7 +263,7 @@ struct BrewMDMFirstRunView: View {
       awaitingApproval(presentation)
     case .enrolled:
       enrolled(newlyApproved: false)
-    case .starting, .notConverging, .failedClosed, .unavailable:
+    case .starting, .notConfigured, .notConverging, .failedClosed, .unavailable:
       BrewMDMStatusHero(
         presentation: BrewMDMNativePresentation.hero(
           status: status.status,

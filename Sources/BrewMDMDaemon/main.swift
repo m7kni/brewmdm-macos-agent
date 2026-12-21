@@ -134,6 +134,11 @@ struct DaemonStartupRecovery: Sendable {
 
 protocol RuntimeStartupHealthPreservingError: Error {}
 
+/// A Mac waiting for its enrolment configuration has not failed to start. The custodian has
+/// already reported "not configured", and the next attempt reads the configuration again
+/// after the retry delay.
+extension BrewMDMEnrollmentNotConfigured: RuntimeStartupHealthPreservingError {}
+
 private enum DaemonStartupRecoveryError: RuntimeStartupHealthPreservingError {
   case policyDidNotConverge
 }

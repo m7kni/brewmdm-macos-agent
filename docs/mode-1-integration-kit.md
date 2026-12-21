@@ -116,10 +116,46 @@ variant, group and placement. Choose a short expiry and a use limit matching
 the rollout (more than one). Scope delivery to those Macs only. The token
 allows a device to request enrolment, not to sign in without device proof.
 
-On each new Mac, deliver `/private/etc/brewmdm/enrollment.v1.json` as a regular
+Configure each new Mac with a managed preference alone or with a configuration
+file. A Mac that has the file uses the file.
+
+#### Managed preference only
+
+Deliver no configuration file. Use a device-scoped managed preferences payload
+to force the `ManagedEnrollment` dictionary in `uk.brewmdm.daemon` for test or
+`app.brewmdm.daemon` for production. Every entry is a string.
+
+| Entry | Required | Value |
+| --- | --- | --- |
+| `origin` | Yes | The API origin. |
+| `approvalOrigin` | No | The console origin, when it differs from the API origin. |
+| `token` | No | The Owner-issued reusable token. |
+
+The daemon refuses a forced dictionary with any other entry, a value that is
+not a string or an `origin` that is not a bare HTTPS origin, and
+`brewmdm status` then reports `enrollment blocked`. Ordinary defaults are
+ignored. The Mac proposes its computer name followed by its serial number as
+the device name, and proposes no placement. Without `token`, or with a token
+the server refuses, the Mac starts an interactive claim.
+
+The profile and the package can arrive in either order. Until the Mac has the
+profile, `brewmdm status` reports `enrollment not configured` and the daemon
+reads the preference again every 30 seconds. An enrolled Mac keeps using the
+origin it enrolled with after you remove the profile.
+
+Managed preferences may be readable locally. Use protected file delivery
+instead if that is not acceptable. An agent that cannot read its configuration
+from a managed preference reports `enrollment blocked` when the file is
+missing, so update the agent before you rely on a profile alone.
+
+#### Configuration file
+
+Deliver `/private/etc/brewmdm/enrollment.v1.json` as a regular
 `root:wheel` file with mode `0644`. Use a unique device name, the actual API
 and browser origins and exactly the placement on the authorisation (or `null`
-for no placement). This file is not secret. Never put the token in it.
+for no placement). This file is not secret. Never put the token in it. A file
+that exists but is invalid blocks enrolment: the daemon does not fall back to
+the managed preference.
 
 ```json
 {
@@ -133,12 +169,10 @@ for no placement). This file is not secret. Never put the token in it.
 
 Choose one source before installing. Omit `instanceId` and `authorizationId`.
 
-- `profile`: use a device-scoped managed preferences payload. Force the
-  `ManagedEnrollment` dictionary in `uk.brewmdm.daemon` for test or
-  `app.brewmdm.daemon` for production. Set exactly two string entries:
-  `origin` matching the configured API origin and `token` containing the
-  Owner-issued value. Ordinary defaults are ignored. Managed preferences
-  may be readable locally. Use protected file delivery instead if needed.
+- `profile`: force the `ManagedEnrollment` dictionary described under
+  [Managed preference only](#managed-preference-only), with `origin` matching
+  the file's API origin and `token` containing the Owner-issued value. The
+  file supplies the device name, the placement and the browser origin.
 - `file`: use the protected staging directory and file in step 2 below,
   with the reusable token as the entire file. The daemon removes the
   handoff before sending the claim.

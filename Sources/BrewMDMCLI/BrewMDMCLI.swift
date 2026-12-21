@@ -281,6 +281,11 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                 standardOutput: variant + "enrollment starting\n",
                 exitStatus: EXIT_SUCCESS
             )
+        case .notConfigured:
+            return BrewMDMEnrollmentStatusCLIResult(
+                standardOutput: variant + "enrollment not configured\n",
+                exitStatus: EXIT_SUCCESS
+            )
         case .enrolled:
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: variant + "enrolled\n",

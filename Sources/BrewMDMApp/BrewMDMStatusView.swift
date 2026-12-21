@@ -146,7 +146,7 @@ struct BrewMDMMainView: View {
           enrollmentPane
         case .notConverging, .failedClosed:
           blockedOverview
-        case .starting, .enrolled:
+        case .starting, .notConfigured, .enrolled:
           normalOverview
         }
         BrewMDMNoticesView(model: viewModel.notices)
@@ -1110,6 +1110,8 @@ struct BrewMDMMainView: View {
     switch viewModel.status {
     case .starting:
       "Enrollment is starting."
+    case .notConfigured:
+      "Enrollment is not configured. BrewMDM is waiting for settings from your organisation."
     case .awaitingApproval:
       "Approval is required to finish enrollment."
     case .enrolled:
