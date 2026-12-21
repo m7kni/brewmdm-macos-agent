@@ -42,8 +42,9 @@ package enum BrewMDMServiceDirectoryRecordAttributes {
 
 /// macOS implementation of the closed fixed-account boundary.
 ///
-/// Mutations use OpenDirectory. Post-delete POSIX reads run in a fresh
-/// process that can only look up this identity.
+/// Mutations use OpenDirectory. Every POSIX read runs in a fresh process that
+/// can only look up this identity: a lookup cached earlier in this process,
+/// before a record was removed or created, is never evidence of the account.
 package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSystem, @unchecked Sendable {
     fileprivate static let accountName = "brewmdm"
     private static let fullName = "BrewMDM Service"
@@ -74,7 +75,8 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func interruptedCreationRecords() throws -> InterruptedCreationRecords? {
-        switch (posixGroupSnapshot(), posixUserSnapshot()) {
+        let snapshot = try freshPOSIXSnapshot()
+        switch (snapshot.group.value, snapshot.user.value) {
         case (nil, nil):
             return try serviceDirectoryRecordsAreAbsent() ? .absent : nil
         case let (.some(group), .some(user)):
@@ -153,8 +155,9 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
                 )
                 registerRollback { try? userRecord.delete() }
                 try userRecord.setValue("1", forAttribute: "dsAttrTypeNative:IsHidden")
-                guard let group = posixGroupSnapshot(), group.groupID == identifiers.groupID,
-                      let user = posixUserSnapshot(), user.userID == identifiers.userID,
+                let snapshot = try freshPOSIXSnapshot()
+                guard let group = snapshot.group.value, group.groupID == identifiers.groupID,
+                      let user = snapshot.user.value, user.userID == identifiers.userID,
                       Self.posixRecordsAreExact(group: group, user: user)
                 else {
                     throw BrewMDMServiceAccountLifecycleError.readbackFailed
@@ -198,9 +201,10 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         groupGUID: UUID?,
         home: BrewMDMServiceHomeDirectoryCreationIdentity
     ) throws {
+        let snapshot = try freshPOSIXSnapshot()
         guard let userGUID, let groupGUID,
-              let group = posixGroupSnapshot(), group.groupID == groupID,
-              let user = posixUserSnapshot(), user.userID == userID,
+              let group = snapshot.group.value, group.groupID == groupID,
+              let user = snapshot.user.value, user.userID == userID,
               Self.posixRecordsAreExact(group: group, user: user),
               let groupRecord = try exactGroupRecord(groupID: groupID),
               let userRecord = try exactUserRecord(userID: userID, groupID: groupID),
@@ -289,9 +293,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func removalState() throws -> BrewMDMServiceAccountRemovalState {
-        let group = posixGroupSnapshot()
-        let user = posixUserSnapshot()
-        return try removalReadback.state(snapshot: .init(user: user, group: group))
+        try removalReadback.state(snapshot: freshPOSIXSnapshot())
     }
 
     private var removalReadback: RemovalReadback {
@@ -379,25 +381,6 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         let homePresent = !homeDirectoryIsAbsent()
         guard !homePresent || hasExactHomeDirectory() else { return .conflicting }
         return .exact(userID: user.userID, groupID: group.groupID, homePresent: homePresent)
-    }
-
-    private func posixGroupSnapshot() -> POSIXGroupSnapshot? {
-        guard let group = getgrnam(Self.accountName) else { return nil }
-        return POSIXGroupSnapshot(
-            name: String(cString: group.pointee.gr_name),
-            groupID: group.pointee.gr_gid
-        )
-    }
-
-    private func posixUserSnapshot() -> POSIXUserSnapshot? {
-        guard let user = getpwnam(Self.accountName) else { return nil }
-        return POSIXUserSnapshot(
-            name: String(cString: user.pointee.pw_name),
-            userID: user.pointee.pw_uid,
-            groupID: user.pointee.pw_gid,
-            homeDirectory: String(cString: user.pointee.pw_dir),
-            shell: String(cString: user.pointee.pw_shell)
-        )
     }
 
     private static func posixRecordsAreExact(
@@ -494,7 +477,8 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
     }
 
     private func deleteExactUserRecord(userID: uid_t, groupID: gid_t, expectedGUID: UUID? = nil) throws {
-        guard let user = posixUserSnapshot(),
+        let snapshot = try freshPOSIXSnapshot()
+        guard let user = snapshot.user.value,
               user.userID == userID,
               user.groupID == groupID,
               Self.posixUserIsExact(user),
@@ -502,7 +486,7 @@ package final class DarwinBrewMDMServiceAccountSystem: BrewMDMServiceAccountSyst
         else {
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
-        if let group = posixGroupSnapshot() {
+        if let group = snapshot.group.value {
             guard group.groupID == groupID,
                   Self.posixRecordsAreExact(group: group, user: user),
                   try exactGroupRecord(groupID: groupID) != nil
