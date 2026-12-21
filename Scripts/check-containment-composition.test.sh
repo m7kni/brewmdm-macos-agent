@@ -8,7 +8,7 @@ temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/brewmdm-containment-composition.XXXX
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 
 "$checker" "$source_file"
-sed 's/policyProvider: HomebrewPolicyEnforcementContextProvider {/policyProvider: scheduledPolicyProvider, \/\//' \
+sed 's/policyProvider: policySource,/policyProvider: scheduledPolicyProvider, \/\//' \
     "$source_file" > "$temporary_root/main.swift"
 if "$checker" "$temporary_root/main.swift" > "$temporary_root/stdout" 2> "$temporary_root/stderr"; then
     echo 'composition policy accepted online-only manual containment' >&2
