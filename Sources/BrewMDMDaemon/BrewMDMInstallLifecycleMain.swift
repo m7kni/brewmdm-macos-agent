@@ -9,11 +9,14 @@ import OSLog
 @main
 struct BrewMDMInstallLifecycleMain {
     static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if let status = BrewMDMServiceAccountPOSIXReadback.runChildIfRequested(arguments: arguments) {
+            exit(status)
+        }
         let logger = Logger(
             subsystem: BrewMDMAgentBuild.variant.productIdentifierPrefix,
             category: "installer-lifecycle"
         )
-        let arguments = Array(CommandLine.arguments.dropFirst())
         guard let command = BrewMDMInstallLifecycleCommand.parse(arguments) else {
             let message = BrewMDMInstallLifecycleFailureLog.message(
                 command: nil,
@@ -41,7 +44,10 @@ struct BrewMDMInstallLifecycleMain {
             initialStage: .serviceAccountComposition
         )
         do {
-            let serviceAccounts = try DarwinBrewMDMServiceAccountSystem()
+            guard let executable = Bundle.main.executableURL else {
+                throw BrewMDMServiceAccountLifecycleError.readbackFailed
+            }
+            let serviceAccounts = try DarwinBrewMDMServiceAccountSystem(installerExecutable: executable)
             let lifecycle = BrewMDMInstallLifecycle(
                 serviceSystem: serviceAccounts,
                 ownershipSystem: DarwinHomebrewOwnershipMigrationSystem(),
