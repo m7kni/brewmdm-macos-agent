@@ -17,6 +17,42 @@ struct UnboundProductRemovalTests {
         let script = support.appendingPathComponent("brewmdm-uninstall")
         let executable = support.appendingPathComponent("brewmdm-install-lifecycle")
         try stagedScript().write(to: script, atomically: true, encoding: .utf8)
+        let account = DelayedDirectoryAccount()
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
+        let stages = BrewMDMInstallLifecycleStageRecorder()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: account,
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: state,
+            stageRecorder: stages
+        )
+        try StagedLifecycle.run(root: root, executable: executable, arguments: [script.path], command: .uninstall) {
+            do {
+                try lifecycle.uninstall()
+                return 0
+            } catch {
+                #expect(stages.stage == .serviceAccountRemoval)
+                #expect(error as? BrewMDMServiceAccountLifecycleError == .readbackFailed)
+                return EX_SOFTWARE
+            }
+        }
+        let forgotten = files.fileExists(atPath: root.appendingPathComponent("forgotten").path)
+        #expect(forgotten == state.isAbsent)
+        #expect(forgotten == account.verified)
+        #expect(files.fileExists(atPath: executable.path) == !forgotten)
+        #expect(files.fileExists(atPath: script.path) == !forgotten)
+        #expect(account.deletions == ["home", "user", "group"])
+        #expect(forgotten, "product uninstall retained its receipt after service-account-removal readback")
+    }
+}
+
+enum StagedLifecycle {
+    @discardableResult
+    static func run(
+        root: URL, executable: URL, arguments: [String], command: BrewMDMInstallLifecycleCommand,
+        operation: () -> Int32
+    ) throws -> Int32 {
+        let files = FileManager.default
         // Transport only: the child forwards its argv and exits with the Swift
         // operation's result. It cannot select success or simulate a deletion.
         let bridge = #"""
@@ -33,7 +69,7 @@ struct UnboundProductRemovalTests {
         let reply = Pipe()
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sh")
-        child.arguments = [script.path]
+        child.arguments = arguments
         child.currentDirectoryURL = root
         child.environment = ["PATH": "/usr/bin:/bin"]
         child.standardOutput = request
@@ -50,41 +86,19 @@ struct UnboundProductRemovalTests {
         let ready = poll(&event, 1, 10_000)
         try #require(ready == 1)
         let input = try #require(String(data: reader.availableData, encoding: .utf8))
-        let arguments = input.split(separator: "\n").map(String.init)
-        try #require(BrewMDMInstallLifecycleCommand.parse(arguments) == .uninstall)
-
-        let account = DelayedDirectoryAccount()
-        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
-        let stages = BrewMDMInstallLifecycleStageRecorder()
-        let lifecycle = BrewMDMInstallLifecycle(
-            serviceSystem: account,
-            ownershipSystem: LifecycleOwnershipSystemFixture(),
-            stateStore: state,
-            stageRecorder: stages
-        )
-        let status: Int32
-        do {
-            try lifecycle.uninstall()
-            status = 0
-        } catch {
-            #expect(stages.stage == .serviceAccountRemoval)
-            #expect(error as? BrewMDMServiceAccountLifecycleError == .readbackFailed)
-            status = EX_SOFTWARE
-        }
+        let forwarded = input.split(separator: "\n").map(String.init)
+        try #require(BrewMDMInstallLifecycleCommand.parse(forwarded) == command)
+        let status = operation()
         try reply.fileHandleForWriting.write(contentsOf: Data("\(status)\n".utf8))
         try reply.fileHandleForWriting.close()
         try #require(finished.wait(timeout: .now() + 10) == .success)
         #expect(child.terminationReason == .exit)
         #expect(child.terminationStatus == status)
-        let forgotten = files.fileExists(atPath: root.appendingPathComponent("forgotten").path)
-        #expect(forgotten == state.isAbsent)
-        #expect(forgotten == account.verified)
-        #expect(files.fileExists(atPath: executable.path) == !forgotten)
-        #expect(files.fileExists(atPath: script.path) == !forgotten)
-        #expect(account.deletions == ["home", "user", "group"])
-        #expect(forgotten, "product uninstall retained its receipt after service-account-removal readback")
+        return child.terminationStatus
     }
+}
 
+extension UnboundProductRemovalTests {
     // Stage the product template into a scratch tree. Replace only the host
     // tools and absolute paths, not the lifecycle call or its exit handling.
     private func stagedScript() throws -> String {
