@@ -69,7 +69,7 @@ permission_layout=$(/usr/bin/awk '
     in_jobs && /^    [^[:space:]#]/ {
         in_permissions = ($0 == "    permissions:")
         if (in_permissions) { print job; print }
-        else if ($0 !~ /^    ((name|if|runs-on|timeout-minutes): .+|(env|steps):)$/) exit 1
+        else if ($0 !~ /^    ((name|if|environment|runs-on|timeout-minutes): .+|(env|steps):)$/) exit 1
         next
     }
     in_permissions && !/^[[:space:]]*(#.*)?$/ { print }
@@ -116,6 +116,51 @@ preflight_input='      production_signing_preflight:
         default: false'
 test "$(grep -FxA 3 '      production_signing_preflight:' "$workflow")" = "$preflight_input" || fail
 
+# Both jobs start on a fresh GitHub-hosted Mac by joining the tailnet as a
+# short-lived node and naming OpenBao in the hosts file. The two steps are
+# pinned whole: tag:gha reaches only OpenBao on 443, the client id and audience
+# exist only as variables of the approval-gated environment, nothing is cached
+# between jobs, and the resolver goes back to the runner's own so that public
+# names keep resolving. They carry no signing material.
+join_expected=$(cat <<'EOF'
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-routes=false --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+EOF
+)
+tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c' # v4.4.0
+test "$(grep -Fc "uses: $tailscale_action # v4.4.0" "$workflow")" -eq 2 || fail
+package_join=$(/usr/bin/awk '
+    /^  package:$/ { job = 1; next }
+    job && /^  [^ #]/ { exit }
+    job && /^    steps:$/ { in_steps = 1; next }
+    in_steps && $0 == "      - name: Preflight OpenBao reachability" { exit }
+    in_steps && !/^ *#/ { print }
+' "$workflow")
+test "$package_join" = "$join_expected" || fail
+test "$(grep -Fxc '      - name: Join the tailnet as a short-lived node' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '      - name: Name OpenBao in the hosts file' "$workflow")" -eq 2 || fail
+
 # Pin the whole diagnostic job so it cannot inherit release work, use the
 # ordinary secret reader, acquire another record or upload any data.
 preflight_job=$(/usr/bin/awk '/^  production-signing-preflight:$/ { job = 1 } job { print }' "$workflow")
@@ -126,8 +171,11 @@ preflight_expected=$(cat <<EOF
     permissions:
       contents: read
       id-token: write
-    runs-on: brewmdm-signing
+    environment: release-signing
+    runs-on: xcode-27
     steps:
+$join_expected
+
       - name: Check out repository for profile check
         uses: $checkout_action # v7.0.1
         with:
@@ -142,51 +190,28 @@ EOF
 test "$preflight_job" = "$preflight_expected" || fail
 test -f "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py" || fail
 test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"' "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py")" -eq 1 || fail
-# Self-hosted AND host-specific. The OpenBao role binds only
-# runner_environment=self-hosted and refs/heads/main, neither of which
-# identifies a machine, so the broker cannot tell one self-hosted runner from
-# another and hands the signing material to whichever answers.
-#
-# THE LABEL MUST THEREFORE NAME ONE HOST, NOT A POOL. This pin read
-# `macos-pool` until 2026-08-19 and that was wrong in a way a pin cannot catch:
-# pinning the label string does not pin WHICH MACHINES ANSWER IT. Four labmac3
-# Tart VM slots joined macos-pool on 2026-08-17-18 and two release dispatches
-# then decrypted the Developer ID Application certificate and its private key
-# onto a labmac3 Tart VM before failing at codesign. Those VMs are NOT disposable
-# -- they are persistent macOS runner hosts -- so residue would have survived
-# the job; the cleanup step, not the machine's lifetime, is what limited it.
-# Only the `test` variant
-# split and the cleanup step limited it. See BMA-0008.
-#
-# Since 2026-11-25 brewmdm-signing is answered by the Zoomies job-user runners on
-# the signing Mac (m7kni/ci-fleet, pools/pools.yaml) and by nothing else; one
-# earlier signing host no longer exists. Their job accounts are in the system security session, so the
-# prerequisite below still holds: the Apple G2 intermediate must be in the host's
-# System keychain. Scripts/signing-trust.sh preflight refuses a host without it.
-# The rest of this comment is how the label came about.
-#
-# brewmdm-signing is a PURPOSE-NAMED label carried only by hosts that actually
-# have the signing prerequisites: the _ghrunner service account and the Apple G2
-# intermediate in the System keychain. On 2026-08-19 that was two earlier signing hosts,
-# both verified equivalent -- same uid 470 _ghrunner, same G2 count, byte-identical
-# supervisor.sh. The labmac3 Tart VM has the G2 intermediate but NO _ghrunner account
-# (its runner runs as admin) and is macOS 26.6.1 rather than 27.0, and it is where
-# both 2026-08-19 release failures ran.
-#
-# It replaced macos-host-labmac, which worked but only by accident of the generic
-# host-labelling scheme and would have gone silently wrong the moment a second host
-# was given it. A purpose-named label cannot drift that way. macos-labmac is NOT a
-# substitute for either: despite the name it is a pool label that the lab host answers
-# too, so it says nothing about signing capability.
-test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 2 || fail
+# GitHub-hosted, never self-hosted. Until 2026-12-21 this job ran on the
+# self-hosted signing pool (label brewmdm-signing), whose machines persist
+# between jobs; a label pins a string, not which machines answer it, and once
+# handed the signing material to a lab VM that had joined the pool (BMA-0008).
+# A public repository must not reach a private or signing runner group at all,
+# so both jobs now run on a fresh GitHub-hosted xcode-27 Mac that is discarded
+# afterwards. The OpenBao roles bind runner_environment=github-hosted and
+# environment=release-signing, which the owner approves on each dispatch.
+test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 2 || fail
+test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '    environment: release-signing' "$workflow")" -eq 2 || fail
+test "$(grep -Ec '^[[:space:]]*environment:' "$workflow")" -eq 2 || fail
 
-# Reachability must be the first executable step, before checkout or any
-# repository work. It is deliberately credential-free: this probe only proves
-# that the signing slot can reach the fixed OpenBao health endpoint.
+# Reachability must be the first step after the tailnet join and the hosts
+# entry, before checkout or any repository work. It is deliberately
+# credential-free: this probe only proves that the signing slot can reach the
+# fixed OpenBao health endpoint. The name and body are read from the third
+# step, so a compliant block later in the job cannot satisfy them.
 first_step_name=$(
     /usr/bin/awk '
         /^    steps:$/ { in_steps = 1; next }
-        in_steps && /^      - name:/ { print; exit }
+        in_steps && /^      - name:/ { count += 1; if (count == 3) { print; exit } }
     ' "$workflow"
 )
 test "$first_step_name" = '      - name: Preflight OpenBao reachability' || fail
@@ -194,10 +219,10 @@ first_step=$(
     /usr/bin/awk '
         /^    steps:$/ { in_steps = 1; next }
         in_steps && /^      - name:/ {
-            if (seen) exit
-            seen = 1
+            count += 1
+            if (count == 4) exit
         }
-        in_steps && seen { print }
+        in_steps && count == 3 { print }
     ' "$workflow"
 )
 if printf '%s\n' "$first_step" | grep -Eq 'BREWMDM_|\$\{\{[[:space:]]*secrets\.'; then
@@ -243,10 +268,11 @@ test "$(grep -n '      - name: Verify private dependency deploy-key registration
 # Three uses: the shared Apple material, and each variant's release key from its
 # own path. All pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail
-# Nine pinned actions for packaging. The diagnostic adds one checkout only.
+# Ten pinned actions for packaging. The diagnostic adds one checkout and its
+# own tailnet join only.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 12 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
@@ -257,8 +283,8 @@ test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$
 test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
-# All three secret reads and the preflight token stay off the tailnet join path;
-# this runner is already on it.
+# All three secret reads and the preflight token stay off their own tailnet
+# join path; the job joined once, in its first step.
 test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 4 || fail
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail

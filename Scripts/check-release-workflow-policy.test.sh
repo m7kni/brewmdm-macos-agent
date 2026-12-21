@@ -44,10 +44,12 @@ expect_failure() {
 
 "$checker" "$workflow" "$packager" "$preinstall"
 
-# Execute the workflow's first step as Bash sees it, before any checkout is
-# available. Run no other workflow code. Model GitHub's default success gate
-# with a marker in place of all downstream signing work; cleanup can still run
-# on GitHub. Reject step metadata that would invalidate that model.
+# Execute the workflow's reachability step as Bash sees it, before any checkout
+# is available. It is the third step: the two before it join the tailnet and
+# name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
+# no other workflow code. Model GitHub's default success gate with a marker in
+# place of all downstream signing work; cleanup can still run on GitHub.
+# Reject step metadata that would invalidate that model.
 #
 # The scanner is POSIX awk only (no gawk extensions, no \047 escapes, no
 # regular-expression intervals), so a Linux runner's awk and the macOS awk
@@ -88,12 +90,14 @@ extract_release_preflight() {
     exit_now { next }
     package_job && /^    steps:$/ { steps = 1; next }
     !steps { next }
-    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 1 && run) print substr($0, 11); next }
+    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 3 && run) print substr($0, 11); next }
     { block = 0 }
     /^ *#/ { cur = cur $0 "\n"; next }
     /^      - name: [A-Za-z]/ {
         flush(); step++; run = 0; mapping = 0
-        if (step == 1 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
+        if (step == 1 && $0 != "      - name: Join the tailnet as a short-lived node") bad = 1
+        if (step == 2 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
+        if (step == 3 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
         cur = $0 "\n"; next
     }
     /^        (env|with):$/ { mapping = 1; cur = cur $0 "\n"; next }
@@ -112,12 +116,13 @@ extract_release_preflight() {
             else if ($0 != "        if: inputs.build_variant == " q "production" q &&
                      $0 != "        if: inputs.build_variant == " q "test" q) bad = 1
         }
-        if (step == 1 && $0 == "        shell: bash") bash_shell = 1
+        if ($0 ~ /^        shell:/ && $0 != "        shell: bash") bad = 1
+        if (step == 3 && $0 == "        shell: bash") bash_shell = 1
         cur = cur $0 "\n"; next
     }
     /^        run: [^|>!&*"]/ && substr($0, 14, 1) != q {
         mapping = 0
-        if (step == 1) bad = 1
+        if (step == 3) bad = 1
         cur = cur $0 "\n"; next
     }
     /^        run: \|$/ {
@@ -126,7 +131,7 @@ extract_release_preflight() {
     }
     /^$/ { cur = cur $0 "\n"; next }
     { bad = 1 }
-    END { flush(); if (bad || !bash_shell || !run || step < 2 || cleanups != 1) exit 1 }
+    END { flush(); if (bad || !bash_shell || !run || step < 4 || cleanups != 1) exit 1 }
 ' "$1"
 }
 scan() { extract_release_preflight "$1" "$temporary_root/scan-cleanup.out"; }
@@ -314,14 +319,43 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure reintroduced-repository-secret "$temporary_root/workflow.yml" "$packager"
 
-# The OpenBao role binds runner_environment=self-hosted; a hosted runner is
-# rejected at login, so drifting back to one must fail the gate first.
-cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/runs-on: brewmdm-signing/runs-on: macos-26/' "$temporary_root/workflow.yml"
-expect_failure hosted-runner "$temporary_root/workflow.yml" "$packager"
+# The OpenBao roles bind runner_environment=github-hosted and the
+# release-signing environment. Drifting back to the self-hosted signing pool,
+# to another image, or out of the approval-gated environment must fail the
+# gate first, in either job.
+for mutation in \
+    's/runs-on: xcode-27/runs-on: brewmdm-signing/' \
+    's/(production-signing-preflight:\n(?:.*\n)*?    )runs-on: xcode-27/$1runs-on: brewmdm-signing/' \
+    's/runs-on: xcode-27/runs-on: macos-26/' \
+    's/runs-on: xcode-27/runs-on: [self-hosted, macOS]/' \
+    's/^    environment: release-signing\n//m' \
+    's/(production-signing-preflight:\n(?:.*\n)*?)    environment: release-signing\n/$1/' \
+    's/environment: release-signing/environment: release/'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure hosted-runner-or-environment "$temporary_root/workflow.yml" "$packager"
+done
 
-# The signing-slot reachability probe must remain the first step and must not
-# drift to another host or lose its seconds-bounded timeout.
+# The tailnet join and the hosts entry are pinned whole and come before the
+# reachability probe. A wider tag, a cached tailscale build, accepting tailnet
+# DNS, a stored key, keeping the tailnet resolver or losing the join must fail.
+for mutation in \
+    's/tags: tag:gha/tags: tag:gha,tag:ci-runner/' \
+    's/use-cache: false/use-cache: true/' \
+    's/ --accept-dns=false//' \
+    's/(audience: .*\n)/$1          authkey: \$\{\{ secrets.TS_AUTHKEY \}\}\n/' \
+    's/^          sudo networksetup -setdnsservers Ethernet empty\n//m' \
+    's/BREWMDM_SIGNING_TS_CLIENT_ID/BREWMDM_DEPLOY_TS_CLIENT_ID/' \
+    's{      - name: Join the tailnet as a short-lived node\n.*?(?=      - name: Name OpenBao in the hosts file)}{}s' \
+    's{(      - name: Join the tailnet as a short-lived node\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Mint deploy-key preflight token)}{$2$1}s'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure tailnet-join-not-pinned "$temporary_root/workflow.yml" "$packager"
+done
+
+# The signing-slot reachability probe must remain the first step after the
+# tailnet join and must not drift to another host or lose its seconds-bounded
+# timeout.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^      - name: Preflight OpenBao reachability$/      - name: Check out repository/m' "$temporary_root/workflow.yml"
 expect_failure preflight-not-first "$temporary_root/workflow.yml" "$packager"
@@ -374,7 +408,7 @@ expect_failure package-permissions-in-env "$temporary_root/workflow.yml" "$packa
 # keys, values or commands are added by the mutation.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e '
-    s/^(    # Self-hosted\. GitHub-hosted runners are not used in this org, and the)(\n)/$1\r$2/m
+    s/^(    # A fresh GitHub-hosted Mac for every release, discarded afterwards, so no)(\n)/$1\r$2/m
         or die "canonical workflow comment missing\n";
 ' "$temporary_root/workflow.yml"
 expect_failure noncanonical-workflow-line-ending "$temporary_root/workflow.yml" "$packager"
