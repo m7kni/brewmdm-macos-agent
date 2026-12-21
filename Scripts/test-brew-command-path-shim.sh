@@ -86,7 +86,20 @@ fixture tool"
     fi
 done
 
-# Read-only commands still run natively as the user.
+# Reads that would take a lock in the managed prefix go to the CLI as well.
+for verb in outdated info abv search -S desc deps uses leaves options missing tap-info vulns doctor dr home homepage log source cat livecheck lc bundle exec x version-install update-if-needed; do
+    rm -f -- "$temporary_root/native-mutation-attempted" "$temporary_root/cli-arguments"
+    PATH="$temporary_root:$PATH" brew "$verb" 'fixture tool' >/dev/null 2>&1 || true
+    if [ -e "$temporary_root/native-mutation-attempted" ]; then
+        echo "managed brew $verb reached native brew, which cannot lock the managed prefix" >&2
+        exit 1
+    fi
+    test "$(cat "$temporary_root/cli-arguments")" = "brew
+$verb
+fixture tool"
+done
+
+# Reads of local state still run natively as the user.
 printf '%s\n' '#!/bin/sh' 'printf "NATIVE:%s:%s\\n" "$1" "$2"' 'exit 0' >"$native"
 chmod 0755 "$native"
 rm -f -- "$temporary_root/cli-arguments"
