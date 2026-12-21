@@ -18,11 +18,7 @@ struct FreshServiceAccountReadbackTests {
         child.terminationHandler = { _ in finished.signal() }
 
         try child.run()
-        if finished.wait(timeout: .now() + 10) != .success {
-            if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }
-            Issue.record("fresh service account readback child did not exit")
-            return
-        }
+        try #require(finished.wait(timeout: .now() + 10) == .success, "fresh service account readback child did not exit")
         try #require(
             child.terminationReason == .exit && child.terminationStatus == 0,
             "lifecycle executable did not return a fresh POSIX snapshot"
