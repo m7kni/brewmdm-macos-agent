@@ -116,18 +116,21 @@ struct ManagedEnrollmentConfigurationTests {
     @Test(
         "the managed device name is the computer name and serial number inside the protocol bound",
         arguments: [
-            ("Build Mac", "SERIAL0001", "Build Mac SERIAL0001"),
-            ("  Dana\u{2019}s MacBook Pro (2)  ", "SERIAL0001", "Danas MacBook Pro 2 SERIAL0001"),
-            (String(repeating: "a", count: 60), "SERIAL0001", String(repeating: "a", count: 48) + " SERIAL0001"),
-            ("", "SERIAL0001", "Mac SERIAL0001"),
-            ("\u{00E9}\u{00E8}", "SERIAL0001", "Mac SERIAL0001"),
-            ("Build Mac", "", "Build Mac"),
-            ("Build Mac", "--/ ", "Build Mac"),
-            ("Build Mac", "SER-IAL 0001", "Build Mac SERIAL0001"),
-        ] as [(String, String, String)]
+            ManagedDeviceNameCase("Build Mac", "SERIAL0001", "Build Mac SERIAL0001"),
+            ManagedDeviceNameCase("  Dana\u{2019}s MacBook Pro (2)  ", "SERIAL0001", "Danas MacBook Pro 2 SERIAL0001"),
+            ManagedDeviceNameCase(
+                String(repeating: "a", count: 60), "SERIAL0001", String(repeating: "a", count: 48) + " SERIAL0001"),
+            ManagedDeviceNameCase("", "SERIAL0001", "Mac SERIAL0001"),
+            ManagedDeviceNameCase("\u{00E9}\u{00E8}", "SERIAL0001", "Mac SERIAL0001"),
+            ManagedDeviceNameCase("Build Mac", "", "Build Mac"),
+            ManagedDeviceNameCase("Build Mac", "--/ ", "Build Mac"),
+            ManagedDeviceNameCase("Build Mac", "SER-IAL 0001", "Build Mac SERIAL0001"),
+        ]
     )
-    func managedDeviceName(_ computerName: String, _ serialNumber: String, _ expected: String) {
-        #expect(ManagedEnrollmentDeviceName.compose(computerName: computerName, serialNumber: serialNumber) == expected)
+    func managedDeviceName(_ testCase: ManagedDeviceNameCase) {
+        #expect(
+            ManagedEnrollmentDeviceName.compose(
+                computerName: testCase.computerName, serialNumber: testCase.serialNumber) == testCase.expected)
     }
 
     @Test("the managed device name never exceeds the protocol bound or ends in a space")
@@ -140,6 +143,19 @@ struct ManagedEnrollmentConfigurationTests {
         #expect(ManagedEnrollmentDeviceName.compose(computerName: nil, serialNumber: nil) == "Mac")
         #expect(ManagedEnrollmentDeviceName.compose(computerName: " . ", serialNumber: nil) == ".")
         #expect(ManagedEnrollmentDeviceName.compose(computerName: "   ", serialNumber: " ") == "Mac")
+    }
+}
+
+/// One row of the managed device name table.
+struct ManagedDeviceNameCase: Sendable {
+    let computerName: String
+    let serialNumber: String
+    let expected: String
+
+    init(_ computerName: String, _ serialNumber: String, _ expected: String) {
+        self.computerName = computerName
+        self.serialNumber = serialNumber
+        self.expected = expected
     }
 }
 
