@@ -42,6 +42,69 @@ struct HomebrewContainmentLocalBatchTests {
         #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(attempts).outcome == .targetDenied)
     }
 
+    @Test("brew upgrade does not record a formula an earlier step already upgraded as a dependency as denied")
+    func upgradeAllSkipsFormulaUpgradedAsDependency() async throws {
+        let first = Self.formula("fixture-first")
+        let dependency = Self.formula("fixture-dependency")
+        let last = Self.formula("fixture-last")
+        let before = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
+            .init(reference: dependency, contentDigest: Self.digest(2), isOutdated: true),
+            .init(reference: last, contentDigest: Self.digest(3), isOutdated: true),
+        ])
+        // The first upgrade brought the dependency to its new version.
+        let afterFirst = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(4)),
+            .init(reference: dependency, contentDigest: Self.digest(5)),
+            .init(reference: last, contentDigest: Self.digest(3), isOutdated: true),
+        ])
+        // The coordinator refuses an upgrade of a formula that is not outdated.
+        let runner = RecordingLocalOperationRunner(outcomes: [dependency.identity: .targetDenied])
+
+        let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: FixedLocalStateCollector(states: [before, afterFirst, afterFirst]),
+            operationRunner: runner,
+            invocationGate: CountingLocalGate()
+        ).run()
+
+        #expect(await runner.calls() == [
+            LocalOperationCall(operation: .upgrade, target: first),
+            LocalOperationCall(operation: .upgrade, target: last),
+        ])
+        #expect(batch.attempts.map(\.target) == [first, last])
+        #expect(batch.attempts.map(\.result.outcome) == [.executedContained, .executedContained])
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch).outcome == .executedContained)
+    }
+
+    @Test("brew upgrade still records a policy-prohibited formula as denied after an earlier upgrade")
+    func upgradeAllStillDeniesProhibitedFormula() async throws {
+        let first = Self.formula("fixture-first")
+        let prohibited = Self.formula("fixture-prohibited")
+        let before = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
+            .init(reference: prohibited, contentDigest: Self.digest(2), isOutdated: true),
+        ])
+        // The refused formula was never upgraded, so it is still outdated.
+        let afterFirst = try HomebrewAuthoritativePackageState(entries: [
+            .init(reference: first, contentDigest: Self.digest(3)),
+            .init(reference: prohibited, contentDigest: Self.digest(2), isOutdated: true),
+        ])
+        let runner = RecordingLocalOperationRunner(outcomes: [prohibited.identity: .targetDenied])
+
+        let batch = try await HomebrewContainmentLocalUpgradeAllRunner(
+            stateCollector: FixedLocalStateCollector(states: [before, afterFirst]),
+            operationRunner: runner,
+            invocationGate: CountingLocalGate()
+        ).run()
+
+        #expect(await runner.calls() == [
+            LocalOperationCall(operation: .upgrade, target: first),
+            LocalOperationCall(operation: .upgrade, target: prohibited),
+        ])
+        #expect(batch.attempts.map(\.result.outcome) == [.executedContained, .targetDenied])
+        #expect(HomebrewContainmentLocalUpgradeAllRunner.aggregate(batch).outcome == .targetDenied)
+    }
+
     @Test("stale policy stops the batch without hiding earlier outcomes or reporting a package ban", arguments: [
         HomebrewContainmentOutcomeV1.targetDenied, .executionFailedContained, .executedContained, .executedWithAdmittedDivergence,
     ])
