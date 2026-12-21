@@ -70,6 +70,15 @@ public struct OfflinePolicyEvaluator: Sendable {
         self.payload = lastKnownGood.payload
     }
 
+    private init(payload: EffectivePolicyPayloadV2) {
+        self.payload = payload
+    }
+
+    /// Formulae and casks open, nothing required or prohibited: what a device
+    /// runs on while the control plane reports that no policy is assigned
+    /// (macos-agent #665).
+    package static var openDefault: Self { Self(payload: identityValidationPayload) }
+
     public func evaluate(_ input: PolicyEvaluationInputV2) -> OfflinePolicyEvaluationOutcome {
         guard !input.containsLocalPathInstall,
               Self.areCanonicalIdentities(input.formulae, kind: .formula),

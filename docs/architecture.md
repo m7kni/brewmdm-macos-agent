@@ -120,6 +120,16 @@ from that verified last-known-good record. The evaluator receives only
 already-resolved canonical identities; it has no fetch, clock, Homebrew
 execution, package removal, UI, XPC, private-key or session authority.
 
+A device whose control plane has no policy for it stores trust only. The
+containment process then asks the control plane, and only a current "no policy
+assigned" answer opens the device: formulae and casks open, nothing required or
+prohibited, revision 0, bound to the stored verified trust. A missing or damaged
+store, an unreachable control plane and a policy that fails verification are
+not that answer and stay refused. The launch guard refuses at spawn as soon as
+the store holds anything other than that same trust. Cask install stays
+fail-closed on every path. A signed open default served by the control plane
+would remove the reliance on the unsigned answer (macos-agent #665 AC3).
+
 ## Homebrew containment boundary
 
 `brewmdm-containment` is the packaged local operation-boundary coordinator in the sibling
