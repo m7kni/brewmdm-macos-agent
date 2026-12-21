@@ -99,36 +99,54 @@ package enum BrewMDMServiceAccountRemoval {
         removeHomeDirectory: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
         removeUserRecord: (_ userID: UInt32, _ groupID: UInt32) throws -> Void,
         removeGroupRecord: (_ groupID: UInt32) throws -> Void,
-        verifyAbsent: () throws -> Void
+        verifyAbsent: () throws -> Void,
+        maximumAttempts: Int = BrewMDMServiceRecordDeletionReadback.maximumAttempts,
+        pause: () -> Void = BrewMDMServiceRecordDeletionReadback.pause
     ) throws {
         switch try inspectState() {
         case .absent:
-            try verifyAbsent()
+            return try verifyAbsent()
         case let .exact(userID, groupID, homePresent):
             if homePresent {
                 try removeHomeDirectory(userID, groupID)
             }
             try removeUserRecord(userID, groupID)
+            // Wait for both directory views and the exact surviving group
+            // together. Never retry a deletion or act on a conflicting view.
+            try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+                maximumAttempts: maximumAttempts, pause: pause,
+                isAbsent: { try inspectState() == .exactGroupOnly(groupID: groupID) }
+            )
             try removeGroupRecord(groupID)
-            try verifyAbsent()
         case let .exactGroupOnly(groupID):
             try removeGroupRecord(groupID)
-            try verifyAbsent()
         case let .exactUserOnly(userID, groupID, homePresent):
             if homePresent {
                 try removeHomeDirectory(userID, groupID)
             }
             try removeUserRecord(userID, groupID)
-            try verifyAbsent()
         case .conflicting:
             throw BrewMDMServiceAccountLifecycleError.readbackFailed
         }
+        // Include the whole-account proof in the last record's window. A
+        // single agreeing lookup of that record alone is not the final proof.
+        try BrewMDMServiceRecordDeletionReadback.waitForAbsence(
+            maximumAttempts: maximumAttempts, pause: pause,
+            isAbsent: {
+                try verifyAbsent()
+                return true
+            }
+        )
     }
 }
 
 /// Waits for the fixed service record's deletion to become visible across the
 /// independent POSIX and OpenDirectory read-back paths.
 package enum BrewMDMServiceRecordDeletionReadback {
+    // At most 60 seconds of pauses per deleted record, including verification.
+    package static let maximumAttempts = 241
+    package static func pause() { Thread.sleep(forTimeInterval: 0.25) }
+
     package static func waitForAbsence(
         maximumAttempts: Int,
         pause: () -> Void,

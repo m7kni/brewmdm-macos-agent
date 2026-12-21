@@ -9,6 +9,7 @@ case "$temporary_root" in
 esac
 trap 'rm -rf -- "$temporary_root"' EXIT HUP INT TERM
 identifier_prefix=app.brewmdm
+if [ "${1:-}" = account-readback ]; then identifier_prefix=uk.brewmdm; fi
 state="$temporary_root/services"
 events="$temporary_root/events"
 lifecycle="$temporary_root/library/brewmdm-install-lifecycle"
@@ -380,6 +381,68 @@ assert_late_writer_is_quiesced_before_lifecycle_cleanup() {
 
 uninstaller="$temporary_root/brewmdm-uninstall"
 transform_uninstaller "$uninstaller"
+
+# The Swift fixture supplies the lifecycle's actual failure line. No binding,
+# device key or staged capability is present. The lifecycle owns readback:
+# neither success nor a persistent failure may replay the entire operation.
+if [ "${1:-}" = account-readback ]; then
+  printf '%s\n' "$2" > "$temporary_root/diagnostic"
+  cat > "$temporary_root/lifecycle-fixture" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$1" = uninstall ] || exit 64
+root=${BREWMDM_TEST_EVENTS%/*}
+printf 'lifecycle uninstall\n' >> "$BREWMDM_TEST_EVENTS"
+[ "$(grep -Fxc 'lifecycle uninstall' "$BREWMDM_TEST_EVENTS")" -eq 1 ] || exit 71
+[ -f "$root/db/brewmdm-installer/install-state.v1" ] || exit 69
+for record in user group; do
+  if [ -f "$root/$record" ]; then
+    rm "$root/$record"
+  fi
+done
+if [ -f "$root/refuse" ]; then cat "$root/refuse" >&2; exit 70; fi
+rm "$root/db/brewmdm-installer/install-state.v1"
+EOF
+  for scenario in fresh partial unrelated persistent; do
+    : > "$events"
+    make_assets
+    plant_protected
+    printf '%s\n' uk.brewmdm.agent.test app.brewmdm.agent.production > "$receipts"
+    printf 'unrelated\n' > "$temporary_root/library/unrelated"
+    cp "$temporary_root/lifecycle-fixture" "$lifecycle"
+    chmod 700 "$lifecycle"
+    case "$scenario" in
+      fresh) : > "$temporary_root/user"; : > "$temporary_root/group" ;;
+      partial) : > "$temporary_root/group" ;;
+      unrelated) sed 's/service-account-removal/device-identity-key-removal/' "$temporary_root/diagnostic" > "$temporary_root/refuse"; expected=1 ;;
+      persistent) cp "$temporary_root/diagnostic" "$temporary_root/refuse"; expected=1 ;;
+    esac
+    result=0
+    run_uninstaller "$uninstaller" 0 || result=$?
+    if [ -f "$temporary_root/refuse" ]; then
+      [ "$result" = 70 ]
+      [ -x "$lifecycle" ] && [ -f "$install_state_file" ] || exit 1
+      grep -Fx 'uk.brewmdm.agent.test' "$receipts" >/dev/null
+      if grep -q '^rm ' "$events"; then exit 1; fi
+      [ "$(grep -Fxc 'lifecycle uninstall' "$events")" = "$expected" ]
+      continue
+    fi
+    [ "$result" = 0 ] || exit "$result"
+    [ ! -s "$state" ]
+    [ ! -e "$temporary_root/user" ]
+    [ ! -e "$temporary_root/group" ]
+    [ ! -e "$install_state_file" ]
+    [ ! -e "$lifecycle" ]
+    [ ! -e "$temporary_root/library/brewmdm-uninstall" ]
+    [ "$(cat "$receipts")" = app.brewmdm.agent.production ]
+    [ "$(cat "$temporary_root/library/unrelated")" = unrelated ]
+    while IFS="$tab" read -r path mapped kind; do
+      if [ "$kind" = directory ]; then mapped="$mapped/marker"; fi
+      [ "$(cat "$mapped")" = "protected:$path" ]
+    done < "$temporary_root/plant-protected"
+  done
+  exit 0
+fi
 
 # Deliberate mutant: swallowing lifecycle failure would destroy files after a
 # failed teardown. The catching case must reject it before current production

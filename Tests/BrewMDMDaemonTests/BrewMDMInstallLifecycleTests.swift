@@ -288,6 +288,77 @@ struct BrewMDMInstallLifecycleTests {
         #expect(service.createCalls == 1)
     }
 
+    @Test("the unbound test uninstaller resumes delayed account deletion before retiring its receipt")
+    func unboundUninstallerResumesAccountReadback() throws {
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
+        let service = LifecycleServiceSystemFixture(stateAfterRemovalFailure: .teardownInProgress)
+        service.removalError = BrewMDMServiceAccountLifecycleError.readbackFailed
+        let stages = BrewMDMInstallLifecycleStageRecorder()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service,
+            ownershipSystem: LifecycleOwnershipSystemFixture(),
+            stateStore: state,
+            deviceIdentityKeyRemover: LifecycleDeviceIdentityKeyFixture(isPresent: false),
+            stageRecorder: stages
+        )
+        let diagnostic: String
+        do {
+            try lifecycle.uninstall()
+            Issue.record("expected an interrupted service account teardown")
+            return
+        } catch {
+            try #require(stages.stage == .serviceAccountRemoval)
+            try #require(!state.isAbsent)
+            diagnostic = BrewMDMInstallLifecycleFailureLog.message(
+                command: .uninstall, stage: stages.stage, error: error
+            )
+        }
+        service.removalError = nil
+        var observations = 0
+        var deletions: [String] = []
+        service.removeRecords = {
+            try BrewMDMServiceAccountRemoval.perform(
+                inspectState: {
+                    if deletions.isEmpty { return .exact(userID: 502, groupID: 702, homePresent: false) }
+                    // POSIX no longer sees the user. The directory still does,
+                    // including on the first retry, before both agree.
+                    observations += 1
+                    return observations < 3 ? .conflicting : .exactGroupOnly(groupID: 702)
+                },
+                removeHomeDirectory: { _, _ in Issue.record("home already removed") },
+                removeUserRecord: { _, _ in deletions.append("user") },
+                removeGroupRecord: { _ in
+                    guard observations >= 3 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+                    deletions.append("group")
+                },
+                verifyAbsent: {
+                    observations += 1
+                    guard observations >= 6 else { throw BrewMDMServiceAccountLifecycleError.readbackFailed }
+                }
+            )
+        }
+        do {
+            try lifecycle.uninstall()
+        } catch {
+            Issue.record("unbound removal stopped at service-account-removal")
+            return
+        }
+        try #require(deletions == ["user", "group"])
+        try #require(state.isAbsent)
+
+        // Replay the actual CLI diagnostic at the installed script boundary.
+        let harness = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Installer/test-brewmdm-uninstall.sh")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [harness.path, "account-readback", diagnostic]
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "unbound removal stopped at service-account-removal")
+    }
+
     @Test("a rerun after the lifecycle finished leaves cleanup for the uninstaller")
     func uninstallRerunsAfterLifecycleFinished() throws {
         let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: true))
@@ -2174,7 +2245,8 @@ private final class LifecycleDeviceIdentityKeyFixture:
 
 final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @unchecked Sendable {
     private let events: LifecycleUninstallEvents?
-    var removalError: LifecycleFixtureError?
+    var removalError: (any Error)?
+    var removeRecords: (() throws -> Void)?
     private let stateAfterRemovalFailure: BrewMDMServiceAccountState?
     private var state: BrewMDMServiceAccountState
     private(set) var createCalls = 0
@@ -2209,6 +2281,7 @@ final class LifecycleServiceSystemFixture: BrewMDMServiceAccountSystem, @uncheck
             if let stateAfterRemovalFailure { state = stateAfterRemovalFailure }
             throw removalError
         }
+        try removeRecords?()
         state = .absent
     }
 }
