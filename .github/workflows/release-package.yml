@@ -66,17 +66,23 @@ concurrency:
 jobs:
   # Not guarded by a repository check (privileged job, exception E1): the only
   # trigger is workflow_dispatch, the if: below restricts it to main and one
-  # named actor, and Scripts/check-release-workflow-policy.sh pins its shape.
+  # named actor, the release-signing environment waits for the owner's
+  # approval, and Scripts/check-release-workflow-policy.sh pins its shape.
   package:
     name: Sign and notarise package
     if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && !inputs.production_signing_preflight
     permissions:
       contents: read
       id-token: write
-    # Self-hosted. GitHub-hosted runners are not used in this org, and the
-    # OpenBao role binds runner_environment=self-hosted, so a hosted job is
-    # rejected at login rather than merely scoped down.
-    runs-on: brewmdm-signing
+    # A fresh GitHub-hosted Mac for every release, discarded afterwards, so no
+    # signing residue outlives the job. It joins the tailnet as a short-lived
+    # node (tag:gha, which reaches only OpenBao on 443) and reads the signing
+    # material from OpenBao as before: custody stays there, not in GitHub.
+    # The OpenBao roles bind this repository, main, workflow_dispatch,
+    # runner_environment=github-hosted and environment=release-signing, so a
+    # job without the owner's approval is rejected at login.
+    environment: release-signing
+    runs-on: xcode-27
     # Apple notarization can remain queued for longer than 45 minutes even
     # after a successful signed upload. Leave enough time for the waiter to
     # receive the terminal result, staple, and upload the protected artifact.
@@ -98,6 +104,38 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
       BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
+      # The join and the hosts entry come first, because a hosted runner has no
+      # other way to reach OpenBao. They hold no signing material. On macOS the
+      # tailscale action points the system resolver at the tailnet resolver
+      # whenever MagicDNS is on, whatever --accept-dns says, and tag:gha may not
+      # reach the tailnet's own nameserver; so the next step hands DNS back to
+      # the runner's DHCP default (the image sets no static servers) and names
+      # OpenBao alone, keeping GitHub, Apple notarisation and timestamping
+      # resolvable. No cache: a signing job builds the pinned tailscale itself.
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-routes=false --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+
       - name: Preflight OpenBao reachability
         # This must stay before checkout, dependency setup and the repository
         # gate: an unreachable signing slot is an infrastructure failure, not
@@ -325,7 +363,8 @@ jobs:
 
       - name: Read protected signing material from OpenBao
         # Custody lives in OpenBao, not in GitHub. The role pins this
-        # repository, this ref and a self-hosted runner, and issues a token
+        # repository, this ref, a GitHub-hosted runner and the release-signing
+        # environment, and issues a token
         # valid for five minutes with three uses. GitHub holds no copy of the
         # Apple signing identity, its passphrase, the provisioning profile, the
         # notary credentials, or the endpoint-update release key.
@@ -339,8 +378,8 @@ jobs:
         # in the job environment while just check runs repository test
         # code. Minimising that window is worth a slower failure.
         #
-        # join-tailnet is false because this runner is already on the tailnet
-        # and resolves openbao.saga-turtle.ts.net through ambient DNS.
+        # join-tailnet is false because the job joined the tailnet in its first
+        # step and named openbao.saga-turtle.ts.net in the hosts file.
         #
         # A failure here is infrastructure - studio down, OpenBao sealed, or the
         # tailnet - not the commit.
@@ -606,8 +645,33 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    runs-on: brewmdm-signing
+    environment: release-signing
+    runs-on: xcode-27
     steps:
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-routes=false --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+
       - name: Check out repository for profile check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
