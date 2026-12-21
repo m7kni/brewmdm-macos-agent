@@ -570,7 +570,52 @@ cp "$docs_sync" "$temporary_root/docs-sync.yml"
 perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
 expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
 
-# Only this repository's exact publisher path earns the hosted-runner exception.
+# Exercise the qualification fence on inert copies. No test runs the proof.
+(
+  fixture_repo="$temporary_root/qualification-repo"
+  workflow_name=service-account-qualification.yml
+  workflow_source="$repo_root/.github/workflows/$workflow_name"
+  workflow_copy="$fixture_repo/.github/workflows/$workflow_name"
+  harness_path=.github/qualification/ServiceAccountRemoval.swift
+  mkdir -p "$fixture_repo/Scripts" "$fixture_repo/.github/workflows" \
+    "$fixture_repo/.github/qualification" "$fixture_repo/other/.github/workflows"
+  cp "$checker" "$fixture_repo/Scripts/check-ci-policy.sh"
+  checker="$fixture_repo/Scripts/check-ci-policy.sh"
+  cp "$workflow_source" "$workflow_copy"
+  cp "$repo_root/$harness_path" "$fixture_repo/$harness_path"
+  "$checker" "$workflow_copy"
+  cp "$workflow_source" "$fixture_repo/other/.github/workflows/$workflow_name"
+  expect_failure qualification-wrong-directory "$fixture_repo/other/.github/workflows/$workflow_name"
+  cp "$workflow_source" "$fixture_repo/.github/workflows/other-qualification.yml"
+  expect_failure qualification-wrong-name "$fixture_repo/.github/workflows/other-qualification.yml"
+
+  reject_qualification_mutation() {
+    mutation_name=$1
+    perl -0pe "$2" "$workflow_source" >"$workflow_copy"
+    if cmp -s "$workflow_source" "$workflow_copy"; then
+      echo "policy mutation made no change: $mutation_name" >&2
+      exit 1
+    fi
+    expect_failure "$mutation_name" "$workflow_copy"
+  }
+
+  reject_qualification_mutation qualification-auto-trigger 's/^on:\n/on:\n  push:\n/m'
+  reject_qualification_mutation qualification-other-ref 's#refs/heads/main#refs/heads/other#'
+  reject_qualification_mutation qualification-no-triggering-actor 's/github\.triggering_actor == \x27[^\x27]+\x27 && //'
+  reject_qualification_mutation qualification-self-hosted-label 's/runs-on: xcode-27/runs-on: macos-pool/'
+  reject_qualification_mutation qualification-no-hosted-runner-context 's/\$\{\{ runner\.environment \}\}/github-hosted/g'
+  reject_qualification_mutation qualification-no-branch-ancestry 's#refs/remotes/origin/\)\x22#refs/\)\x22#'
+  reject_qualification_mutation qualification-candidate-harness 's/github\.sha/inputs.source_sha/'
+  reject_qualification_mutation qualification-persisted-credentials 's/persist-credentials: false/persist-credentials: true/'
+  reject_qualification_mutation qualification-oidc 's/      contents: read/      contents: read\n      id-token: write/'
+  reject_qualification_mutation qualification-privileged-before-gate 's/steps:\n/steps:\n      - run: sudo true\n/'
+  cp "$workflow_source" "$workflow_copy"
+  printf '\n// Unreviewed change to the root probe\n' >> "$fixture_repo/$harness_path"
+  expect_failure qualification-unreviewed-harness "$workflow_copy"
+  echo 'disposable qualification policy refused all mutations'
+)
+
+# Only this repository's exact publisher path earns its hosted-runner exception.
 # Mutate inert copies behind the same checker entry point, never a workflow in the repository.
 (
   publisher_repo="$temporary_root/publisher-repo"

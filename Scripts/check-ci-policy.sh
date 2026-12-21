@@ -10,8 +10,8 @@ test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 test -f "$workflow" || fail
 
-# The publisher alone may use a GitHub-hosted runner. Scope the exception to this
-# checkout's exact workflow path, never the display name or basename alone.
+# Scope the publisher's hosted-runner exception to this checkout's exact
+# workflow path, never the display name or basename alone.
 if test "${workflow##*/}" = publish-package.yml; then
   repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
   workflow_dir=$(CDPATH= cd -- "$(dirname -- "$workflow")" && pwd -P)
@@ -86,6 +86,31 @@ PY
     echo 'publisher workflow policy passed'
     exit 0
   fi
+fi
+
+# The disposable account proof earns a separate, exact-path exception. Pin the
+# workflow and its trusted harness together: matching individual YAML or shell
+# lines would allow a second execution path around the hosted-runner fence.
+if test "${workflow##*/}" = service-account-qualification.yml; then
+  repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+  workflow_dir=$(CDPATH= cd -- "$(dirname -- "$workflow")" && pwd -P)
+  harness="$repo_root/.github/qualification/ServiceAccountRemoval.swift"
+  test "$#" -eq 1 && test "$workflow_dir" = "$repo_root/.github/workflows" || fail
+  test ! -L "$workflow" && test -f "$harness" && test ! -L "$harness" || fail
+  python3 -I - "$workflow" "$harness" <<'PY' || fail
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+expected = (
+    "0ae6ee62f622a6715879d3010f83ab0adfabde6b7355b6bbc6226804bea95b18",
+    "7f848152930b3fc47bb6bea413216d63bdb6b41d616702668e32bc16fcb9b87b",
+)
+if tuple(sha256(Path(path).read_bytes()).hexdigest() for path in sys.argv[1:]) != expected:
+    sys.exit(1)
+PY
+  echo 'disposable service-account qualification policy passed'
+  exit 0
 fi
 
 # All other workflows pick their existing assertions by the file's first line.
