@@ -40,14 +40,21 @@ struct PendingAppReportingDetectorTests {
     let running = PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
     let closed = PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .notRunning)
     let unknown = PendingAppEvidenceV1(result: .unknown)
-    let cases: [(String, AppObservationProcessResult?, PendingAppEvidenceV1)] = [
-      ("matched", Self.processSample(matchedPath), running),
-      ("complete without match", Self.processSample(ordinaryPath), closed),
-      ("unresolved path and missing metadata with match", Self.processSample(unresolvedPath, missingPlist, matchedPath), running),
-      ("unresolved path without match", Self.processSample(unresolvedPath, ordinaryPath), unknown),
-      ("missing bundle metadata", Self.processSample(missingPlist), unknown),
-      ("failed snapshot", nil, unknown),
-      ("unusable timed-out snapshot", .init(exitStatus: 0, stdout: Data(matchedPath.utf8), timedOut: true), unknown),
+    struct ObservationCase {
+      let label: String
+      let sample: AppObservationProcessResult?
+      let expected: PendingAppEvidenceV1
+    }
+    let cases: [ObservationCase] = [
+      .init(label: "matched", sample: Self.processSample(matchedPath), expected: running),
+      .init(label: "complete without match", sample: Self.processSample(ordinaryPath), expected: closed),
+      .init(label: "unresolved path and missing metadata with match",
+            sample: Self.processSample(unresolvedPath, missingPlist, matchedPath), expected: running),
+      .init(label: "unresolved path without match", sample: Self.processSample(unresolvedPath, ordinaryPath), expected: unknown),
+      .init(label: "missing bundle metadata", sample: Self.processSample(missingPlist), expected: unknown),
+      .init(label: "failed snapshot", sample: nil, expected: unknown),
+      .init(label: "unusable timed-out snapshot",
+            sample: .init(exitStatus: 0, stdout: Data(matchedPath.utf8), timedOut: true), expected: unknown),
     ]
 
     let origin = try #require(URL(string: "https://pending-app.example.invalid"))
@@ -59,22 +66,22 @@ struct PendingAppReportingDetectorTests {
     let session = PendingAppReportSession(credential: try DeviceSessionCredential(
       bytes: Data(repeating: 1, count: DeviceAuthenticationV2Limits.credentialBytes)))
     defer { PendingAppReportHTTPFixture.reset() }
-    for (label, sample, expected) in cases {
+    for scenario in cases {
       PendingAppReportHTTPFixture.reset()
       let reporter = AppObservationReportClient(
         currentGeneration: { generation }, sessionAcquirer: session, transport: transport,
         pendingAppObserver: DarwinUpgradeSafetyBlockingProcessDetector.pendingAppObserver(
-          processRunner: PendingAppReportProcessFixture(sample: sample)),
+          processRunner: PendingAppReportProcessFixture(sample: scenario.sample)),
         now: { sampledAt })
       let pass = try await reporter.reportOnce()
-      #expect(pass == AppObservationReportPassSummary(disposition: .completed, scopesFetched: 1, receiptsSubmitted: 1), "\(label)")
+      #expect(pass == AppObservationReportPassSummary(disposition: .completed, scopesFetched: 1, receiptsSubmitted: 1), "\(scenario.label)")
       let posts = PendingAppReportHTTPFixture.posts
-      try #require(posts.count == 1, "\(label)")
+      try #require(posts.count == 1, "\(scenario.label)")
       let receipt = try AppObservationReceiptsProtocolV1.decodePendingAppReceipt(posts[0])
       #expect(receipt.scopeId == PendingAppReportHTTPFixture.scope)
       #expect(receipt.bundleIdentifier == PendingAppReportHTTPFixture.bundle)
       #expect(receipt.sampledAt == sampledAt)
-      #expect(receipt.evidence == expected, "\(label)")
+      #expect(receipt.evidence == scenario.expected, "\(scenario.label)")
     }
   }
 
