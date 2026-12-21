@@ -89,6 +89,26 @@ struct ManagedScriptContainmentTests {
         #expect(await sent.values.count == 2)
     }
 
+    @Test("a pending result the server refuses for good is dropped, any other failure keeps it, and neither reopens the run")
+    func rejectedResultIsDropped() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, attribute: true)
+        await #expect(throws: ManagedScriptTestError.unavailable) {
+            try await fixture.online(original, now: { start }).runAndDeliver { _ in throw ManagedScriptTestError.unavailable }
+        }
+        let pending = try #require(try fixture.ledger.pendingResult())
+        await #expect(throws: ManagedScriptTestError.unavailable) {
+            try await fixture.ledger.deliverPending(gate: fixture.gate()) { _ in throw ManagedScriptTestError.unavailable }
+        }
+        #expect(try fixture.ledger.pendingResult() == pending)
+        try await fixture.ledger.deliverPending(gate: fixture.gate()) { _ in throw ScriptResultRejected() }
+        #expect(try fixture.ledger.pendingResult() == nil)
+        #expect(try fixture.ledger.records()["attribute:10000000-0000-4000-8000-000000000001"]?.startedAt == start)
+        try await fixture.online(original, now: { start }).runAndDeliver { _ in Issue.record("the refused run started again") }
+        #expect(await fixture.runner.ran.count == 1)
+    }
+
     @Test("exclusive expiry after durable reservation prevents final admission")
     func onlineExpiryAtAdmission() async throws {
         let fixture = try await Fixture(scripts: [])
@@ -766,6 +786,34 @@ extension ManagedScriptContainmentTests {
                 if index == 3 { #expect(record.outcome.exitCode == 7) }
             }
         }
+    }
+}
+
+extension ManagedScriptContainmentTests {
+    @Test("a collected value that reads as a command stays data, and nothing runs it", .timeLimit(.minutes(1)))
+    func collectedValueStaysData() async throws {
+        let workspace = try PrivateDirectory()
+        defer { withExtendedLifetime(workspace) {} }
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        // The production interpreter choice, with the test account in place of the service account.
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: workspace.path + "/runs",
+            limits: try #require(ManagedScriptLimits(bodyBytes: 256, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { account }
+        )
+        let marker = workspace.path + "/m"
+        let value = "$(/usr/bin/touch \(marker))"
+        let fixture = try await Fixture(scripts: [script(
+            "10000000-0000-4000-8000-000000000002", revision: 1, schedule: .every(seconds: 3600),
+            body: "printf '%s\\n' '\(value)'"
+        )], executionRunner: runner)
+        let run = try #require(try await fixture.runDueScripts().first)
+        let record = try decodeManagedScriptResultV1(
+            ManagedScriptResultRecordV1.encode(run, limits: managedScriptManifestLimits())
+        )
+        #expect(record.attribute?.value == .string(value))
+        #expect(!FileManager.default.fileExists(atPath: marker))
     }
 }
 

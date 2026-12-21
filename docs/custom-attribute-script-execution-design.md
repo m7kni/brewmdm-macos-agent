@@ -6,15 +6,16 @@ This is the design for script-based custom attributes
 ([macos-agent#90](https://github.com/m7kni/brewmdm-macos-agent/issues/90)) and
 admin scripts
 ([macos-agent#288](https://github.com/m7kni/brewmdm-macos-agent/issues/288)).
-The library includes containment and result encoding, but the shipped daemon
-does not run these scripts. The two purposes share a runtime and an authority,
-not a destination for their results.
+The shipped daemon runs both purposes. The two purposes share a runtime and an
+authority, not a destination for their results.
 
-The agent pins the [script authority contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-16-script-authority.md):
+The agent reads the [script authority contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-16-script-authority.md):
 managed script v3 entries in signed effective policy v11, negotiated with
-`managed-scripts-reader/v3`. There is no new signing purpose. A pin is not a
-reader: the shipped agent does not accept that policy or advertise the scripts
-capability. The bounded result record is already implemented in the library.
+`managed-scripts-reader/v3`. There is no new signing purpose. The daemon
+advertises that reader set on its device session, reads the original signed
+bytes of each online policy response, runs the due entries through the
+containment coordinator and reports each run on the authenticated result
+route.
 
 ## One non-root runtime
 
@@ -35,7 +36,16 @@ capability. The bounded result record is already implemented in the library.
 - The interpreter is one of a fixed set: `zsh`, `bash`, or `python3` where
   present. The policy names one of them. It cannot name another executable,
   path or argument list.
-- A script runs on a schedule or once, as its policy says.
+- A script runs on a schedule or once, as its policy says. An attribute
+  assignment always recurs. An administrator `run-now` or `retry` runs once.
+- Each entry carries an exclusive `expiresAt`, at most a day after the
+  policy's `issuedAt`. The agent runs an entry only while
+  `issuedAt <= now < expiresAt` holds, both when it reserves the start and
+  again just before launch, and only while the policy it read is still the
+  accepted head.
+- The signature covers the instance and device. A policy for another device,
+  another instance or another signing epoch is refused before any entry is
+  read.
 
 ## Network
 
@@ -68,6 +78,23 @@ the script and the processes it started before the result is recorded.
   profile variables. They never become paths, commands, executable identifiers
   or inputs to trust, admission or authorisation.
 
+## Replay
+
+The agent records each start durably before launch, keyed by purpose, script
+ID and script revision. A once-only start is never reopened by renewal,
+withdrawal, restart or a schedule edit. A recurring start is due again only
+after the signed interval has passed since the recorded start. A clock moved
+backwards cannot lower a recorded start; it holds the script until the clock
+passes that start again. Because an entry expires within a day of issue, a
+clock moved forwards cannot record a start more than a day ahead.
+
+The agent keeps one pending result at a time and resends the exact bytes with
+the same run ID until the server returns a receipt. When the server refuses the
+record itself as invalid or conflicting, for example a late result after the
+policy moved on, the agent drops it rather than resend it for ever. The recorded
+start stays, so the run does not repeat. A session, availability or transport
+failure keeps the record pending.
+
 ## Observation replay and revocation
 
 A script-backed attempt belongs to the authenticated device result channel,
@@ -99,10 +126,10 @@ outputs to it. This is an unknown value, not a script failure or a new scripted
 observation. It never evaluates a definition's name. Do not publish a scripted
 attempt a second time through this channel.
 
-## Runtime built so far
+## Runtime
 
-These parts are in `Sources/BrewMDMMacOSProcess` and no shipped executable
-constructs them:
+These parts are in `Sources/BrewMDMMacOSProcess`. The daemon composes them
+only through `ScriptPolicyAdmission`:
 
 - `MacOSManagedScriptRunner` runs one script. It refuses a real or effective
   root identity, an empty or oversized body and an absent interpreter. The body
@@ -127,17 +154,20 @@ constructs them:
   bound to the pinned instance and device, the policy revision it started under,
   its start time and a run identifier.
   `ManagedScriptContainmentAdapter` adds the cross-process lease.
-- `ManagedScriptPolicyEntries` decodes the signed script list strictly. One
-  entry outside the closed schema, the context rules or the limits manifest
-  refuses the whole list. `ManagedScriptManifestLimits` reads every bound from
-  the manifest's bytes and has no defaults.
+- `ManagedScriptOnlineAuthority` authenticates the original v11 bytes against
+  the pinned key, device and current time, checks that they are the accepted
+  head, and reads each entry for its signed purpose. One entry outside the
+  closed schema, the context rules or the limits manifest refuses the whole
+  list. `ManagedScriptManifestLimits` reads every bound from the protocol's
+  limits manifest and has no defaults. `ManagedScriptPolicyEntries` is the
+  older v6 reader and no shipped path uses it.
 - The runner holds each run to the signed timeout, to the millisecond, and to
   the signed per-stream output bound, never looser than its own limits.
 - `ManagedScriptResultRecordV1` encodes bounded evidence. A complete successful
   attribute run can carry a typed scalar or an unparseable reason. Other runs
   carry outcome evidence but no attribute member. `ManagedScriptAttributeFeed`
   is an unmounted helper, not a path from script results to the standalone
-  reporter.
+  reporter. Attribute results go only to the authenticated result route.
 
 A recorded start is distinct from a result receipt. Withdrawing a script does
 not erase its recorded start. The local ledger refuses new starts rather than
