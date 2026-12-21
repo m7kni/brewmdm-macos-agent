@@ -102,6 +102,29 @@ struct LocalHomebrewForwardingTests {
         #expect(await runner.requests() == [request])
     }
 
+    @Test("only a permitted CLI peer can have a read answered")
+    func readAuthorization() async throws {
+        let read = try #require(BrewMDMLocalHomebrewRead(verb: .outdated, operands: []))
+        let answer = BrewMDMLocalHomebrewReadResult.answered(output: Data("fixture-tool\n".utf8), exitStatus: 0)
+        for permitted in [false, true] {
+            let service = BrewMDMDaemonStatusService(
+                provider: LocalHomebrewStatusProvider(),
+                selfInstallSubmitter: LocalHomebrewUnusedSelfInstallSubmitter(),
+                catalogueSubmitter: LocalHomebrewUnusedCatalogueSubmitter(),
+                peer: Self.peer,
+                permitsSelfInstall: true,
+                localHomebrewReader: FixedLocalHomebrewReader(result: answer),
+                permitsLocalHomebrew: permitted
+            )
+            let result = await withCheckedContinuation { continuation in
+                service.localHomebrewRead(.init(requestIdentifier: UUID(), request: read)) { reply in
+                    continuation.resume(returning: reply.result)
+                }
+            }
+            #expect(result == (permitted ? answer : .refused(.notPermitted)))
+        }
+    }
+
     @Test("a reply for another request is refused")
     func replyCorrelation() throws {
         let reply = BrewMDMDaemonLocalHomebrewXPCReply(requestIdentifier: UUID(), outcome: .succeeded)
@@ -219,6 +242,12 @@ private actor RecordingLocalHomebrewRunner: BrewMDMDaemonLocalHomebrewRunning {
     }
 
     func requests() -> [BrewMDMLocalHomebrewRequest] { recorded }
+}
+
+private struct FixedLocalHomebrewReader: BrewMDMDaemonLocalHomebrewReading {
+    let result: BrewMDMLocalHomebrewReadResult
+
+    func read(_: BrewMDMLocalHomebrewRead) async -> BrewMDMLocalHomebrewReadResult { result }
 }
 
 private struct LocalHomebrewStatusProvider: BrewMDMDaemonStatusProviding {

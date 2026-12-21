@@ -298,3 +298,37 @@ package final class BrewMDMDaemonLocalHomebrewRunner: BrewMDMDaemonLocalHomebrew
     return outcome(standardOutput: output, exitStatus: process.terminationStatus)
   }
 }
+
+/// Answers a signed-in user's read-only `brew` command (macos-agent #440).
+/// Homebrew takes locks in the managed prefix even to read package data, so
+/// the daemon runs it as the service account, in the same non-root context as
+/// a remote read-only command. The request type closes the argv.
+package final class BrewMDMDaemonLocalHomebrewReader: BrewMDMDaemonLocalHomebrewReading, Sendable {
+  package typealias Execute = @Sendable ([String]) async throws -> HomebrewLocalReadOutput
+
+  private static let concurrentLimit = 4
+  private let execute: Execute
+  private let running = Mutex(0)
+
+  package init(
+    execute: @escaping Execute = { try await MacOSHomebrewReadOnlyCommandExecutor().executeLocalRead(arguments: $0) }
+  ) {
+    self.execute = execute
+  }
+
+  package func read(_ request: BrewMDMLocalHomebrewRead) async -> BrewMDMLocalHomebrewReadResult {
+    let acquired = running.withLock {
+      guard $0 < Self.concurrentLimit else { return false }
+      $0 += 1
+      return true
+    }
+    guard acquired else { return .refused(.busy) }
+    defer { running.withLock { $0 -= 1 } }
+    do {
+      let output = try await execute(request.arguments)
+      return .answered(output: output.stdout, exitStatus: output.exitStatus)
+    } catch {
+      return .refused(.failed)
+    }
+  }
+}

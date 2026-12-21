@@ -2,13 +2,15 @@ import BrewMDMXPC
 import Darwin
 import Foundation
 
-/// What the user's `brew` asked for, after the PATH launcher sent a mutating
-/// subcommand here instead of to native Homebrew (macos-agent #440). The
+/// What the user's `brew` asked for, after the PATH launcher sent a subcommand
+/// that needs to write in the prefix here instead of to native Homebrew
+/// (macos-agent #440). The
 /// launcher never lets these reach native Homebrew as the user: the prefix
 /// belongs to the service account, so native Homebrew would only fail and
 /// advise re-owning the prefix.
 public enum BrewMDMLocalBrewPlan: Equatable, Sendable {
   case forward([BrewMDMLocalHomebrewRequest])
+  case read(BrewMDMLocalHomebrewRead)
   case refuse(String)
 }
 
@@ -19,12 +21,16 @@ public enum BrewMDMLocalBrewCommand {
 
   private static let unavailableSubcommands: Set<String> = [
     "reinstall", "tap", "untap", "cleanup", "autoremove", "link", "ln", "unlink", "pin", "unpin",
-    "migrate", "postinstall", "post_install", "fetch", "update-reset", "services",
+    "migrate", "postinstall", "post_install", "fetch", "update-reset", "services", "bundle", "exec", "x",
+    "version-install", "update-if-needed", "log", "source", "cat", "livecheck", "lc",
   ]
+  private static let readAliases = ["-S": "search", "abv": "info", "ls": "list"]
 
-  /// `arguments` are the user's own `brew` arguments, verb first.
+  /// `arguments` are the user's own `brew` arguments. A write must start with
+  /// its verb; a read may have options before it, as in native Homebrew.
   public static func plan(_ arguments: [String]) -> BrewMDMLocalBrewPlan {
     guard let verb = arguments.first else { return .refuse(usage) }
+    if let read = planRead(arguments) { return read }
     let rest = Array(arguments.dropFirst())
     let flags = rest.filter { $0.hasPrefix("-") }
     let operands = rest.filter { !$0.hasPrefix("-") }
@@ -38,11 +44,52 @@ public enum BrewMDMLocalBrewCommand {
       return planInstall(flags: flags, operands: operands)
     case "uninstall", "uninstal", "remove", "rm":
       return planUninstall(verb: verb, flags: flags, operands: operands)
+    case "doctor", "dr":
+      return .refuse(managedPrefix + " Homebrew's own checks do not apply to it. Run \"brewmdm doctor\" to check this Mac.\n")
+    case "home", "homepage":
+      return .refuse(managedPrefix + " Run \"brew info <name>\" to see a package's homepage.\n")
     default:
       if unavailableSubcommands.contains(verb) {
         return .refuse(managedPrefix + " \"brew \(verb)\" is not available here. BrewMDM runs brew update, upgrade, install and uninstall for you.\n")
       }
       return .refuse(usage)
+    }
+  }
+
+  private static func planRead(_ arguments: [String]) -> BrewMDMLocalBrewPlan? {
+    let position = arguments.first == "-S" ? 0 : arguments.firstIndex { !$0.hasPrefix("-") }
+    guard let position,
+      let verb = BrewMDMLocalHomebrewRead.Verb(rawValue: readAliases[arguments[position]] ?? arguments[position])
+    else { return nil }
+    var operands = arguments
+    operands.remove(at: position)
+    guard let read = BrewMDMLocalHomebrewRead(verb: verb, operands: operands) else {
+      return .refuse(managedPrefix + " \"brew \(verb.rawValue)\" does not accept one of those options or names here.\n")
+    }
+    return .read(read)
+  }
+
+  /// Homebrew shows versions for `outdated` only on a terminal, which the
+  /// daemon's child does not have, so ask for them when the user has one.
+  static func forTerminal(_ read: BrewMDMLocalHomebrewRead) -> BrewMDMLocalHomebrewRead {
+    guard read.verb == .outdated,
+      !read.operands.contains(where: {
+        ["-q", "--quiet", "-v", "--verbose", "-h", "--help"].contains($0) || $0.hasPrefix("--json")
+      })
+    else { return read }
+    return BrewMDMLocalHomebrewRead(verb: read.verb, operands: ["--verbose"] + read.operands) ?? read
+  }
+
+  static func readFailure(_ outcome: BrewMDMLocalHomebrewOutcome, verb: BrewMDMLocalHomebrewRead.Verb) -> String {
+    switch outcome {
+    case .notPermitted:
+      return managedPrefix + " This account cannot use \"brew \(verb.rawValue)\" here.\n"
+    case .busy:
+      return managedPrefix + " Other Homebrew commands are running. Try again shortly.\n"
+    case .unavailable:
+      return managedPrefix + " The BrewMDM service is not available right now.\n"
+    default:
+      return managedPrefix + " \"brew \(verb.rawValue)\" did not complete. Try again later.\n"
     }
   }
 
@@ -143,9 +190,11 @@ public enum BrewMDMLocalBrewCommand {
 /// not succeed, as native Homebrew stops a multi-package command on error.
 public struct BrewMDMLocalBrewCLI: Sendable {
   private let client: any BrewMDMDaemonLocalHomebrewRequesting
+  private let isTerminal: Bool
 
-  public init(client: any BrewMDMDaemonLocalHomebrewRequesting) {
+  public init(client: any BrewMDMDaemonLocalHomebrewRequesting, isTerminal: Bool = false) {
     self.client = client
+    self.isTerminal = isTerminal
   }
 
   public func run(arguments: [String]) async -> BrewMDMEnrollmentStatusCLIResult {
@@ -153,6 +202,8 @@ public struct BrewMDMLocalBrewCLI: Sendable {
     switch BrewMDMLocalBrewCommand.plan(arguments) {
     case .refuse(let message):
       return BrewMDMEnrollmentStatusCLIResult(standardOutput: message, exitStatus: EXIT_FAILURE)
+    case .read(let read):
+      return await answer(isTerminal ? BrewMDMLocalBrewCommand.forTerminal(read) : read)
     case .forward(let forwarded):
       requests = forwarded
     }
@@ -165,5 +216,26 @@ public struct BrewMDMLocalBrewCLI: Sendable {
       }
     }
     return BrewMDMEnrollmentStatusCLIResult(standardOutput: output, exitStatus: EXIT_SUCCESS)
+  }
+
+  private func answer(_ read: BrewMDMLocalHomebrewRead) async -> BrewMDMEnrollmentStatusCLIResult {
+    let reader = client as? any BrewMDMDaemonLocalHomebrewReadRequesting
+    switch (try? await reader?.localHomebrewRead(read)) ?? .refused(.unavailable) {
+    case .answered(let output, let exitStatus):
+      guard exitStatus == EXIT_SUCCESS || !output.isEmpty else {
+        return BrewMDMEnrollmentStatusCLIResult(
+          standardOutput: BrewMDMLocalBrewCommand.managedPrefix
+            + " \"brew \(read.verb.rawValue)\" found nothing to show. Check the name and try again.\n",
+          exitStatus: exitStatus
+        )
+      }
+      return BrewMDMEnrollmentStatusCLIResult(
+        standardOutput: String(bytes: output, encoding: .utf8) ?? "", exitStatus: exitStatus
+      )
+    case .refused(let outcome):
+      return BrewMDMEnrollmentStatusCLIResult(
+        standardOutput: BrewMDMLocalBrewCommand.readFailure(outcome, verb: read.verb), exitStatus: EXIT_FAILURE
+      )
+    }
   }
 }

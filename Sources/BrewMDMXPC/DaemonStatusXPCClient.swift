@@ -7,7 +7,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
   BrewMDMSetupProgressRequesting,
-  BrewMDMDaemonLocalHomebrewRequesting,
+  BrewMDMDaemonLocalHomebrewRequesting, BrewMDMDaemonLocalHomebrewReadRequesting,
   Sendable
 {
   private let machServiceName: BrewMDMDaemonStatusMachServiceName
@@ -77,6 +77,23 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
         } catch {
           resolver.resume(.failure(.invalidReply))
         }
+      }
+    }
+  }
+
+  /// Ask the daemon to answer one validated read-only Homebrew command.
+  public func localHomebrewRead(
+    _ request: BrewMDMLocalHomebrewRead
+  ) async throws -> BrewMDMLocalHomebrewReadResult {
+    let requestIdentifier = UUID()
+    let encoded = BrewMDMDaemonLocalHomebrewReadXPCRequest(requestIdentifier: requestIdentifier, request: request)
+    return try await statusRequest { proxy, resolver in
+      proxy.localHomebrewRead(encoded) { reply in
+        guard reply.requestIdentifier == requestIdentifier else {
+          resolver.resume(.failure(.replyMismatch))
+          return
+        }
+        resolver.resume(.success(reply.result))
       }
     }
   }
