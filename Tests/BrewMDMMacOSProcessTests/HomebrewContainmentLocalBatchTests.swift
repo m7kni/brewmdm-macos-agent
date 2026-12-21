@@ -44,9 +44,10 @@ struct HomebrewContainmentLocalBatchTests {
 
     @Test("brew upgrade does not record a formula an earlier step already upgraded as a dependency as denied")
     func upgradeAllSkipsFormulaUpgradedAsDependency() async throws {
-        let first = Self.formula("fixture-first")
-        let dependency = Self.formula("fixture-dependency")
-        let last = Self.formula("fixture-last")
+        // The batch runs formulae in identity order, so the names sort alphabetically.
+        let first = Self.formula("fixture-alpha")
+        let dependency = Self.formula("fixture-bravo")
+        let last = Self.formula("fixture-charlie")
         let before = try HomebrewAuthoritativePackageState(entries: [
             .init(reference: first, contentDigest: Self.digest(1), isOutdated: true),
             .init(reference: dependency, contentDigest: Self.digest(2), isOutdated: true),
