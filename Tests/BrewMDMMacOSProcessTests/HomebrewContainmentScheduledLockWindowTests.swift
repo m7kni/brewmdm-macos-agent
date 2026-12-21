@@ -114,7 +114,7 @@ struct HomebrewContainmentScheduledLockWindowTests {
     }
 }
 
-private final class LockWindowDirectory: @unchecked Sendable {
+private final class LockWindowDirectory: Sendable {
     let path: String
 
     init() throws {
