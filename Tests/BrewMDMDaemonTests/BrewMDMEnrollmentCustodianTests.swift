@@ -141,6 +141,32 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
     }
 
+    // Reads this host's managed preferences as production does, so it holds
+    // wherever no enrolment profile is installed.
+    @Test("a profile token source without a forced token starts one interactive claim")
+    func profileSourceWithoutTokenUsesInteractiveClaim() async throws {
+        let issued = try issuedResult()
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [.success(issued)])
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive)
+        let bindings = BindingStoreFixture()
+        let statuses = StatusUpdaterFixture()
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: "engineering/macos", enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config), keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: bindings, sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses, sleep: { _ in throw UnexpectedRetryError() }
+        )
+        try await custodian.establishSession()
+        #expect(starter.events.withLock { $0 } == ["interactive"])
+        #expect(interactive.preapprovalCount == 1)
+        #expect(statuses.snapshots.compactMap(\.locatorCode) == ["12HJKMNP"])
+        #expect(bindings.binding?.approvalProvenance == .interactive)
+    }
+
     @Test("retains one claim across approval polling then persists only the success binding")
     func enrollsWithoutRotatingDuringApprovalPolling() async throws {
         let signingKey = SigningKeyFixture()
@@ -1722,6 +1748,40 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(statuses.snapshots.last?.state == .failedClosed)
     }
 
+    @Test(
+        "an invalid or unsafe configuration fails closed even on an enrolled Mac",
+        arguments: [
+            BrewMDMEnrollmentConfigurationError.invalid,
+            BrewMDMEnrollmentConfigurationError.unsafeRecord,
+        ]
+    )
+    func configurationFailureFailsClosed(
+        _ failure: BrewMDMEnrollmentConfigurationError
+    ) async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: FailingConfigurationReaderFixture(failure),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        await #expect(throws: failure) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.map(\.state) == [.failedClosed])
+    }
+
     @Test("a later session cannot replace the enrolled platform-prefix authority")
     func sessionPlatformPrefixChangeFailsClosed() async throws {
         let signingKey = SigningKeyFixture()
@@ -2231,6 +2291,13 @@ private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading
     let configuration: BrewMDMEnrollmentConfiguration
     init(_ configuration: BrewMDMEnrollmentConfiguration) { self.configuration = configuration }
     func read() throws -> BrewMDMEnrollmentConfiguration { configuration }
+}
+
+private struct FailingConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+    // Omits every production read rule and returns one fixed refusal.
+    let error: any Error
+    init(_ error: any Error) { self.error = error }
+    func read() throws -> BrewMDMEnrollmentConfiguration { throw error }
 }
 
 private final class ChangingConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading,
