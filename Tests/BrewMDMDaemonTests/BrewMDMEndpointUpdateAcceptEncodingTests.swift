@@ -37,7 +37,7 @@ struct BrewMDMEndpointUpdateAcceptEncodingTests {
     }
 }
 
-private final class UpdateAcceptEncodingStubProtocol: URLProtocol, @unchecked Sendable {
+private final class UpdateAcceptEncodingStubProtocol: URLProtocol {
     struct Captured: Sendable {
         let path: String
         let acceptEncoding: String?
