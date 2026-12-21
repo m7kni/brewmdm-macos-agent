@@ -18,8 +18,8 @@ test -f "$preinstall" || fail
 # as a line break, whereas the record-based checks below split only on LF.
 LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail
 
-protocol_revision='b9f9628880ecf8cb997ad946cd8c864b3a9194be'
-core_revision='3bae121ff0e12219bdb0fe84a536d15c75758c72'
+protocol_revision='ef34c1e763b89b575e2642eae691987011974513'
+core_revision='85c4fd9eed24d115d6e6dd45684ab8a98be7b297'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
