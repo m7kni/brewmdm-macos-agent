@@ -497,6 +497,8 @@ struct BrewMDMDaemonEndpointUpdateTransport:
         request.httpMethod = method
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpBody = body
+        // The update client refuses any reply that carries a Content-Encoding.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let contentType {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }

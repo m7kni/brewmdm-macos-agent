@@ -637,6 +637,25 @@ struct URLSessionAgentHTTPTransportTests {
       ])
   }
 
+  @Test("requests that refuse a Content-Encoding reply ask for an identity reply")
+  func requestsAskForIdentityEncoding() async throws {
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [Data("response".utf8)])
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+
+    _ = try await transport.challenge(body: Data("challenge".utf8))
+    _ = try await transport.inventory(body: Data("inventory".utf8), credential: credential)
+    _ = try await transport.effectivePolicy(credential: credential)
+    _ = try await transport.companionNotices(body: Data("{}".utf8), credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.count == 4)
+    #expect(requests.map(\.acceptEncoding) == Array(repeating: "identity", count: 4))
+  }
+
   @Test("remote operation transport uses fixed authenticated routes and timeouts")
   func remoteOperationRoutes() async throws {
     AgentHTTPStubURLProtocol.reset(
@@ -1852,6 +1871,7 @@ struct CapturedAgentHTTPRequest: Sendable {
   let query: String?
   let contentType: String?
   let contentEncoding: String?
+  let acceptEncoding: String?
   let idempotencyKey: String?
   let authorization: String?
   let timeout: TimeInterval
@@ -1865,6 +1885,7 @@ struct CapturedAgentHTTPRequest: Sendable {
     query = request.url?.query
     contentType = request.value(forHTTPHeaderField: "Content-Type")
     contentEncoding = request.value(forHTTPHeaderField: "Content-Encoding")
+    acceptEncoding = request.value(forHTTPHeaderField: "Accept-Encoding")
     idempotencyKey = request.value(forHTTPHeaderField: "Idempotency-Key")
     authorization = request.value(forHTTPHeaderField: "Authorization")
     timeout = request.timeoutInterval

@@ -1091,8 +1091,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     let requestURL = endpoint(path: path, queryItems: queryItems)
     var request = URLRequest(url: requestURL)
     request.httpMethod = method
+    // Every caller refuses a Content-Encoding reply, so ask for an identity one on all requests.
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
     if scriptReadiness {
-      request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
     }
     request.cachePolicy = .reloadIgnoringLocalCacheData
