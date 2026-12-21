@@ -23,7 +23,7 @@ core_revision='85c4fd9eed24d115d6e6dd45684ab8a98be7b297'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
-broker_action='rknightion/.github/.github/actions/broker-token@83276a5af512f579d91664ba17762c4d8cfe1319' # v1.52.3
+broker_action='rknightion/.github/.github/actions/broker-token@463f1ee55cb1cdbcdf7886999a6187634ded6312' # v1.53.0
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
 trigger_count=$(
