@@ -461,7 +461,12 @@ struct BrewMDMInstallLifecycleTests {
 
     @Test("a recorded install that recreates an account it cannot confirm leaves nothing half-made")
     func recordedInstallRollsBackAnAccountItCannotConfirm() throws {
-        let original = BrewMDMInstallState.fixture(createdAccount: true)
+        // A record without the volume UUID is upgraded once on the first
+        // reconcile, so record it to compare the state byte for byte.
+        let original = BrewMDMInstallState.fixture(
+            createdAccount: true,
+            prefixVolumeUUID: LifecycleOwnershipSystemFixture.prefixVolumeUUID
+        )
         let state = LifecycleStateStoreFixture(state: original)
         let service = LifecycleServiceSystemFixture(initialState: .teardownInProgress)
         service.stateAfterCreation = .teardownInProgress
