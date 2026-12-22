@@ -1,3 +1,6 @@
+import BrewMDMDeviceIdentity
+import BrewMDMMacOSProcess
+import BrewMDMPolicy
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
@@ -93,6 +96,76 @@ package struct BrewMDMContainmentPolicyRefreshCoordinator: Sendable {
             resolution.resume(.failure(CancellationError()))
             handles.cancelAll()
         })
+    }
+}
+
+package struct HomebrewRemotePolicyRefresher:
+    HomebrewContainmentRemotePolicyRefreshing, Sendable
+{
+    let custodian: BrewMDMEnrollmentCustodian
+    let bindingStore: any BrewMDMEnrollmentBindingStoring
+    let store: DarwinAtomicPolicyTrustStore
+    let keyProvider: any DeviceIdentityKeyProvider
+    let statusStore: BrewMDMDaemonStatusStore
+
+    package init(
+        custodian: BrewMDMEnrollmentCustodian,
+        bindingStore: any BrewMDMEnrollmentBindingStoring,
+        store: DarwinAtomicPolicyTrustStore,
+        keyProvider: any DeviceIdentityKeyProvider,
+        statusStore: BrewMDMDaemonStatusStore
+    ) {
+        self.custodian = custodian
+        self.bindingStore = bindingStore
+        self.store = store
+        self.keyProvider = keyProvider
+        self.statusStore = statusStore
+    }
+
+    package func refresh() async throws {
+        _ = try await refreshAndReturnAcceptance()
+    }
+
+    func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
+        try await refreshOnline(scriptSession: nil).acceptance
+    }
+
+    func refreshOnline(scriptSession: DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
+        let signingKey = try await keyProvider.loadOrCreateSigningKey()
+        let binding = try bindingStore.read(
+            verifyingWith: try await signingKey.publicKeyX963()
+        )
+        let origin = try await custodian.reportingOrigin()
+        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
+        let acknowledgementReporter = PolicyApplicationAcknowledgementReporter(
+            sessionAcquirer: custodian,
+            transport: transport,
+            journal: DarwinPolicyApplicationAcknowledgementJournal.shared
+        )
+        let versionLockReceiptReporter = VersionLockApplicationReceiptReporter(
+            sessionAcquirer: custodian, transport: transport,
+            journal: DarwinVersionLockApplicationReceiptJournal.shared,
+            identity: try binding.versionLockReceiptIdentity(), signingKey: signingKey
+        )
+        await acknowledgementReporter.flushPending()
+        await versionLockReceiptReporter.flushPending()
+        let client = PolicyRefreshClient(
+            sessionAcquirer: custodian,
+            transport: transport,
+            store: store,
+            acknowledgementReporter: acknowledgementReporter,
+            versionLockReceiptReporter: versionLockReceiptReporter
+        )
+        do {
+            let refreshed = try await client.refreshOnline(
+                authority: try binding.policyBootstrapAuthority(), scriptSession: scriptSession
+            )
+            statusStore.recordPolicyRefresh(failure: nil)
+            return refreshed
+        } catch let error as PolicyRefreshError {
+            statusStore.recordPolicyRefresh(failure: error)
+            throw error
+        }
     }
 }
 
