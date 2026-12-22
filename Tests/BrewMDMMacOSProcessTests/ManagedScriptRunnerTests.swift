@@ -448,7 +448,7 @@ struct ManagedScriptRunnerTests {
 
     private func sourceFiles(in directory: URL) throws -> [URL] {
         try FileManager.default.subpathsOfDirectory(atPath: directory.path)
-            .filter { $0.hasSuffix(".swift") }
+            .filter { path in [".swift", ".c", ".h"].contains { path.hasSuffix($0) } }
             .map { directory.appending(path: $0) }
     }
 }
