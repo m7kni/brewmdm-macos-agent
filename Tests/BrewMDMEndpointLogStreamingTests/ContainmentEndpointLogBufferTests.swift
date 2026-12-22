@@ -159,27 +159,27 @@ func containmentRealLockContentionIsRetried() async throws {
     defer { _ = close(descriptor) }
     guard flock(descriptor, LOCK_EX) == 0 else { throw POSIXError(.EIO) }
 
+    // The lock is released by the refused attempts themselves, so no timer
+    // has to fire before the retry budget runs out on a busy runner.
+    let contended = UnlockAfterRefusalsRecorder(base: recorder, descriptor: descriptor, refusalsBeforeUnlock: 3)
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
-        recorder: recorder,
+        recorder: contended,
         capacity: 1,
+        // The budgets are far beyond a slow runner: the bounds themselves
+        // are proved by the deadline and permanent-contention cases.
         retryPolicy: .testing(
-            // The wall-clock deadline remains the contract. More short
-            // attempts keep this real-lock test from exhausting its attempt
-            // count while unrelated endpoint-log cases occupy the executor.
-            maximumAttempts: 100,
-            wallClockBudget: .milliseconds(500),
-            retryDelay: .milliseconds(25)
+            maximumAttempts: 4,
+            wallClockBudget: .seconds(60),
+            attemptTimeout: .seconds(30)
         )
     )
     buffer.record(containmentRecord("one"))
     buffer.record(containmentRecord("two"))
-    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(60)) {
-        _ = flock(descriptor, LOCK_UN)
-    }
-    let flushing = Task { await buffer.flush() }
-    await flushing.value
 
+    await buffer.flush()
+
+    #expect(await contended.refusals == 3)
     #expect(try await outbox.retainedRecordCount() == 1)
     let losses = try await outbox.losses()
     #expect(losses.count == 1)
@@ -889,6 +889,50 @@ private actor TransactionRecorder: EndpointLogStreamRecording {
 
 // This scheduling double omits production persistence and models only a
 // non-returning recorder call at the bounded wait boundary.
+/// Forwards to the real recorder and releases the test's shared-store lock
+/// only once that recorder has been refused the given number of times.
+private actor UnlockAfterRefusalsRecorder: EndpointLogStreamRecording {
+    private let base: any EndpointLogStreamRecording
+    private let descriptor: Int32
+    private let refusalsBeforeUnlock: Int
+    private(set) var refusals = 0
+
+    init(base: any EndpointLogStreamRecording, descriptor: Int32, refusalsBeforeUnlock: Int) {
+        self.base = base
+        self.descriptor = descriptor
+        self.refusalsBeforeUnlock = refusalsBeforeUnlock
+    }
+
+    func record(_ source: BrewMDMEndpointLogRecord) async throws {
+        try await base.record(source)
+    }
+
+    func recordLoss(_ source: BrewMDMEndpointLogRecord) async throws {
+        try await base.recordLoss(source)
+    }
+
+    func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) async throws {
+        try await base.recordLoss(source, count: count)
+    }
+
+    func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
+        do {
+            try await base.recordContainment(operation)
+        } catch {
+            refusals += 1
+            if refusals == refusalsBeforeUnlock { _ = flock(descriptor, LOCK_UN) }
+            throw error
+        }
+    }
+
+    func recordContainment(
+        _ operation: ContainmentEndpointLogOperation,
+        markerInstalled: @escaping @Sendable () -> Void
+    ) async throws {
+        try await base.recordContainment(operation, markerInstalled: markerInstalled)
+    }
+}
+
 private actor NeverReturningTransactionRecorder: EndpointLogStreamRecording {
     private(set) var marker: ContainmentEndpointLogDiscardMarker?
     private var continuation: CheckedContinuation<Void, Never>?
