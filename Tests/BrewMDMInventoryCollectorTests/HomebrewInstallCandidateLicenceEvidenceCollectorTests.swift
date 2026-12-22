@@ -147,7 +147,11 @@ private struct ShortNameCandidateEvidenceRunner: HomebrewCommandRunning,
     }
     let formulae = identities.map { identity in
       let name = identity.dropFirst("homebrew/core/".count)
-      return #"{"name":"\#(name)","tap":"homebrew/core","full_name":"\#(identity)","desc":null,"homepage":null,"versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false,"license":"MIT"}"#
+      return #"""
+        {"name":"\#(name)","tap":"homebrew/core","full_name":"\#(identity)","desc":null,"homepage":null,\#
+        "versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,\#
+        "outdated":false,"license":"MIT"}
+        """#
     }
     return HomebrewCommandOutput(
       stdout: Data(#"{"formulae":[\#(formulae.joined(separator: ","))],"casks":[]}"#.utf8)
