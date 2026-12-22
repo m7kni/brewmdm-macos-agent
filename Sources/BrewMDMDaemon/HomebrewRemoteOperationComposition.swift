@@ -375,7 +375,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             custodian: custodian,
             bindingStore: bindingStore,
             store: policyStore,
-            keyProvider: keyProvider
+            keyProvider: keyProvider,
+            statusStore: statusStore
         )
         let adapter = HomebrewContainmentRemoteOperationAdapter(
             invocationGate: invocationGate,
@@ -1047,17 +1048,20 @@ package struct HomebrewRemotePolicyRefresher:
     let bindingStore: any BrewMDMEnrollmentBindingStoring
     let store: DarwinAtomicPolicyTrustStore
     let keyProvider: any DeviceIdentityKeyProvider
+    let statusStore: BrewMDMDaemonStatusStore
 
     package init(
         custodian: BrewMDMEnrollmentCustodian,
         bindingStore: any BrewMDMEnrollmentBindingStoring,
         store: DarwinAtomicPolicyTrustStore,
-        keyProvider: any DeviceIdentityKeyProvider
+        keyProvider: any DeviceIdentityKeyProvider,
+        statusStore: BrewMDMDaemonStatusStore
     ) {
         self.custodian = custodian
         self.bindingStore = bindingStore
         self.store = store
         self.keyProvider = keyProvider
+        self.statusStore = statusStore
     }
 
     package func refresh() async throws {
@@ -1087,12 +1091,22 @@ package struct HomebrewRemotePolicyRefresher:
         )
         await acknowledgementReporter.flushPending()
         await versionLockReceiptReporter.flushPending()
-        return try await PolicyRefreshClient(
+        let client = PolicyRefreshClient(
             sessionAcquirer: custodian,
             transport: transport,
             store: store,
             acknowledgementReporter: acknowledgementReporter,
             versionLockReceiptReporter: versionLockReceiptReporter
-        ).refreshOnline(authority: try binding.policyBootstrapAuthority(), scriptSession: scriptSession)
+        )
+        do {
+            let refreshed = try await client.refreshOnline(
+                authority: try binding.policyBootstrapAuthority(), scriptSession: scriptSession
+            )
+            statusStore.recordPolicyRefresh(failure: nil)
+            return refreshed
+        } catch let error as PolicyRefreshError {
+            statusStore.recordPolicyRefresh(failure: error)
+            throw error
+        }
     }
 }

@@ -132,6 +132,8 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
     case cancelled
     case policyTrustUnavailable
     case policyAuthorityChanged
+    /// The control plane answered that no policy is assigned: not a failure.
+    case noPolicyAssigned
     case stateUnavailable
     case responseRejected
     case inventoryInvalidReport
@@ -229,6 +231,7 @@ package enum BrewMDMEndpointLogCause: Equatable, Sendable {
         case .cancelled: "cancelled"
         case .policyTrustUnavailable: "policy-trust-unavailable"
         case .policyAuthorityChanged: "policy-authority-changed"
+        case .noPolicyAssigned: "no-policy-assigned"
         case .stateUnavailable: "state-unavailable"
         case .responseRejected: "response-rejected"
         case .inventoryInvalidReport: "invalid-report"
