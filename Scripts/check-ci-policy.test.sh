@@ -17,7 +17,7 @@ expect_failure() {
   justfile=${4:-}
   if { cmp -s "$repo_root/.github/workflows/ci.yml" "$workflow" || cmp -s "$repo_root/.github/workflows/pr-metadata.yml" "$workflow" || \
       cmp -s "$repo_root/.github/workflows/red-proof.yml" "$workflow" || \
-      cmp -s "$repo_root/.github/workflows/trigger-docs-sync.yml" "$workflow"; } && \
+      cmp -s "$repo_root/.github/workflows/workflow-policy.yml" "$workflow"; } && \
       { test -z "$package_skeleton" || cmp -s "$repo_root/Packaging/test-package-skeleton.sh" "$package_skeleton"; } && \
       { test -z "$justfile" || cmp -s "$repo_root/justfile" "$justfile"; }; then
     echo "policy mutation made no change: $name" >&2
@@ -95,13 +95,14 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
 expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
 
+# The dependencies are public: no job may hold a key or a secret for them again.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/BREWMDM_PROTOCOL_DEPLOY_KEY/WRONG_DEPLOY_KEY/' "$temporary_root/ci.yml"
-expect_failure changed-secret-authority "$temporary_root/ci.yml"
+perl -0pi -e 's/(          repository: m7kni\/brewmdm-protocol\n)/$1          ssh-key: \x24\x7b\x7b secrets.BREWMDM_PROTOCOL_DEPLOY_KEY \x7d\x7d\n/' "$temporary_root/ci.yml"
+expect_failure deploy-key-returns "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/BREWMDM_AGENT_CORE_DEPLOY_KEY/WRONG_DEPLOY_KEY/' "$temporary_root/ci.yml"
-expect_failure changed-agent-core-secret-authority "$temporary_root/ci.yml"
+perl -0pi -e 's/(          repository: m7kni\/brewmdm-agent-core\n)/$1          ssh-strict: true\n/' "$temporary_root/ci.yml"
+expect_failure ssh-checkout-returns "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's#file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-[0-9a-f]+#file:///tmp/protocol#' "$temporary_root/ci.yml"
@@ -124,11 +125,11 @@ perl -0pi -e 's/workflow_dispatch:/workflow_dispatch:\n  workflow_run:/' "$tempo
 expect_failure privileged-workflow-run-trigger "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/ssh-strict: true/ssh-strict: false/' "$temporary_root/ci.yml"
-expect_failure disabled-strict-ssh "$temporary_root/ci.yml"
+perl -0pi -e 's/^permissions:/env:\n  FIXTURE: \x24\x7b\x7b secrets[\x27FIXTURE_SECRET\x27] \x7d\x7d\n\npermissions:/m' "$temporary_root/ci.yml"
+expect_failure bracketed-secret "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/ssh-strict: true/ssh-strict: true\n          token: \x24\x7b\x7b secrets.SECOND_SECRET \x7d\x7d/' "$temporary_root/ci.yml"
+perl -0pi -e 's/persist-credentials: false/persist-credentials: false\n          token: \x24\x7b\x7b secrets.SECOND_SECRET \x7d\x7d/' "$temporary_root/ci.yml"
 expect_failure second-secret "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -136,16 +137,28 @@ perl -0pi -e 's/persist-credentials: false/persist-credentials: true/' "$tempora
 expect_failure persisted-credentials "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#test "\$\(command -v just\)" = /usr/local/bin/just#test "\$(command -v just)" = /usr/bin/just#' "$temporary_root/ci.yml"
-expect_failure changed-baked-just-path "$temporary_root/ci.yml"
+perl -0pi -e 's/(  policy:\n(?:.*\n)*?          just-version: )\x271\.60\.0\x27/$1\x27latest\x27/' "$temporary_root/ci.yml"
+expect_failure unpinned-linux-just "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#if \[ "\$\{just_path\}" != /usr/local/bin/just \]; then#if [ "\$\{just_path\}" != /usr/bin/just ]; then#' "$temporary_root/ci.yml"
-expect_failure changed-actionlint-baked-just-path "$temporary_root/ci.yml"
+perl -0pi -e 's/(ACTIONLINT_SHA256: ")[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+expect_failure changed-actionlint-digest "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/if \[ "\$\{actionlint_have\}" != "v1\.7\.12" \]; then/if [ "${actionlint_have}" != "v0.0.0" ]; then/' "$temporary_root/ci.yml"
-expect_failure changed-baked-actionlint-version "$temporary_root/ci.yml"
+perl -0pi -e 's/ \| sha256sum --check --strict//' "$temporary_root/ci.yml"
+expect_failure unchecked-actionlint "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(printf \x27%s  %s\\n\x27 \x27)[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+expect_failure changed-swiftlint-digest "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/(      # The hosted image has no SwiftLint.*?\n\n)(      - name: Enforce SwiftLint baseline\n.*?\n\n)/$2$1/s' "$temporary_root/ci.yml"
+expect_failure swiftlint-installed-after-use "$temporary_root/ci.yml"
+
+cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+perl -0pi -e 's/ACTIONLINT_VERSION: "1\.7\.12"/ACTIONLINT_VERSION: "0.0.0"/' "$temporary_root/ci.yml"
+expect_failure changed-actionlint-version "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's#(  actionlint:\n)#$1      - name: Reinstall task tools\n        run: go install example.invalid/actionlint\n#' "$temporary_root/ci.yml"
@@ -415,16 +428,12 @@ perl -0pi -e 's/      check-privacy: true/      check-privacy: false/' "$tempora
 expect_failure privacy-off "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(  pr-metadata:\n(?:.*\n)*?      runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/' "$temporary_root/pr-metadata.yml"
-expect_failure metadata-off-the-fleet "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(  pr-metadata:\n(?:.*\n)*?      runs-on: )[^\n]*/${1}ubuntu-latest/' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-on-a-floating-hosted-image "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(  pr-metadata:\n(?:.*\n)*?      harden: )false/${1}true/' "$temporary_root/pr-metadata.yml"
-expect_failure metadata-hardened-on-self-hosted "$temporary_root/pr-metadata.yml"
-
-cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/(  ac-evidence:\n(?:.*\n)*?      runs-on: )ci-fleet-x64-small/$1arc-arm64/' "$temporary_root/pr-metadata.yml"
-expect_failure ac-evidence-off-the-fleet "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/(  ac-evidence:\n(?:.*\n)*?      runs-on: )[^\n]*/${1}arc-arm64/' "$temporary_root/pr-metadata.yml"
+expect_failure ac-evidence-on-another-private-pool "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
 perl -0pi -e 's/      enforce-all-prs: true\n//' "$temporary_root/pr-metadata.yml"
@@ -435,8 +444,8 @@ perl -0pi -e 's/(      pull-requests: read\n    steps:)/      pull-requests: wri
 expect_failure metadata-extra-write-permission "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
-perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/m' "$temporary_root/pr-metadata.yml"
-expect_failure moved-metadata-sentinel-off-ephemeral-runner "$temporary_root/pr-metadata.yml"
+perl -0pi -e 's/^(  pr-metadata-success:\n(?:.*\n)*?    runs-on: )[^\n]*/${1}ubuntu-latest/m' "$temporary_root/pr-metadata.yml"
+expect_failure metadata-sentinel-on-a-floating-hosted-image "$temporary_root/pr-metadata.yml"
 
 cp "$repo_root/.github/workflows/pr-metadata.yml" "$temporary_root/pr-metadata.yml"
 perl -0pi -e 's/ \|\| \[ "\$METADATA" != "success" \]//' "$temporary_root/pr-metadata.yml"
@@ -474,17 +483,17 @@ perl -0pi -e 's/^(  actionlint:\n)/$1    permissions:\n      pull-requests: writ
 expect_failure extra-write-permission "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-small/${1}ubuntu-latest/m' "$temporary_root/ci.yml"
-expect_failure moved-sentinel-off-ephemeral-runner "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  ci-success:\n(?:.*\n)*?    runs-on: )[^\n]*/${1}ubuntu-latest/m' "$temporary_root/ci.yml"
+expect_failure sentinel-on-a-floating-hosted-image "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )[^\n]*/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-back-on-arc "$temporary_root/ci.yml"
 
 # linux-neutral needs no arm64, so it must not drift back onto that pool, and its image must stay the
 # linux/amd64 manifest (the digest below is the arm64 manifest it used before).
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}ci-fleet-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: )[^\n]*/${1}ci-fleet-arm64/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-back-on-arm64-pool "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -492,11 +501,11 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}fb14099c63f632939
 expect_failure linux-neutral-arm64-swift-image "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: ci-fleet-x64-medium\n)/${1}    container: docker.io\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  linux-neutral:\n(?:.*\n)*?    runs-on: [^\n]*\n)/${1}    container: docker.io\/library\/swift:6.4\n/m' "$temporary_root/ci.yml"
 expect_failure linux-neutral-as-container-job "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )ci-fleet-x64-medium/${1}arc-arm64/m' "$temporary_root/ci.yml"
+perl -0pi -e 's/^(  installer-uninstall:\n(?:.*\n)*?    runs-on: )[^\n]*/${1}arc-arm64/m' "$temporary_root/ci.yml"
 expect_failure installer-uninstall-back-on-arc "$temporary_root/ci.yml"
 
 # Every workflow has assertions: a new file fails here until the checker knows it. The release
@@ -512,6 +521,54 @@ done
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/jobs:\n/jobs:\n  extra:\n    runs-on: brewmdm-signing\n    steps:\n      - run: true\n/' "$temporary_root/ci.yml"
 expect_failure ci-job-on-signing-runner "$temporary_root/ci.yml"
+
+# Every job uses the one runner expression, with the pair fixed for that job. Try each wrong form on
+# the first job of each pair, in every workflow that has it.
+reject_runner() {
+  runner_name=$1
+  runner_file=$2
+  runner_private=$3
+  cp "$repo_root/.github/workflows/$runner_file.yml" "$temporary_root/$runner_file.yml"
+  RUNNER_VALUE=$4 perl -0pi -e 's/^( +runs-on: )[^\n]*\x27'"$runner_private"'\x27[^\n]*$/$1$ENV{RUNNER_VALUE}/m' \
+    "$temporary_root/$runner_file.yml"
+  expect_failure "runner-$runner_file-$runner_private-$runner_name" "$temporary_root/$runner_file.yml"
+}
+for pair in ci:ci-fleet-x64-small:ubuntu-24.04 ci:ci-fleet-x64-medium:ubuntu-24.04 ci:macos-pool:xcode-27 \
+  red-proof:macos-pool:xcode-27 pr-metadata:ci-fleet-x64-small:ubuntu-24.04 workflow-policy:ci-fleet-x64-small:ubuntu-24.04; do
+  file=${pair%%:*}
+  labels=${pair#*:}
+  private=${labels%%:*}
+  hosted=${labels#*:}
+  reject_runner bare-private "$file" "$private" "$private"
+  reject_runner bare-hosted "$file" "$private" "$hosted"
+  reject_runner swapped "$file" "$private" "\${{ github.event.repository.private && '$hosted' || '$private' }}"
+  reject_runner negated "$file" "$private" "\${{ !github.event.repository.private && '$private' || '$hosted' }}"
+  reject_runner other-private "$file" "$private" "\${{ github.event.repository.private && 'ci-fleet-x64' || '$hosted' }}"
+  reject_runner other-hosted "$file" "$private" "\${{ github.event.repository.private && '$private' || 'ubuntu-latest' }}"
+  reject_runner signing-pool "$file" "$private" "\${{ github.event.repository.private && 'brewmdm-signing' || '$hosted' }}"
+  reject_runner array "$file" "$private" "[self-hosted, $private]"
+  reject_runner group "$file" "$private" "{group: zoomies-private}"
+  reject_runner matrix "$file" "$private" "\${{ matrix.runner }}"
+done
+# A pair that is right for one job is wrong for another.
+reject_runner linux-pair-on-a-mac-job ci macos-pool "\${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}"
+reject_runner small-pair-on-a-medium-job ci ci-fleet-x64-medium "\${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}"
+reject_runner mac-pair-on-a-linux-job ci ci-fleet-x64-small "\${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}"
+
+# The hosted Mac image needs its Xcode selected and has no stable runner name or earlier files.
+reject_hosted_step() {
+  for file in ci red-proof; do
+    cp "$repo_root/.github/workflows/$file.yml" "$temporary_root/$file.yml"
+    perl -0pi -e "$2" "$temporary_root/$file.yml"
+    expect_failure "hosted-$1-$file" "$temporary_root/$file.yml"
+  done
+}
+reject_hosted_step other-xcode 's/Xcode_27\.3\.app/Xcode.app/'
+reject_hosted_step xcode-not-exported 's/^          echo "DEVELOPER_DIR=.*\n//m'
+reject_hosted_step xcode-on-private-macs 's/^        if: runner\.environment == .*\n//m'
+reject_hosted_step reclaim-on-hosted 's/^        if: runner\.environment != .*\n//m'
+reject_hosted_step no-hosted-scratch 's/^          if test "\$\{RUNNER_ENVIRONMENT:-\}".*?          fi\n//ms'
+reject_hosted_step hosted-scratch-everywhere 's/if test "\$\{RUNNER_ENVIRONMENT:-\}" = github-hosted; then/if true; then/'
 
 # The focused red-proof runner dispatches arbitrary refs, so it keeps isolated scratch, pinned
 # dependencies, zero-test rejection and env-only input passing.
@@ -564,27 +621,22 @@ cp "$red_proof" "$temporary_root/red-proof.yml"
 perl -0pi -e 's/run <= RUN_REPEAT/run <= 1/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-does-not-repeat "$temporary_root/red-proof.yml"
 
-# The docs sync job holds an OIDC token: no pull request trigger, no repository code.
-docs_sync="$repo_root/.github/workflows/trigger-docs-sync.yml"
-cp "$docs_sync" "$temporary_root/docs-sync.yml"
-perl -0pi -e 's/^  workflow_dispatch:\n/  workflow_dispatch:\n  pull_request:\n/m' "$temporary_root/docs-sync.yml"
-expect_failure docs-sync-pull-request-trigger "$temporary_root/docs-sync.yml"
-
-cp "$docs_sync" "$temporary_root/docs-sync.yml"
-perl -0pi -e 's/^    if: github\.repository == .*\n//m' "$temporary_root/docs-sync.yml"
-expect_failure docs-sync-without-repository-guard "$temporary_root/docs-sync.yml"
-
-cp "$docs_sync" "$temporary_root/docs-sync.yml"
-perl -0pi -e 's/^    steps:\n/    steps:\n      - run: true\n/m' "$temporary_root/docs-sync.yml"
-expect_failure docs-sync-runs-a-script "$temporary_root/docs-sync.yml"
-
-cp "$docs_sync" "$temporary_root/docs-sync.yml"
-perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
-expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
-
-cp "$docs_sync" "$temporary_root/docs-sync.yml"
-perl -0pi -e 's/^permissions: \{\}\n\n//m' "$temporary_root/docs-sync.yml"
-expect_failure docs-sync-without-top-level-permissions "$temporary_root/docs-sync.yml"
+# The trusted lint reads a pull request as data: no other trigger, no write access, no secret, and
+# none of its checks dropped.
+reject_lint_mutation() {
+  cp "$repo_root/.github/workflows/workflow-policy.yml" "$temporary_root/workflow-policy.yml"
+  perl -0pi -e "$2" "$temporary_root/workflow-policy.yml"
+  expect_failure "$1" "$temporary_root/workflow-policy.yml"
+}
+reject_lint_mutation lint-privileged-trigger 's/^  pull_request:/  pull_request_target:/m'
+reject_lint_mutation lint-extra-trigger 's/^  pull_request:\n/  pull_request:\n  issue_comment:\n/m'
+reject_lint_mutation lint-write-permission 's/^  contents: read\n/  contents: read\n  checks: write\n/m'
+reject_lint_mutation lint-secret 's/^    steps:\n/    env:\n      FIXTURE: \x24\x7b\x7b secrets.FIXTURE_SECRET \x7d\x7d\n    steps:\n/m'
+reject_lint_mutation lint-renamed 's/name: Trusted workflow lint/name: Workflow lint/'
+reject_lint_mutation lint-persisted-credentials 's/persist-credentials: false/persist-credentials: true/'
+reject_lint_mutation lint-floating-zizmor 's/(zizmor-action)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/'
+reject_lint_mutation lint-without-collector 's/^          bash "\$RUNNER_TEMP\/collect-workflow-policy"\n//m'
+reject_lint_mutation lint-without-self-test 's/^      - name: Prove independent pull request workflow policy\n.*//ms'
 
 # Exercise the qualification fence on inert copies. No test runs the proof.
 (
