@@ -16,24 +16,50 @@ package struct DarwinHomebrewContainmentInvocationGate:
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let lockName = ".homebrew-containment.v1.lock"
 
+    /// How long a user's forwarded local change waits for the lock before it
+    /// is refused as busy (macos-agent #668). The scheduled check holds the
+    /// lock only to flush a retained report and to remediate, never while it
+    /// reads policy and state, so a local change that meets it runs as soon as
+    /// the check ends; a change that really is in flight outlasts this bound
+    /// and still gets the busy refusal.
+    package static let localChangeWaitLimit: Duration = .seconds(30)
+
+    private static let pollMicroseconds: useconds_t = 50_000
+
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let waitLimit: Duration
 
+    /// Refuses at once when another run holds the lock. The scheduled check,
+    /// remote operations and managed scripts use this one.
     package init() {
         directory = Self.productionDirectory
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        waitLimit = .zero
+    }
+
+    /// Waits up to `waitingUpTo` for the lock before refusing. A user's local
+    /// change uses this so it queues behind a short scheduled check. The wait
+    /// blocks the calling thread, which is the containment process's only work.
+    package init(waitingUpTo waitLimit: Duration) {
+        directory = Self.productionDirectory
+        expectedOwnerID = geteuid()
+        expectedGroupID = getegid()
+        self.waitLimit = waitLimit
     }
 
     package init(
         testDirectory: String,
         expectedOwnerID: uid_t,
-        expectedGroupID: gid_t
+        expectedGroupID: gid_t,
+        waitingUpTo waitLimit: Duration = .zero
     ) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        self.waitLimit = waitLimit
     }
 
     package func acquire() throws -> any HomebrewContainmentInvocationLease {
@@ -82,12 +108,17 @@ package struct DarwinHomebrewContainmentInvocationGate:
             throw HomebrewContainmentCoordinatorError.invalidState
         }
 
+        let deadline = ContinuousClock.now + waitLimit
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            if errno == EINTR { continue }
-            if errno == EWOULDBLOCK {
+            let code = errno
+            if code == EINTR { continue }
+            guard code == EWOULDBLOCK else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            guard ContinuousClock.now < deadline else {
                 throw HomebrewContainmentCoordinatorError.operationInProgress
             }
-            throw HomebrewContainmentCoordinatorError.invalidState
+            usleep(Self.pollMicroseconds)
         }
         retained = true
         return DarwinHomebrewContainmentInvocationLease(descriptor: descriptor)

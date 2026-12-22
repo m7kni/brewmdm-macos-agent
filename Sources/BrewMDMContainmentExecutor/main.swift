@@ -180,6 +180,7 @@ enum BrewMDMContainmentExecutorMain {
             executor: MacOSHomebrewFixedOperationExecutor(),
             reportSink: reportSink,
             reportLatch: DarwinHomebrewContainmentReportLatch(),
+            invocationGate: localChangeInvocationGate(),
             mirrorAdmission: mirrorGuard
         ).run(commandArguments: commandArguments, executionID: UUID())
         // Recording is deliberately after the containment execution and is
@@ -205,7 +206,8 @@ enum BrewMDMContainmentExecutorMain {
             policyProvider: policySource,
             stateCollector: stateCollector,
             updater: processRunner,
-            reportLatch: DarwinHomebrewContainmentReportLatch()
+            reportLatch: DarwinHomebrewContainmentReportLatch(),
+            invocationGate: localChangeInvocationGate()
         ).run()
         // Best-effort command telemetry, only once native update ran.
         if !result.reportDeliveryPending,
@@ -237,7 +239,8 @@ enum BrewMDMContainmentExecutorMain {
                 reportSink: reportSink,
                 reportLatch: DarwinHomebrewContainmentReportLatch(),
                 mirrorAdmission: mirrorGuard
-            )
+            ),
+            invocationGate: localChangeInvocationGate()
         ).run()
         let recorder = BrewCommandTelemetryRecorder(
             directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
@@ -249,6 +252,15 @@ enum BrewMDMContainmentExecutorMain {
             )
         }
         return batch
+    }
+
+    /// A user's forwarded change waits a bounded time for a scheduled check
+    /// to release the lock, then runs; a real clash still reports busy
+    /// (macos-agent #668). The scheduled run itself never waits.
+    private static func localChangeInvocationGate() -> DarwinHomebrewContainmentInvocationGate {
+        DarwinHomebrewContainmentInvocationGate(
+            waitingUpTo: DarwinHomebrewContainmentInvocationGate.localChangeWaitLimit
+        )
     }
 
     /// The closed presentation and terminal log record every local run shares.
