@@ -33,14 +33,14 @@ jobs:
     uses: rknightion/.github/.github/workflows/ac-evidence.yml@d77e9ced8e497ff64e7bdcf095d76fbab1ca97be # v1.56.0
     with:
       enforce-all-prs: true
-      runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+      runs-on: ubuntu-24.04
 
   # The Backlog.md board is frozen history since the move to GitHub issues.
   # A pull request may delete files under backlog/ (or move them out of it),
   # never add or change one there. Reads the file list from the API, so no pull
   # request code is checked out.
   backlog-freeze:
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -71,7 +71,7 @@ jobs:
       pull-requests: read
     uses: rknightion/.github/.github/workflows/pr-metadata.yml@d77e9ced8e497ff64e7bdcf095d76fbab1ca97be # v1.56.0
     with:
-      runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+      runs-on: ubuntu-24.04
       check-backlog: false
       check-acceptance: false
       check-privacy: true
@@ -86,7 +86,7 @@ jobs:
     name: pr-metadata-success
     needs: [ac-evidence, backlog-freeze, pr-metadata]
     if: always()
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:

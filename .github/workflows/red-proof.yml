@@ -37,7 +37,7 @@ concurrency:
 jobs:
   red-proof:
     name: Focused Swift tests
-    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
+    runs-on: xcode-27
     # Fifty runs of a slow test target take about 45 minutes.
     timeout-minutes: ${{ inputs.repeat == '1' && 25 || 90 }}
     permissions:
@@ -99,9 +99,8 @@ jobs:
         with:
           just-version: '1.60.0'
 
-      # The hosted image defaults to an older Xcode; the private Macs already select this one.
-      - name: Select Xcode 27.3 on the hosted image
-        if: runner.environment == 'github-hosted'
+      # The hosted image defaults to an older Xcode.
+      - name: Select Xcode 27.3
         shell: bash
         run: |
           set -euo pipefail
@@ -111,12 +110,6 @@ jobs:
             exit 1
           fi
           echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
-
-      # A hosted runner starts clean, so there is nothing to reclaim.
-      - name: Reclaim named runner disk and preflight capacity
-        if: runner.environment != 'github-hosted'
-        shell: bash
-        run: just reclaim-disk
 
       - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,53 +146,11 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c"
 
-      - name: Resolve stable SwiftPM scratch path
+      # A hosted runner is discarded after its job, so no build product crosses jobs.
+      - name: Resolve SwiftPM scratch path
         id: swiftpm-scratch
         shell: bash
-        run: |
-          set -euo pipefail
-          # A hosted runner is discarded after its job, so nothing is kept for a later one.
-          if test "${RUNNER_ENVIRONMENT:-}" = github-hosted; then
-            printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          cache_slot=${RUNNER_NAME%-*}
-          case "$cache_slot" in
-            ''|*[!A-Za-z0-9._-]*) exit 1 ;;
-          esac
-          case "$RUNNER_NAME" in
-            "$cache_slot"-[0-9]*|zoomies-*) ;;
-            *) exit 1 ;;
-          esac
-          test -n "${HOME:-}"
-          if test -n "${ZOOMIES_CACHE_DIR:-}"; then
-            cache_root=$ZOOMIES_CACHE_DIR
-            zoomies_cache_dir_used=true
-          else
-            cache_root=$HOME
-            zoomies_cache_dir_used=false
-          fi
-          case "$BREWMDM_BUILD_VARIANT" in
-            test|production) ;;
-            *) exit 1 ;;
-          esac
-          # Every workflow_dispatch run checks out an arbitrary ref while GITHUB_REF stays main,
-          # so keep each run in its own isolated scratch namespace.
-          trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
-          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"
-          if test -e "$scratch_path"; then
-            scratch_path_preexisted=true
-            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')
-            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '{print $1}')
-          else
-            scratch_path_preexisted=false
-            scratch_path_entry_count=0
-            scratch_path_disk_size_kib=0
-          fi
-          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"
-          mkdir -p "$scratch_path"
-          printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
+        run: printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
 
       - name: Record toolchain and platform
         shell: bash

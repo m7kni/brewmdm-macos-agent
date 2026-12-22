@@ -29,7 +29,7 @@ jobs:
     # pr-metadata.yml, which owns the pull request metadata checks.
     if: always()
     needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Fail if any required job did not pass
@@ -72,7 +72,7 @@ jobs:
 
   actionlint:
     name: Workflow lint
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -108,7 +108,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       docs-only: ${{ steps.paths.outputs.docs-only }}
@@ -188,11 +188,9 @@ jobs:
     name: Linux-neutral Swift build
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    # An x64 runner: the pinned Swift image is the linux/amd64 manifest of swift 6.4.0. The private
-    # fleet's runners share the host's Docker daemon, so this is not a `container:` job (the daemon
-    # would mount the runner's paths from the host): the workspace streams into the pinned Swift
-    # image over stdin and the build runs there.
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
+    # An x64 runner: the pinned Swift image is the linux/amd64 manifest of swift 6.4.0. The workspace
+    # streams into it over stdin and the build runs there.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
@@ -235,7 +233,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Plain Docker pulls route through the fleet's Docker Hub mirror (daemon.json).
           swift_image="$SWIFT_IMAGE"
           if ! docker image inspect "$swift_image" >/dev/null 2>&1; then
             docker pull "$swift_image"
@@ -289,7 +286,7 @@ jobs:
     name: Installer service-bootstrap check
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 10
     steps:
       - name: Check out repository
@@ -315,9 +312,8 @@ jobs:
         with:
           just-version: '1.60.0'
 
-      # The hosted image defaults to an older Xcode; the private Macs already select this one.
-      - name: Select Xcode 27.3 on the hosted image
-        if: runner.environment == 'github-hosted'
+      # The hosted image defaults to an older Xcode.
+      - name: Select Xcode 27.3
         shell: bash
         run: |
           set -euo pipefail
@@ -328,13 +324,7 @@ jobs:
           fi
           echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
 
-      # A hosted runner starts clean, so there is nothing to reclaim.
-      - name: Reclaim named runner disk and preflight capacity
-        if: runner.environment != 'github-hosted'
-        shell: bash
-        run: just reclaim-disk
-
-      # The hosted image has no SwiftLint; the same pinned build runs on every Mac.
+      # The hosted image has no SwiftLint, so take the pinned release and check its digest.
       - name: Install checksum-verified SwiftLint
         shell: bash
         run: |
@@ -360,7 +350,7 @@ jobs:
 
   installer-uninstall:
     name: Installer uninstall check
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -380,7 +370,7 @@ jobs:
     name: Packaging checks
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -403,9 +393,8 @@ jobs:
         with:
           just-version: '1.60.0'
 
-      # The hosted image defaults to an older Xcode; the private Macs already select this one.
-      - name: Select Xcode 27.3 on the hosted image
-        if: runner.environment == 'github-hosted'
+      # The hosted image defaults to an older Xcode.
+      - name: Select Xcode 27.3
         shell: bash
         run: |
           set -euo pipefail
@@ -415,12 +404,6 @@ jobs:
             exit 1
           fi
           echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
-
-      # A hosted runner starts clean, so there is nothing to reclaim.
-      - name: Reclaim named runner disk and preflight capacity
-        if: runner.environment != 'github-hosted'
-        shell: bash
-        run: just reclaim-disk
 
       - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -478,7 +461,7 @@ jobs:
     name: Swift tests (${{ matrix.variant }})
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -507,9 +490,8 @@ jobs:
         with:
           just-version: '1.60.0'
 
-      # The hosted image defaults to an older Xcode; the private Macs already select this one.
-      - name: Select Xcode 27.3 on the hosted image
-        if: runner.environment == 'github-hosted'
+      # The hosted image defaults to an older Xcode.
+      - name: Select Xcode 27.3
         shell: bash
         run: |
           set -euo pipefail
@@ -519,12 +501,6 @@ jobs:
             exit 1
           fi
           echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
-
-      # A hosted runner starts clean, so there is nothing to reclaim.
-      - name: Reclaim named runner disk and preflight capacity
-        if: runner.environment != 'github-hosted'
-        shell: bash
-        run: just reclaim-disk
 
       - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -560,78 +536,11 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c"
 
-      - name: Resolve stable SwiftPM scratch path
+      # A hosted runner is discarded after its job, so no build product crosses jobs.
+      - name: Resolve SwiftPM scratch path
         id: swiftpm-scratch
         shell: bash
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          # A hosted runner is discarded after its job, so nothing is kept for a later one.
-          if test "${RUNNER_ENVIRONMENT:-}" = github-hosted; then
-            printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          cache_slot=${RUNNER_NAME%-*}
-          case "$cache_slot" in
-            ''|*[!A-Za-z0-9._-]*) exit 1 ;;
-          esac
-          case "$RUNNER_NAME" in
-            "$cache_slot"-[0-9]*|zoomies-*) ;;
-            *) exit 1 ;;
-          esac
-          # `_work` is wiped between JIT jobs. Keep SwiftPM state outside it so
-          # its incremental metadata is never archive-restored. A zoomies runner
-          # wipes the account home after every job but provides a persistent
-          # folder through the cache-dir variable, so that folder is the root
-          # when it is set; otherwise the account home is, as before. Trust,
-          # slot, variant and manifest identity prevent untrusted or
-          # non-relocatable products crossing boundaries, and each scratch
-          # sits in a folder of its own, which the folder's size pruning
-          # relies on.
-          test -n "${HOME:-}"
-          if test -n "${ZOOMIES_CACHE_DIR:-}"; then
-            cache_root=$ZOOMIES_CACHE_DIR
-            zoomies_cache_dir_used=true
-          else
-            cache_root=$HOME
-            zoomies_cache_dir_used=false
-          fi
-          # A pull request reuses its own earlier build and nothing else's: the
-          # same pull request is the same trust level, so a later push may
-          # start from what the previous push built. Another pull request and
-          # main stay apart: a build from unreviewed code must never seed a
-          # build that is trusted more than it. The number is read from the event through the
-          # environment and must be digits, so it cannot carry anything else
-          # into the path. Any other event keeps a namespace per run.
-          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
-            push:refs/heads/main|workflow_dispatch:refs/heads/main)
-              trust_namespace=trusted-main
-              ;;
-            pull_request:*)
-              case "${PR_NUMBER:-}" in
-                ''|*[!0-9]*) exit 1 ;;
-              esac
-              trust_namespace="isolated-pr-$PR_NUMBER"
-              ;;
-            *)
-              trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-              ;;
-          esac
-          manifest_hash=$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
-          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"
-          if test -e "$scratch_path"; then
-            scratch_path_preexisted=true
-            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')
-            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '{print $1}')
-          else
-            scratch_path_preexisted=false
-            scratch_path_entry_count=0
-            scratch_path_disk_size_kib=0
-          fi
-          printf 'swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"
-          mkdir -p "$scratch_path"
-          printf 'path=%s\n' "$scratch_path" >> "$GITHUB_OUTPUT"
+        run: printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
 
       - name: Record toolchain and platform
         run: |

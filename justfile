@@ -144,7 +144,6 @@ privacy:
 [group('check')]
 policy:
     Scripts/check-ci-policy.test.sh
-    Scripts/reclaim-ci-disk.test.sh
     Scripts/check-release-workflow-policy.test.sh
     Scripts/signing-trust.test.sh
     Scripts/check-containment-composition.test.sh
@@ -233,11 +232,6 @@ check-fast: fmt-check lint-workflows policy uninstall-check
 [group('build')]
 clean:
     rm -rf .build
-
-# reclaim named-runner disk before a build (CI runners only; needs RUNNER_NAME)
-[group('dev')]
-reclaim-disk:
-    Scripts/reclaim-ci-disk.sh
 
 # run the signed XPC peer evidence suite against a local identity (long-running)
 [group('dev')]
