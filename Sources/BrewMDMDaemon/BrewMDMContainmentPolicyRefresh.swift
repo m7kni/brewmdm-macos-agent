@@ -130,7 +130,7 @@ package struct HomebrewRemotePolicyRefresher:
         try await refreshOnline(scriptSession: nil).acceptance
     }
 
-    func refreshOnline(scriptSession: DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
+    func refreshOnline(scriptSession: DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, original: Data?) {
         let signingKey = try await keyProvider.loadOrCreateSigningKey()
         let binding = try bindingStore.read(
             verifyingWith: try await signingKey.publicKeyX963()

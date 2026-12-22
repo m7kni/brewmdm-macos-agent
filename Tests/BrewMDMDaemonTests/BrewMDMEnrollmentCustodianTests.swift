@@ -682,7 +682,7 @@ struct BrewMDMEnrollmentCustodianTests {
         let unrelated = try credential(0x77)
         let mismatch = try await client.refreshOnline(authority: authority, scriptSession: unrelated)
         #expect(mismatch.acceptance == .idempotent)
-        #expect(mismatch.originalV11 == nil)
+        #expect(mismatch.original == nil)
     }
 
     @Test("a session invalidated after reservation cannot cross final script admission")

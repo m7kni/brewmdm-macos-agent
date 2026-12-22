@@ -111,10 +111,17 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
         throw DeviceSessionAcquisitionError.terminal
       }
 
-      let candidateBytes = try ReaderCandidateCodecV9.encode(
-        ReaderCapabilityCandidateV9(deviceId: deviceId, keyId: keyId)
+      var candidateBytes = try ReaderCandidateCodecV10.encode(
+        ReaderCapabilityCandidateV10(deviceId: deviceId, keyId: keyId)
       )
-      let challengeResponse = try await transport.challenge(body: candidateBytes)
+      var challengeResponse = try await transport.challenge(body: candidateBytes)
+      if Self.needsScriptReader(challengeResponse) {
+        try Task.checkCancellation()
+        candidateBytes = try ReaderCandidateCodecV9.encode(
+          ReaderCapabilityCandidateV9(deviceId: deviceId, keyId: keyId)
+        )
+        challengeResponse = try await transport.challenge(body: candidateBytes)
+      }
       guard challengeResponse.statusCode == 200 else {
         throw httpFailure(challengeResponse)
       }
@@ -169,6 +176,19 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
       }
       throw DeviceSessionAcquisitionError.terminal
     }
+  }
+
+  /// The v10 reader needs an enrolment pair the server has confirmed. Without
+  /// one it answers 409 `reader-pair-required`, and a server older than v10
+  /// answers 400 to a candidate it does not know. Either way the v9 reader still
+  /// gets this Mac its policy and scripts, without managed tap trust. Each new
+  /// session offers v10 again, so a later pair is picked up without a restart.
+  private static func needsScriptReader(_ response: AgentHTTPResponse) -> Bool {
+    if response.statusCode == 400 { return true }
+    guard response.statusCode == 409,
+      let object = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any]
+    else { return false }
+    return object["error"] as? String == "reader-pair-required"
   }
 
   private func challengeEnvelope(

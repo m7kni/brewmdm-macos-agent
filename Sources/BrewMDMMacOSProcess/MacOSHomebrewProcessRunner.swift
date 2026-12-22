@@ -265,6 +265,27 @@ struct HomebrewProcessSpecification: Sendable {
         stderrLimit = readBoundary.stderrLimit
         timeout = readBoundary.timeout
     }
+
+    /// `brew trust` or `brew untrust` for whole taps, named by signed remote.
+    init(tapTrust trusted: Bool, remotes: [String]) throws {
+        guard !remotes.isEmpty, remotes.allSatisfy(TapOperationExecutor.isCanonicalPublicRemote) else {
+            throw HomebrewMutationProcessError.invalidTarget
+        }
+        arguments = [trusted ? "trust" : "untrust", "--tap"] + remotes
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
+    init(trustListing: Void) {
+        arguments = ["trust", "--json=v1"]
+        let readBoundary = HomebrewProcessSpecification(command: .inventory)
+        stdoutLimit = readBoundary.stdoutLimit
+        stderrLimit = readBoundary.stderrLimit
+        timeout = readBoundary.timeout
+    }
+
     init(readOnlyCommand command: HomebrewReadOnlyCommand) {
         arguments = command.arguments
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
@@ -1126,7 +1147,9 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
         managedConfiguration = DarwinHomebrewConfigurationStore()
         launchConfigurationStore = DarwinHomebrewConfigurationStore()
         localUpdateService = Self.productionLocalUpdateService
-        makePackageExecutionHome = { try HomebrewPackageExecutionHome() }
+        makePackageExecutionHome = {
+            try HomebrewPackageExecutionHome(trustedTaps: ManagedTapTrustLaunchReader().references())
+        }
         // The daemon's durable assignment state, the store mirror admission
         // converges, so every production runner is confined while a mirror
         // assignment is retained.
@@ -1281,7 +1304,8 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
     func execute(
         specification: HomebrewProcessSpecification,
         expectedBoundary: HomebrewNetworkBoundary? = nil,
-        ceiling: HomebrewVersionCeiling? = nil
+        ceiling: HomebrewVersionCeiling? = nil,
+        configurationHome: String? = nil
     ) async throws -> Data {
         let context = try CurrentMacOSHost.context()
         try MacOSHostSupport.validate(
@@ -1290,12 +1314,17 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
             operatingSystemMajor: context.operatingSystemMajor
         )
         let executionHome = try makePackageExecutionHome()
-        let protectedEnvironment = HomebrewProcessEnvironment.packageExecutionProtected(
+        var protectedEnvironment = HomebrewProcessEnvironment.packageExecutionProtected(
             accountName: context.accountName,
             serviceHomeDirectory: context.homeDirectory,
             executionHomeDirectory: executionHome.path,
             temporaryDirectory: context.temporaryDirectory
         )
+        // Only the tap trust commands name one: BrewMDM's own trust store.
+        if let configurationHome {
+            protectedEnvironment["XDG_CONFIG_HOME"] = configurationHome
+            protectedEnvironment["HOMEBREW_USER_CONFIG_HOME"] = configurationHome
+        }
         let configuration = try launchConfigurationStore.launchConfiguration(over: protectedEnvironment)
         var environment = configuration.environment
         environment.merge(protectedEnvironment) { _, protected in protected }

@@ -6,7 +6,8 @@ import Foundation
 /// fixture store's ephemeral policy key.
 enum ManagedScriptOnlineFixture {
     static func response(
-        key: P256.Signing.PrivateKey, issued: UInt64, revision: UInt64, recurring: Bool, attribute: Bool = false
+        key: P256.Signing.PrivateKey, issued: UInt64, revision: UInt64, recurring: Bool, attribute: Bool = false,
+        combined: Bool = false
     ) throws -> Data {
         let schedule = attribute ? #"{"kind":"recurring","intervalSeconds":900}"#
             : recurring ? #"{"kind":"recurring","intervalSeconds":300}"# : #"{"kind":"once"}"#
@@ -27,6 +28,7 @@ enum ManagedScriptOnlineFixture {
             "runLimits":{"timeoutMilliseconds":1000,"outputBytesPerStream":128},
             "trigger":"assignment","expiresAt":\(issued + 3600)}]}}
         """
+        if combined { return try combinedResponse(raw, key: key) }
         var value = try JSONDecoder().decode(EffectivePolicyEnvelopeV11.self, from: Data(raw.utf8))
         let payload = try EffectivePolicyProtocolV11.canonicalPayload(value.payload)
         value.canonicalPayloadLength = UInt64(payload.count)
@@ -37,5 +39,26 @@ enum ManagedScriptOnlineFixture {
         )
         value.signatures = [EffectivePolicySignatureV2(epoch: 7, signature: signature)]
         return try EffectivePolicyProtocolV11.encode(value, capabilities: ScriptAuthorityV3.readerSet)
+    }
+
+    /// The same assignment in the policy that also carries managed taps.
+    private static func combinedResponse(_ scripts: String, key: P256.Signing.PrivateKey) throws -> Data {
+        let raw = scripts
+            .replacingOccurrences(of: "effective-policy:v11", with: "effective-policy:v12")
+            .replacingOccurrences(of: "effective-policy/v11", with: "effective-policy/v12")
+            .replacingOccurrences(of: #""protocolVersion":11"#, with: #""protocolVersion":12"#)
+            .replacingOccurrences(
+                of: #""managedScripts":"#, with: #""tapTrust":[],"versionLockProjection":"none","managedScripts":"#
+            )
+        var value = try JSONDecoder().decode(EffectivePolicyEnvelopeV12.self, from: Data(raw.utf8))
+        let payload = try EffectivePolicyProtocolV12.canonicalPayload(value.payload)
+        value.canonicalPayloadLength = UInt64(payload.count)
+        value.canonicalPayloadSha256 = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: payload)))
+        let input = try EffectivePolicyProtocolV12.signingInput(value, capabilities: CombinedPolicyV12.readerSet)
+        let signature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.signature(for: input).rawRepresentation)
+        )
+        value.signatures = [EffectivePolicySignatureV2(epoch: 7, signature: signature)]
+        return try EffectivePolicyProtocolV12.encode(value, capabilities: CombinedPolicyV12.readerSet)
     }
 }

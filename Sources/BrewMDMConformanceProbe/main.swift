@@ -500,7 +500,8 @@ struct BrewMDMConformanceProbe {
         .regular("homebrew-remote-operation.v1"), .regular("operation-presentation-history.v1"), .regular(".operation-presentation-history.pending.v1"),
         .regular("tap-operation.v1"), .regular("homebrew-read-only-command.v1"),
         .regular(".command-observation.v1.sock.lock"),
-        .directory("package-homes"), .directory("tap-homes"),
+        .regular("managed-tap-trust.v1.json"), .regular("tap-trust-report.v1.json"),
+        .directory("package-homes"), .directory("tap-homes"), .directory("homebrew-trust"),
     ]
 
     private struct ServiceStoreArtifact {

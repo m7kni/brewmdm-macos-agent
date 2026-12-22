@@ -52,6 +52,24 @@ struct ManagedScriptContainmentTests {
         }
     }
 
+    @Test("a script in a v12 policy runs once, and another signer's v12 policy runs nothing")
+    func combinedPolicyRunsItsScripts() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, combined: true)
+        let unrelated = try ManagedScriptOnlineFixture.response(
+            key: P256.Signing.PrivateKey(), issued: start, revision: 14, recurring: false, combined: true
+        )
+        await #expect(throws: EffectivePolicyProtocolError.invalidSignature) {
+            try await fixture.online(unrelated, now: { start }).runAndDeliver { _ in Issue.record("untrusted signer") }
+        }
+        #expect(await fixture.runner.ran.isEmpty)
+        let sent = Evidence()
+        try await fixture.online(original, now: { start }).runAndDeliver { await sent.append($0) }
+        #expect(await fixture.runner.ran == ["10000000-0000-4000-8000-000000000001"])
+        #expect(await sent.values.count == 1)
+    }
+
     @Test("an accepted online attribute assignment runs, reports through the result route and recurs from its start")
     func onlineAttributeAssignment() async throws {
         let fixture = try await Fixture(scripts: [])
@@ -1059,9 +1077,11 @@ private actor FixturePolicyStore: PolicyTrustStore {
         )
     }
 
-    func publishOnline(issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false) async throws -> Data {
+    func publishOnline(
+        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false
+    ) async throws -> Data {
         let bytes = try ManagedScriptOnlineFixture.response(
-            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute
+            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined
         )
         let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
         let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)
