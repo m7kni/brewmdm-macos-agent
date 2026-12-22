@@ -808,7 +808,7 @@ private struct FixturePairedPatcherState: AppAutoPatchStateReading {
     }
 }
 
-private actor FixtureSessionAcquirer: DeviceSessionAcquiring {
+actor FixtureSessionAcquirer: DeviceSessionAcquiring {
     private var credentials: [DeviceSessionCredential]
     private var invalidations = 0
 
@@ -904,7 +904,7 @@ private final class MutableClock: Sendable {
     }
 }
 
-private actor FixtureAppReportingTransport: AgentHTTPTransport {
+actor FixtureAppReportingTransport: AgentHTTPTransport {
     private var scopeResponses: [AgentHTTPResponse] = []
     private var pendingResponses: [AgentHTTPResponse] = []
     private var patcherResponses: [AgentHTTPResponse] = []
