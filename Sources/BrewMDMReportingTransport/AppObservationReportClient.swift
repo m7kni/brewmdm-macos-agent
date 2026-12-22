@@ -576,7 +576,7 @@ extension AppObservationReportClient {
                 summary.scopesWithdrawn += 1
             case 404:
                 return summary.ending(.routeUnavailable)
-            case 429, 503:
+            case _ where response.isTemporarilyUnavailable:
                 return summary.ending(.unavailable)
             default:
                 summary.receiptsRejected += 1
@@ -605,7 +605,8 @@ extension AppObservationReportClient {
             guard case .response(let response) = outcome else { return .ended(.generationChanged) }
             // A server without the route is older than this reading.
             if response.statusCode == 404 { return .ended(.routeUnavailable) }
-            if response.statusCode == 429 || response.statusCode == 503 { return .ended(.unavailable) }
+            // 409 says the pairing or target moved while the server read it, so ask again later.
+            if response.isTemporarilyUnavailable || response.statusCode == 409 { return .ended(.unavailable) }
             guard response.statusCode == 200,
                   response.contentEncoding == nil,
                   response.cacheControl == "no-store",

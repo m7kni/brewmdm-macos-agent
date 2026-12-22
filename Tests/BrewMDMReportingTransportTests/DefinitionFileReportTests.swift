@@ -103,6 +103,20 @@ extension AppObservationReportClientTests {
         #expect(summaries.map(\.scopesSkippedClockSkew) == [0, 0, 0, 1])
     }
 
+    @Test("a server that cannot answer now ends the pass without an error")
+    func definitionScopeUnavailable() async throws {
+        defer { AppReportingStubURLProtocol.reset() }
+        for status in [409, 429, 502, 503, 504] {
+            AppReportingStubURLProtocol.reset()
+            AppReportingStubURLProtocol.enqueue([
+                .init(path: Self.definitionScopePath, query: nil, status: status, headers: [:], body: Data()),
+            ])
+            let client = try definitionClient { _ in [] }
+
+            #expect(try await client.reportDefinitionFilesOnce().disposition == .unavailable)
+        }
+    }
+
     @Test("a server without the definition file route is left alone")
     func definitionRouteMissing() async throws {
         AppReportingStubURLProtocol.reset()
