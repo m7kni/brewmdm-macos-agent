@@ -44,12 +44,13 @@ account), and runs it through the containment executor as the service account:
   request as `brew install`, or `upgrade` for an outdated one unless you pass
   `--no-upgrade`. A refused formula is named with the reason and the others
   still install. An installed cask is left alone and a missing one is refused.
-  Other entry types, taps included, and lines inside Ruby blocks or conditions
-  are named and skipped, and reading stops at Ruby it cannot follow, including
-  anything that may run onto later lines. Options on an entry are not applied,
-  and a formula with `args` is refused. A formula with options written any other
-  way than `key: value` or `:key => value` is skipped. `--file`, `--global` and
-  `--upgrade` work; other `bundle` subcommands are refused.
+  Other entry types, taps included, are named and skipped. The CLI reads
+  comments, blank lines and entries written as `type "name", key: value`, with
+  or without brackets, where each value is a literal. It stops at the first line
+  that is anything else, such as a condition, a block or `cask_args`, and names
+  it, so put plain entries first. Options on an entry are not applied, and a
+  formula with `args` is refused. `--file`, `--global` and `--upgrade` work;
+  other `bundle` subcommands are refused.
 
 In Settings, **Homebrew** > **Allow local Homebrew changes** is on by
 default. Turning it off blocks local writes once the Mac applies the signed

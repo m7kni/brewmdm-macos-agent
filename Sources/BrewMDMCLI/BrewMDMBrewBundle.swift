@@ -47,9 +47,9 @@ public struct BrewMDMBrewBundleOptions: Equatable, Sendable {
   }
 }
 
-/// A Brewfile is Ruby, and this never evaluates it: only an entry written as a
-/// plain literal outside any block or condition is read. Everything else that
-/// could install something is named and skipped.
+/// A Brewfile is Ruby, and this never evaluates it. The read accepts comments,
+/// blank lines and the exact entry shapes below, and stops at the first line
+/// that is anything else, because that line may decide whether a later one runs.
 enum BrewMDMBrewfile {
   struct Entry: Equatable {
     let type: String
@@ -63,204 +63,71 @@ enum BrewMDMBrewfile {
     case skipped(String)
   }
 
-  private static let stops: Set<String> = ["return", "exit", "abort", "raise", "next", "break"]
+  /// `type "name", key: value` or `type("name", key: value)`, where every value is
+  /// a literal. A line may end only after a comma or an opening bracket, or
+  /// before a closing one. Those are the places where Ruby must read on.
+  private enum Pattern {
+    static let types = "tap|brew|cask|mas|vscode|go|cargo|uv|flatpak|krew|npm|winget"
+    static let lineEnd = #"[ \t]*(?:#[^\n]*|\r)?(?:\n|\z)"#
+    static let gap = #"(?:[ \t]*(?:#[^\n]*|\r)?\n)*+[ \t]*"#
+    /// No escapes and no `#`, so nothing is interpolated.
+    static let string = ##"(?:"[^"\\#\r\n]*"|'[^'\\\r\n]*')"##
+    static let scalar = #"(?:true|false|[0-9]+|:[a-z_]+|\#(string))"#
+    static let array = list("[", of: scalar, "]")
+    static let hash = list("{", of: key + "(?:\(scalar)|\(array))", "}")
+    static let key = #"(?:[a-z_]+:(?!:)|:[a-z_]+[ \t]*=>)[ \t]*"#
+    static let option = #"[ \t]*,\#(gap)(\#(key))(?:\#(scalar)|\#(array)|\#(hash))"#
+    static let arguments = #"(\#(string))([ \t]*,\#(gap)\#(string))?((?:\#(option))*)"#
+
+    static let ignored = #"\#(lineEnd)|=begin(?:[ \t\r][^\n]*)?\n(?:(?!=end(?:\s|\z))[^\n]*\n)*+=end(?:[ \t\r][^\n]*)?(?:\n|\z)"#
+    static let bare = #"[ \t]*(\#(types))[ \t]+\#(arguments)\#(lineEnd)"#
+    static let call = #"[ \t]*(\#(types))\(\#(gap)\#(arguments)[ \t]*,?\#(gap)\)\#(lineEnd)"#
+
+    private static func list(_ open: String, of element: String, _ close: String) -> String {
+      #"\\#(open)\#(gap)(?:\#(element)(?:[ \t]*,\#(gap)\#(element))*[ \t]*,?\#(gap))?\\#(close)"#
+    }
+  }
 
   static func parse(_ text: String) -> [Item] {
+    let source = NSString(string: text)
+    let ignored = expression(Pattern.ignored)
+    let entries = [Pattern.bare, Pattern.call].compactMap(expression)
+    let option = expression(Pattern.option)
     var items: [Item] = []
-    var depth = 0
-    reading: for statement in statements(text) {
-      let code = statement.code
-      let word = String(code.prefix { $0.isLetter || $0 == "_" })
-      switch shape(of: code) {
-      case .opens:
-        depth += 1
-        continue
-      case .closes where depth > 0:
-        depth -= 1
-        continue
-      case .closes, .unknown:
-        items.append(.skipped("Skipped everything from line \(statement.line): its Ruby cannot be followed without running it."))
-        break reading
-      case .plain:
+    var offset = 0
+    var line = 1
+    while offset < source.length {
+      let rest = NSRange(location: offset, length: source.length - offset)
+      let read: NSRange
+      if let match = ignored?.firstMatch(in: text, options: .anchored, range: rest) {
+        read = match.range
+      } else if let match = entries.lazy.compactMap({ $0.firstMatch(in: text, options: .anchored, range: rest) }).first,
+        let found = entry(match, option: option, in: source) {
+        items.append(.entry(found))
+        read = match.range
+      } else {
+        items.append(.skipped("Skipped everything from line \(line): its Ruby cannot be followed without running it."))
         break
       }
-      if stops.contains(word) {
-        items.append(.skipped("Skipped everything from line \(statement.line): the Brewfile may stop there."))
-        break
-      }
-      let parsed = entry(code)
-      if depth > 0 {
-        if let parsed {
-          items.append(.skipped("Skipped \(parsed.type) \"\(parsed.name)\": it is inside a Ruby block, which is not evaluated."))
-        }
-        continue
-      }
-      if let parsed {
-        items.append(.entry(parsed))
-      } else if !["else", "elsif", "when"].contains(word) {
-        items.append(.skipped("Skipped line \(statement.line): it is not a plain Brewfile entry."))
-      }
+      line += source.substring(with: read).utf16.filter { $0 == 0x0A }.count
+      offset = NSMaxRange(read)
     }
     return items
   }
 
-  /// What a statement does to Ruby block nesting. `unknown` covers every form
-  /// whose nesting cannot be told from the line, so that nothing after it is
-  /// taken to be outside a condition.
-  private enum Shape {
-    case plain, opens, closes, unknown
+  private static func expression(_ pattern: String) -> NSRegularExpression? {
+    try? NSRegularExpression(pattern: pattern)
   }
 
-  private static func shape(of code: String) -> Shape {
-    let bare = withoutClosedWordLists(withoutStrings(code))
-    if continuesBeyondLine(bare) { return .unknown }
-    // These four also follow a statement as a condition, which opens nothing.
-    let conditionals = count(
-      bare, "(\\A|[=;(\\[{|&,:<>+*/-]|\\b(and|or|not|then|else|do))\\s*(?<![.:\\w])(if|unless|while|until|for)(?![\\w:?!])"
-    )
-    let blocks = count(bare, "(?<![.:\\w$@])(begin|case|def|class|module)(?![\\w:?!])")
-    var dos = count(bare, "(?<![.:\\w$@])do(?![\\w:?!])")
-    // `while x do` is one block, not two.
-    if matches(bare, "\\A(while|until|for)\\b") { dos = max(0, dos - 1) }
-    let opens = conditionals + blocks + dos
-    let ends = count(bare, "(?<![.:\\w$@])end(?![\\w:?!])")
-    if opens == 0, ends == 0 { return .plain }
-    if code == "end" { return .closes }
-    if opens == 1, ends == 0, !bare.contains(";"), dos == 0 || matches(bare, "\\bdo(\\s*\\|[^|]*\\|)?$") {
-      return .opens
+  private static func entry(_ match: NSTextCheckingResult, option: NSRegularExpression?, in source: NSString) -> Entry? {
+    let type = source.substring(with: match.range(at: 1))
+    // Only a tap takes a second name: the address to clone from.
+    guard let option, type == "tap" || match.range(at: 3).location == NSNotFound else { return nil }
+    let quoted = source.substring(with: match.range(at: 2))
+    let options = option.matches(in: source as String, options: .anchored, range: match.range(at: 4)).map { found in
+      source.substring(with: found.range(at: 1)).filter { $0.isLetter || $0 == "_" }
     }
-    // A block that closes on its own line.
-    return opens == ends && !bare.hasPrefix("end") && matches(bare, "\\bend$") ? .plain : .unknown
-  }
-
-  /// `%w[a b]` and the like, closed and holding only plain words, cannot reach
-  /// a later line. Any other percent literal is left for `continuesBeyondLine`.
-  private static func withoutClosedWordLists(_ bare: String) -> String {
-    let words = "[\\w\\s.@/+:\\-]*"
-    return bare.replacingOccurrences(
-      of: "%[wWiIqQ]?(\\[\(words)\\]|\\(\(words)\\)|\\{\(words)\\})", with: "[]", options: .regularExpression
-    )
-  }
-
-  /// A literal that may run onto later lines would have its contents read as
-  /// entries. A heredoc, any percent literal not removed above, an unfinished
-  /// string, backtick or regular expression and a continuation backslash all
-  /// count, as does any line that only looks like one.
-  private static func continuesBeyondLine(_ bare: String) -> Bool {
-    let rest = bare.replacingOccurrences(of: "\"\"", with: "")
-    return rest.contains("<<") || rest.contains("%") || rest.contains("\"") || rest.contains("'") || rest.hasSuffix("\\")
-      || !rest.filter({ $0 == "`" }).count.isMultiple(of: 2)
-      || !rest.filter({ $0 == "/" }).count.isMultiple(of: 2)
-  }
-
-  private static func count(_ value: String, _ pattern: String) -> Int {
-    guard let expression = try? NSRegularExpression(pattern: pattern) else { return 0 }
-    return expression.numberOfMatches(in: value, range: NSRange(value.startIndex..., in: value))
-  }
-
-  private struct Statement {
-    let line: Int
-    var code: String
-  }
-
-  /// Lines without comments, with a trailing comma or an open bracket joined
-  /// to what follows.
-  private static func statements(_ text: String) -> [Statement] {
-    var result: [Statement] = []
-    var pending: Statement?
-    var inComment = false
-    // Swift reads CR LF as one character, so split on either form.
-    for (index, raw) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
-      if inComment {
-        inComment = !raw.hasPrefix("=end")
-        continue
-      }
-      if raw.hasPrefix("=begin") {
-        inComment = true
-        continue
-      }
-      if raw == "__END__" { break }
-      let line = withoutComment(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !line.isEmpty else { continue }
-      var statement = pending ?? Statement(line: index + 1, code: "")
-      statement.code += statement.code.isEmpty ? line : " " + line
-      let bare = withoutStrings(statement.code)
-      let open = bare.filter { "([{".contains($0) }.count - bare.filter { ")]}".contains($0) }.count
-      if open > 0 || statement.code.hasSuffix(",") {
-        pending = statement
-      } else {
-        result.append(statement)
-        pending = nil
-      }
-    }
-    if let pending { result.append(pending) }
-    return result
-  }
-
-  private static func withoutComment(_ line: Substring) -> String {
-    var quote: Character?
-    var escaped = false
-    var kept = ""
-    for character in line {
-      if let open = quote {
-        if !escaped, character == open { quote = nil }
-        escaped = !escaped && character == "\\"
-      } else if character == "#" {
-        break
-      } else if character == "\"" || character == "'" {
-        quote = character
-      }
-      kept.append(character)
-    }
-    return kept
-  }
-
-  private static func withoutStrings(_ code: String) -> String {
-    code.replacingOccurrences(of: "\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])*'", with: "\"\"", options: .regularExpression)
-  }
-
-  private static func entry(_ code: String) -> Entry? {
-    let pattern = "\\A([a-z_]+)(?:\\s+|\\s*\\(\\s*)(?:\"([^\"\\\\#]*)\"|'([^'\\\\]*)')\\s*\\)?\\s*(,.*)?\\z"
-    guard let expression = try? NSRegularExpression(pattern: pattern),
-      let match = expression.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)),
-      let type = Range(match.range(at: 1), in: code),
-      let name = Range(match.range(at: 2), in: code) ?? Range(match.range(at: 3), in: code)
-    else { return nil }
-    let rest = Range(match.range(at: 4), in: code).map { withoutStrings(String(code[$0])) } ?? ""
-    // A trailing condition or second statement changes what the line means.
-    guard !matches(rest, "\\b(if|unless|while|until|and|or)\\b(?!:)|;|&&|\\|\\|") else { return nil }
-    let written = arguments(rest)
-    let options = written.compactMap(optionKey)
-    // A formula is only installed when every option can be named: an unread
-    // one could be `args` under another spelling.
-    guard String(code[type]) != "brew" || options.count == written.count else { return nil }
-    return Entry(type: String(code[type]), name: String(code[name]), options: options)
-  }
-
-  /// The comma-separated arguments outside any bracket.
-  private static func arguments(_ rest: String) -> [String] {
-    var parts = [""]
-    var depth = 0
-    for character in rest {
-      if "([{".contains(character) { depth += 1 }
-      if ")]}".contains(character) { depth -= 1 }
-      if character == ",", depth == 0 {
-        parts.append("")
-      } else {
-        parts[parts.count - 1].append(character)
-      }
-    }
-    return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-  }
-
-  /// The key of `key: value` or `:key => value`, and nothing for any other form.
-  private static func optionKey(_ argument: String) -> String? {
-    guard let match = argument.range(of: "\\A([a-z_]+:(?!:)|:[a-z_]+\\s*=>)", options: .regularExpression) else { return nil }
-    return String(argument[match].filter { $0.isLetter || $0 == "_" })
-  }
-
-  private static func matches(_ value: String, _ pattern: String) -> Bool {
-    value.range(of: pattern, options: .regularExpression) != nil
+    return Entry(type: type, name: String(quoted.dropFirst().dropLast()), options: options)
   }
 }
 
