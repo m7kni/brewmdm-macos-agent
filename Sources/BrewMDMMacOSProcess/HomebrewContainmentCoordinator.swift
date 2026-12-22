@@ -1415,6 +1415,18 @@ package struct HomebrewPolicyEnforcementContextProvider:
     }
 }
 
+/// Why a forwarded local change ran nothing for a reason other than package
+/// policy. The raw value is the executor's one-line answer to the daemon. It is
+/// local IPC, not a protocol containment report outcome.
+package enum HomebrewContainmentLocalAnswer: String, Equatable, Sendable {
+    /// An installed formula with no newer version. Not recorded.
+    case alreadyCurrent = "formula-already-current"
+    /// An upgrade of a formula that is not installed. Not recorded.
+    case notInstalled = "formula-not-installed"
+    /// The selected customer mirror does not take this command-line change.
+    case refusedByPackageMirror = "package-mirror-refused"
+}
+
 package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
     package let outcome: HomebrewContainmentOutcomeV1
     package let report: HomebrewContainmentReportV1?
@@ -1422,6 +1434,7 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
     package let greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness
     package let mirrorRefusal: HomebrewMirrorLaunchRefusal?
     package let localWritesDenied: Bool
+    package let localAnswer: HomebrewContainmentLocalAnswer?
 
     static let fleetLocalWritesRefusal = Self(outcome: .targetDenied, report: nil, localWritesDenied: true)
 
@@ -1435,7 +1448,8 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
         reportDeliveryPending: Bool = false,
         greedyCaskArtifactWitness: HomebrewGreedyCaskArtifactWitness = .notRequired,
         mirrorRefusal: HomebrewMirrorLaunchRefusal? = nil,
-        localWritesDenied: Bool = false
+        localWritesDenied: Bool = false,
+        localAnswer: HomebrewContainmentLocalAnswer? = nil
     ) {
         self.outcome = outcome
         self.report = report
@@ -1443,6 +1457,7 @@ package struct HomebrewContainmentExecutionResult: Equatable, Sendable {
         self.greedyCaskArtifactWitness = greedyCaskArtifactWitness
         self.mirrorRefusal = mirrorRefusal
         self.localWritesDenied = localWritesDenied
+        self.localAnswer = localAnswer
     }
 }
 
@@ -2098,6 +2113,25 @@ package actor HomebrewContainmentCoordinator:
             throw error
         }
 
+        // As Homebrew answers it: an upgrade with nothing to upgrade is not a
+        // policy decision, so none is recorded. A package the policy does not
+        // admit is left to the authorisation below.
+        if forwardedLocal, operation == .upgrade, target.kind == .formula,
+           admission(for: target, using: policy) == .admitted
+        {
+            let entry = preState.entries.first { $0.reference == target }
+            if entry == nil {
+                return HomebrewContainmentExecutionResult(
+                    outcome: .preStateChanged, report: nil, localAnswer: .notInstalled
+                )
+            }
+            if entry?.isOutdated == false {
+                return HomebrewContainmentExecutionResult(
+                    outcome: .executedContained, report: nil, localAnswer: .alreadyCurrent
+                )
+            }
+        }
+
         let targetOnlyReferences = try canonicalizeHomebrewPackageReferencesV1([target])
         let targetOnlyPlanDigest = try hashHomebrewDependencyPlanV2(
             operation: operation,
@@ -2145,7 +2179,7 @@ package actor HomebrewContainmentCoordinator:
         if activeRemoteOperation == nil,
            !(await mirrorAdmission.localOperationPermitted(operation: operation, target: target))
         {
-            return try await record(
+            return Self.refusedByPackageMirror(try await record(
                 outcome: .targetDenied,
                 executionID: executionID,
                 operation: operation,
@@ -2153,10 +2187,10 @@ package actor HomebrewContainmentCoordinator:
                 policy: policy,
                 planDigest: targetOnlyPlanDigest,
                 preState: preState
-            )
+            ))
         }
         if activeRemoteOperation == nil, networkBoundary == .unavailable || mirrorRefusesTarget {
-            return try await record(
+            let result = try await record(
                 outcome: mirrorRefusesTarget ? .targetDenied : .containmentUnknown,
                 executionID: executionID,
                 operation: operation,
@@ -2165,6 +2199,7 @@ package actor HomebrewContainmentCoordinator:
                 planDigest: targetOnlyPlanDigest,
                 preState: preState
             )
+            return mirrorRefusesTarget ? Self.refusedByPackageMirror(result) : result
         }
 
         var upgradeSafetyToken: HomebrewUpgradeSafetyProceedToken?
@@ -3009,6 +3044,17 @@ package actor HomebrewContainmentCoordinator:
                 identity: reference.identity,
                 isLocalPath: false
             )
+        )
+    }
+
+    /// The containment report stays as recorded; only the local answer says
+    /// that the mirror, not package policy, refused the change.
+    private static func refusedByPackageMirror(
+        _ result: HomebrewContainmentExecutionResult
+    ) -> HomebrewContainmentExecutionResult {
+        guard !result.reportDeliveryPending else { return result }
+        return HomebrewContainmentExecutionResult(
+            outcome: result.outcome, report: result.report, localAnswer: .refusedByPackageMirror
         )
     }
 

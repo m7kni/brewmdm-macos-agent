@@ -154,7 +154,8 @@ public enum BrewMDMLocalBrewCommand {
     return .forward(accepted)
   }
 
-  /// One line per outcome. Success says what BrewMDM did; every other outcome
+  /// One line per outcome. Success says what BrewMDM did, or repeats
+  /// Homebrew's warning when there was nothing to upgrade; every other outcome
   /// is a refusal or failure that starts with `managedPrefix`.
   public static func message(
     for outcome: BrewMDMLocalHomebrewOutcome,
@@ -169,6 +170,13 @@ public enum BrewMDMLocalBrewCommand {
       case .install: return "BrewMDM installed \(request.displayName).\n"
       case .uninstall: return "BrewMDM uninstalled \(request.displayName).\n"
       }
+    case .alreadyCurrent:
+      return "Warning: \(request.displayName) already installed\n"
+    case .notInstalled:
+      return managedPrefix + " \(request.displayName) is not installed. Run \"brew install \(request.displayName)\" first.\n"
+    case .refusedByPackageMirror:
+      return managedPrefix + " This Mac's package mirror settings do not allow this change from the command line."
+        + " Contact your administrator.\n"
     case .refusedByPolicy:
       return managedPrefix + " Your organisation's package policy does not allow this change. Contact your administrator.\n"
     case .refusedByFleetLocalWritesPolicy:
@@ -227,7 +235,7 @@ public struct BrewMDMLocalBrewCLI: Sendable {
     for request in requests {
       let outcome = (try? await client.localHomebrew(request)) ?? .unavailable
       output += BrewMDMLocalBrewCommand.message(for: outcome, request: request)
-      guard outcome == .succeeded else {
+      guard outcome == .succeeded || outcome == .alreadyCurrent else {
         return BrewMDMEnrollmentStatusCLIResult(standardOutput: output, exitStatus: EXIT_FAILURE)
       }
     }

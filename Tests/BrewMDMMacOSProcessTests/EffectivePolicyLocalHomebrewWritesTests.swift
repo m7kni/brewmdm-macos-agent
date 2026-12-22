@@ -365,6 +365,46 @@ struct EffectivePolicyLocalHomebrewWritesTests {
         #expect(reports.map { $0.target.identity } == [tool.identity, denied])
     }
 
+    @Test("brew upgrade with nothing to upgrade, or refused by a mirror, is not a package policy refusal")
+    func upgradeWithNothingToUpgrade() async throws {
+        let fixture = try LocalWritesPolicyFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try await fixture.pinTrust()
+        let denied = "homebrew/core/fixture-denied"
+        let bundle = try fixture.bundle(revision: 31, localHomebrewWrites: nil, prohibitedFormulae: [denied])
+        try await fixture.accept(bundle, expecting: .accepted)
+        let tool = HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/fixture-tool")
+        let native = LocalWritesNativeFixture(outdated: tool)
+        let commands = fixture.commands(native: native)
+        func upgrade(_ identity: String) async throws -> HomebrewContainmentExecutionResult {
+            try await commands.targeted.run(commandArguments: ["upgrade", "formula", identity], executionID: UUID())
+        }
+
+        #expect(try await upgrade(tool.identity).outcome == .executedContained)
+        let current = HomebrewContainmentCommandPresentation(result: try await upgrade(tool.identity))
+        #expect(current.standardOutput == "formula-already-current\n")
+        #expect(current.exitStatus == EXIT_SUCCESS)
+        let absent = HomebrewContainmentCommandPresentation(result: try await upgrade("homebrew/core/fixture-absent"))
+        #expect(absent.standardOutput == "formula-not-installed\n")
+        #expect(absent.exitStatus == EXIT_FAILURE)
+        let prohibited = try await upgrade(denied)
+        #expect(prohibited.outcome == .targetDenied)
+        #expect(prohibited.localAnswer == nil)
+        #expect(await native.reports.map { $0.target.identity } == [tool.identity, denied])
+
+        let mirrored = HomebrewContainmentCoordinator(
+            policyProvider: commands.policy, predictor: native, stateCollector: native, executor: native,
+            reportSink: native, reportLatch: commands.latch, mirrorAdmission: RefusingLocalMirror()
+        )
+        let refused = try await mirrored.execute(
+            executionID: UUID(), operation: .install,
+            target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/fixture-other")
+        )
+        #expect(refused.outcome == .targetDenied)
+        #expect(HomebrewContainmentCommandPresentation(result: refused).standardOutput == "package-mirror-refused\n")
+        #expect(await native.dispatches == ["upgrade \(tool.identity)"])
+    }
+
     private func expectPendingReportTakesPrecedence(
         _ commands: LocalWritesCommands, native: LocalWritesNativeFixture, context: PolicyEnforcementContext
     ) async throws {
@@ -636,6 +676,14 @@ private actor ResolutionProcess: HomebrewProcessExecuting {
         }
         return data
     }
+}
+
+private struct RefusingLocalMirror: HomebrewMirrorAdmitting {
+    func admit(_: HomebrewMirrorAdmissionRequest) async -> HomebrewMirrorAdmissionDecision { .noMirror }
+    func localOperationPermitted(operation _: HomebrewPolicyOperationV1, target _: HomebrewPackageReferenceV1) async -> Bool {
+        false
+    }
+    func networkBoundary(converging _: Bool) async -> HomebrewNetworkBoundary { .publicDefault }
 }
 
 private struct LocalWritesCommands {
