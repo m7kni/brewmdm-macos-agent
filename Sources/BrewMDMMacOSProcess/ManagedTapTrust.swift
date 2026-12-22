@@ -9,18 +9,19 @@ import Foundation
 /// other account's store, nor the service account's own, is ever opened.
 struct ManagedTapTrustStore: Sendable {
     private static let maximumBytes = 4 * 1024 * 1024
+    private static let recordName = "managed-tap-trust.v1.json"
+    private static let temporaryName = ".managed-tap-trust.v1.json.tmp"
+    /// Homebrew writes this file. BrewMDM only reads it.
+    private static let trustFileName = "trust.json"
     /// The value of `XDG_CONFIG_HOME`. Homebrew keeps `homebrew/trust.json` in it.
     let configurationHome: String
-    private let trustFile: DarwinAtomicStateFile
     private let recordFile: DarwinAtomicStateFile
 
     init(directory: String = "/private/var/db/brewmdm") {
         configurationHome = directory + "/homebrew-trust"
-        trustFile = DarwinAtomicStateFile(
-            directory: configurationHome + "/homebrew", name: "trust.json", maximumBytes: Self.maximumBytes
-        )
         recordFile = DarwinAtomicStateFile(
-            directory: directory, name: "managed-tap-trust.v1.json", maximumBytes: Self.maximumBytes
+            directory: directory, name: Self.recordName, temporaryName: Self.temporaryName,
+            maximumBytes: Self.maximumBytes
         )
     }
 
@@ -52,7 +53,10 @@ struct ManagedTapTrustStore: Sendable {
     }
 
     func trustFileDigest() throws -> String {
-        SHA256.hash(data: try trustFile.read() ?? Data()).map { String(format: "%02x", $0) }.joined()
+        let bytes = try DarwinAtomicStateFile.read(
+            directory: configurationHome + "/homebrew", name: Self.trustFileName, maximumBytes: Self.maximumBytes
+        )
+        return SHA256.hash(data: bytes ?? Data()).map { String(format: "%02x", $0) }.joined()
     }
 
     func prepareConfigurationHome() throws {

@@ -47,6 +47,9 @@ package struct TapTrustReporter: Sendable {
     var notBefore: Date?
   }
 
+  private static let recordName = "tap-trust-report.v1.json"
+  private static let temporaryName = ".tap-trust-report.v1.json.tmp"
+
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any TapTrustReportTransport
   private let journal: DarwinAtomicStateFile
@@ -70,7 +73,7 @@ package struct TapTrustReporter: Sendable {
   private static func journal(_ directory: String) -> DarwinAtomicStateFile {
     // The body is base64 inside JSON.
     DarwinAtomicStateFile(
-      directory: directory, name: "tap-trust-report.v1.json",
+      directory: directory, name: recordName, temporaryName: temporaryName,
       maximumBytes: Int((TapTrustLimitsV1.maximumTaps + 4) * (TapOperationLimitsV1.gitRemoteURLUTF8Bytes + 128)) * 2
     )
   }

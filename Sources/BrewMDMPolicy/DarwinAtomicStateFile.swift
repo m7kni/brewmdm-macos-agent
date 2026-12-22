@@ -8,22 +8,29 @@ package enum DarwinAtomicStateFileError: Error, Equatable, Sendable {
 
 /// One small owner-only file, replaced as a whole: a reader sees the previous
 /// complete bytes or the new ones. Use it for state a crash must not tear. It
-/// does not serialise writers, so each file needs one writer at a time.
+/// does not serialise writers, so each file needs one writer at a time. The
+/// caller names the temporary file in full, because the uninstall check reads
+/// the name of every file from the source.
 package struct DarwinAtomicStateFile: Sendable {
     private let directory: String
     private let name: String
+    private let temporaryName: String
     private let maximumBytes: Int
-    private var temporaryName: String { "." + name + ".tmp" }
 
-    package init(directory: String, name: String, maximumBytes: Int) {
+    package init(directory: String, name: String, temporaryName: String, maximumBytes: Int) {
         self.directory = directory
         self.name = name
+        self.temporaryName = temporaryName
         self.maximumBytes = maximumBytes
+    }
+
+    package func read() throws -> Data? {
+        try Self.read(directory: directory, name: name, maximumBytes: maximumBytes)
     }
 
     /// Nil only when the file or its directory does not exist. Anything present
     /// but not a plain file of this account within the limit throws.
-    package func read() throws -> Data? {
+    package static func read(directory: String, name: String, maximumBytes: Int) throws -> Data? {
         let directoryFD = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard directoryFD >= 0 else {
             if errno == ENOENT { return nil }
