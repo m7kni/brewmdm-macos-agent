@@ -5,11 +5,13 @@
 #
 #   macos-pool      - general macOS jobs, on the Zoomies job-user runners on
 #                     the signing Mac (m7kni/ci-fleet, pools/pools.yaml).
-# Release signing left the self-hosted pool for a GitHub-hosted xcode-27 Mac on
-# 2026-12-21, so the brewmdm-signing label is gone.
+#   brewmdm-signing - release-package.yml only, on the same Macs. Release signing
+#                     uses it while this repository is private and goes back to a
+#                     GitHub-hosted xcode-27 Mac when it becomes public.
 self-hosted-runner:
   labels:
     - macos-pool
+    - brewmdm-signing
     # The fleet's arm64 pool (m7kni/ci-fleet), Ubuntu. No job here uses it today:
     # linux-neutral moved to the x64 pool. Kept so a job that does need arm64 lints.
     - ci-fleet-arm64
@@ -28,8 +30,5 @@ paths:
       - '^label "ubuntu-26\.04" is unknown\.'
   # xcode-27 is a standard GitHub-hosted arm64 label missing from actionlint 1.7.12.
   .github/workflows/service-account-qualification.yml:
-    ignore:
-      - '^label "xcode-27" is unknown\.'
-  .github/workflows/release-package.yml:
     ignore:
       - '^label "xcode-27" is unknown\.'
