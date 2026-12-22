@@ -47,6 +47,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private static let appReportingScopePath = "/agent/v1/app-reporting/scope"
   private static let appReportingPendingPath = "/agent/v1/app-reporting/pending-app"
   private static let appReportingPatcherPath = "/agent/v1/app-reporting/patcher-progress"
+  private static let definitionFileScopePath = "/agent/v1/app-reporting/definition-files/scope"
+  private static let definitionFileReceiptPath = "/agent/v1/app-reporting/definition-files"
   private static let runtimeSurfaceStatusPath = "/agent/v1/runtime-surface-status"
   private static let endpointLogStreamConfigurationPath =
     "/agent/v1/endpoint-log-stream/configuration"
@@ -299,6 +301,52 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       bodyLimit: Self.controlBodyLimit,
       responseBodyLimit: Self.responseBodyLimit,
       path: Self.appReportingPatcherPath,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func definitionFileScope(
+    after: String?,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    var queryItems: [URLQueryItem] = []
+    if let after {
+      guard Self.isCanonicalNonNilUUID(after) else {
+        throw AgentHTTPTransportError.invalidRequest
+      }
+      queryItems = [URLQueryItem(name: "after", value: after)]
+    }
+    return try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Int(DefinitionFilesLimitsV1.scopePageBytes),
+      path: Self.definitionFileScopePath,
+      queryItems: queryItems,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
+  }
+
+  public func definitionFileReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    guard body.count <= Self.controlBodyLimit else {
+      throw AgentHTTPTransportError.requestTooLarge
+    }
+    do {
+      _ = try DefinitionFilesProtocolV1.decodeReceipt(body)
+    } catch {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    return try await send(
+      body: body,
+      bodyLimit: Self.controlBodyLimit,
+      responseBodyLimit: Self.responseBodyLimit,
+      path: Self.definitionFileReceiptPath,
       idempotencyKey: nil,
       credential: credential
     )

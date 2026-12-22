@@ -91,6 +91,16 @@ public protocol AgentHTTPTransport: Sendable {
     body: Data,
     credential: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse
+
+  func definitionFileScope(
+    after: String?,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
+
+  func definitionFileReceipt(
+    body: Data,
+    credential: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse
 }
 
 extension AgentHTTPTransport {
@@ -221,6 +231,20 @@ extension AgentHTTPTransport {
     credential _: DeviceSessionCredential
   ) async throws -> AgentHTTPResponse {
     guard !body.isEmpty else { throw AgentHTTPTransportError.invalidRequest }
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func definitionFileScope(
+    after _: String?,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
+    throw AgentHTTPTransportError.invalidRequest
+  }
+
+  public func definitionFileReceipt(
+    body _: Data,
+    credential _: DeviceSessionCredential
+  ) async throws -> AgentHTTPResponse {
     throw AgentHTTPTransportError.invalidRequest
   }
 }

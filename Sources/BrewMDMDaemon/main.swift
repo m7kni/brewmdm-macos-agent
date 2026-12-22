@@ -792,6 +792,7 @@ private func runAppObservationReporting(
       }
       if let reporter {
         let summary = try await reporter.reportOnce()
+        _ = try await reporter.reportDefinitionFilesOnce()
         switch summary.disposition {
         case .completed where summary.scopesFetched > 0:
           delay = .seconds(120)
