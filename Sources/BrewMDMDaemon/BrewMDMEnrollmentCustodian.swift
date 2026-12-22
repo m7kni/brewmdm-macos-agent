@@ -611,7 +611,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
-    private var attemptedManagedEnrollment = false
+    /// Digests of the enrolment tokens already offered to the server. Each token is offered once.
+    private var offeredTokenDigests: Set<Data> = []
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -768,11 +769,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 // The daemon owns a new memory-only claim below.
             }
 
-            let result = try await enroll(
+            let (result, enrolledWith) = try await enroll(
                 configuration: configuration,
                 signingKey: signingKey
             )
-            try await finishEnrollment(result, configuration: configuration, signingKey: signingKey, fingerprint: fingerprint)
+            try await finishEnrollment(result, configuration: enrolledWith, signingKey: signingKey, fingerprint: fingerprint)
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
@@ -1060,11 +1061,12 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
 
     // Retire a staged file before dispatch and let the token leave scope before
     // proof or fallback. No enrolment state is written before the binding.
+    // Nil when there is no token, or only one that was already offered.
     private func managedClaim(
         source: BrewMDMEnrollmentConfiguration.TokenSource,
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
-    ) async throws -> any BrewMDMPendingEnrollment {
+    ) async throws -> (any BrewMDMPendingEnrollment)? {
         let token: Data?
         switch source {
         case .profile:
@@ -1073,7 +1075,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             token = try preauthorisationConsumer.consume()
             if let token { try preauthorisationConsumer.remove(token) }
         }
-        guard let token else { throw BrewMDMEnrollmentCustodyError.enrollmentFailed }
+        guard let token, offeredTokenDigests.insert(Data(SHA256.hash(data: token))).inserted else { return nil }
         return try await enrollmentStarter.beginManaged(
             configuration: configuration, signingKey: signingKey, token: token
         )
@@ -1084,10 +1086,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> EnrollmentResult? {
-        guard !attemptedManagedEnrollment else { return nil }
-        attemptedManagedEnrollment = true
         do {
-            let pending = try await managedClaim(source: source, configuration: configuration, signingKey: signingKey)
+            guard let pending = try await managedClaim(source: source, configuration: configuration, signingKey: signingKey)
+            else { return nil }
             try await pending.provePreapproval()
             return try await pending.complete()
         } catch is CancellationError {
@@ -1098,20 +1099,35 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    // The loop keeps one pending capability alive across every bounded retry.
+    /// The configuration to use for the next claim. A file or profile that changed while the Mac
+    /// waited is adopted. One that is gone or cannot be read now leaves the current one in place.
+    private func reread(
+        _ current: BrewMDMEnrollmentConfiguration
+    ) throws -> BrewMDMEnrollmentConfiguration {
+        guard let latest = try? readConfiguration(), latest != current else { return current }
+        if latest.enrollmentTokenSource == nil { try discardStagedToken() }
+        return latest
+    }
+
+    // The loop keeps one pending capability alive across every bounded retry. Each replacement
+    // claim reads the configuration again, so a token that arrives during the wait is used.
     private func enroll(
-        configuration: BrewMDMEnrollmentConfiguration,
+        configuration initial: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
-    ) async throws -> EnrollmentResult {
-        if let source = configuration.enrollmentTokenSource,
-           let result = try await managedEnrollment(source: source, configuration: configuration, signingKey: signingKey) {
-            return result
-        }
+    ) async throws -> (EnrollmentResult, BrewMDMEnrollmentConfiguration) {
+        var configuration = initial
+        var isFirstClaim = true
         var hasPresentedLocator = false
         // Consecutive enrolment errors in this run; the run's end resets it.
         var errorFailures = 0
         while true {
             try Task.checkCancellation()
+            if !isFirstClaim { configuration = try reread(configuration) }
+            isFirstClaim = false
+            if let source = configuration.enrollmentTokenSource,
+               let result = try await managedEnrollment(source: source, configuration: configuration, signingKey: signingKey) {
+                return (result, configuration)
+            }
             let pending: any BrewMDMPendingEnrollment
             do {
                 pending = try await enrollmentStarter.begin(
@@ -1193,7 +1209,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     break
                 }
 
-                return result
+                return (result, configuration)
             }
         }
     }
