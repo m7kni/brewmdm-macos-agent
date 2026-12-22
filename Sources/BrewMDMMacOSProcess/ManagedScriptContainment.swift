@@ -324,9 +324,10 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
         do {
             try await send(body)
         } catch is ScriptResultRejected {
-            // The server refused these exact bytes for good, for example a late
-            // result after the policy moved on. Resending them can never succeed
-            // and would hold back every later start. The recorded start stays.
+            // The server refused these exact bytes for good, for example a result
+            // that arrives after its signed entry expired. Resending them can
+            // never succeed and would hold back every later start. The recorded
+            // start stays.
         }
         let lease = try gate.acquire()
         defer { lease.release() }
