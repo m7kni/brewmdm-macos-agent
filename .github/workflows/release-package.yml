@@ -104,23 +104,44 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
       BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
-      # The join, the route drop and the hosts entry come first, because a hosted
-      # runner has no other way to reach OpenBao. They hold no signing material.
+      # The mask, the join, the route drop and the hosts entry come first, because a
+      # hosted runner has no other way to reach OpenBao. They hold no signing material.
       # The action always passes a bare --accept-routes, and the client refuses a
-      # flag given twice, so args must not repeat it: the second step turns routes
+      # flag given twice, so args must not repeat it: the step after it turns routes
       # off before anything else uses the network. On macOS the
       # tailscale action points the system resolver at the tailnet resolver
       # whenever MagicDNS is on, whatever --accept-dns says, and tag:gha may not
-      # reach the tailnet's own nameserver; so the third step hands DNS back to
+      # reach the tailnet's own nameserver; so the hosts step hands DNS back to
       # the runner's DHCP default (the image sets no static servers) and names
       # OpenBao alone, keeping GitHub, Apple notarisation and timestamping
       # resolvable. No cache: a signing job builds the pinned tailscale itself.
+      # The client id, the audience and the OpenBao address are identifiers, not
+      # credentials. They are secrets of the release-signing environment because
+      # the log of a public repository is public: GitHub masks a secret there, and
+      # prints a variable, an input's default or a literal. GitHub masks only the
+      # whole value, and on macOS the tailscale action prints the tailnet name, so
+      # the first step masks the bare host and that name before the join.
+      - name: Mask the private route
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BAO_ADDR" =~ ^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo '::error::the release-signing secret BAO_ADDR is missing or is not https://host'
+            exit 1
+          fi
+          openbao_host=${BAO_ADDR#https://}
+          echo "::add-mask::$openbao_host"
+          echo "::add-mask::${openbao_host#*.}"
+
       - name: Join the tailnet as a short-lived node
         timeout-minutes: 10
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
-          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
           args: --accept-dns=false --exit-node=
@@ -138,13 +159,16 @@ jobs:
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1
         shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         run: |
           set -euo pipefail
           sudo networksetup -setdnsservers Ethernet empty
           sudo networksetup -setsearchdomains Ethernet empty
           openbao_ip=$(tailscale ip -4 openbao)
           test -n "$openbao_ip"
-          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
           sudo dscacheutil -flushcache
           sudo killall -HUP mDNSResponder
 
@@ -154,9 +178,11 @@ jobs:
         # reason to spend the gate's 60-minute budget first.
         timeout-minutes: 1
         shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         run: |
           set -euo pipefail
-          openbao_host="openbao.saga-turtle.ts.net"
+          openbao_host=${BAO_ADDR#https://}
           openbao_url="https://$openbao_host/v1/sys/health"
           # The health endpoint is unauthenticated and the response body is
           # discarded. No signing material or other credential enters this
@@ -194,6 +220,7 @@ jobs:
         uses: rknightion/.github/.github/actions/broker-token@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
           permission-set: brewmdm-macos-agent-release-deploy-key-preflight
+          bao-addr: ${{ secrets.BAO_ADDR }}
           join-tailnet: "false"
 
       - name: Verify private dependency deploy-key registrations
@@ -429,14 +456,15 @@ jobs:
         # code. Minimising that window is worth a slower failure.
         #
         # join-tailnet is false because the job joined the tailnet in its first
-        # step and named openbao.saga-turtle.ts.net in the hosts file.
+        # step and named OpenBao in the hosts file.
         #
         # A failure here is infrastructure - OpenBao down or sealed, or the
         # tailnet - not the commit.
-        uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
+        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
           role: brewmdm-macos-agent
           path: brewmdm/macos-agent
+          bao-addr: ${{ secrets.BAO_ADDR }}
           join-tailnet: "false"
 
       # The production endpoint-update release key lives in its own path, with
@@ -450,20 +478,22 @@ jobs:
       # the key selection below, because the variable is then unset under set -u.
       - name: Read the production endpoint-update release key from OpenBao
         if: inputs.build_variant == 'production'
-        uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
+        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
           role: brewmdm-macos-agent-production
           path: brewmdm/macos-agent-production
+          bao-addr: ${{ secrets.BAO_ADDR }}
           join-tailnet: "false"
 
       # The test endpoint-update release key is split the same way, so a role that
       # may read the shared Apple material never receives either update key.
       - name: Read the test endpoint-update release key from OpenBao
         if: inputs.build_variant == 'test'
-        uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
+        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
           role: brewmdm-macos-agent-update-test
           path: brewmdm/macos-agent-update-test
+          bao-addr: ${{ secrets.BAO_ADDR }}
           join-tailnet: "false"
 
       - name: Install protected signing material
@@ -698,16 +728,31 @@ jobs:
     environment: release-signing
     runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the tailnet join (10 minutes), route drop and
-    # hosts entry (1 minute each) step limits, then checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), the mask, route
+    # drop and hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
+      - name: Mask the private route
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BAO_ADDR" =~ ^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo '::error::the release-signing secret BAO_ADDR is missing or is not https://host'
+            exit 1
+          fi
+          openbao_host=${BAO_ADDR#https://}
+          echo "::add-mask::$openbao_host"
+          echo "::add-mask::${openbao_host#*.}"
+
       - name: Join the tailnet as a short-lived node
         timeout-minutes: 10
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
-          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
           args: --accept-dns=false --exit-node=
@@ -725,13 +770,16 @@ jobs:
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1
         shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         run: |
           set -euo pipefail
           sudo networksetup -setdnsservers Ethernet empty
           sudo networksetup -setsearchdomains Ethernet empty
           openbao_ip=$(tailscale ip -4 openbao)
           test -n "$openbao_ip"
-          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
           sudo dscacheutil -flushcache
           sudo killall -HUP mDNSResponder
 
