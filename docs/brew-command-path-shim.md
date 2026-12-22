@@ -39,6 +39,15 @@ account), and runs it through the containment executor as the service account:
   `tap`, `untap`, `cleanup`, `autoremove`, `link`, `unlink`, `pin`, `unpin`,
   `migrate`, `postinstall`, `fetch`, `update-reset`, `services`) and options
   are refused.
+- `bundle` (or `bundle install`) installs from a Brewfile. The CLI reads the
+  file as you, without running it as Ruby, and sends each formula as the same
+  request as `brew install`, or `upgrade` for an outdated one unless you pass
+  `--no-upgrade`. A refused formula is named with the reason and the others
+  still install. An installed cask is left alone and a missing one is refused.
+  Other entry types, taps included, and lines inside Ruby blocks or conditions
+  are named and skipped. Options on an entry are not applied, and a formula
+  with `args` is refused. `--file`, `--global` and `--upgrade` work; other
+  `bundle` subcommands are refused.
 
 In Settings, **Homebrew** > **Allow local Homebrew changes** is on by
 default. Turning it off blocks local writes once the Mac applies the signed
@@ -58,8 +67,8 @@ with its automatic update and package data refresh turned off. A working
 policy allows a change.
 
 `doctor` is refused because its advice assumes your account owns the prefix;
-use `brewmdm doctor`. `bundle` and `exec` are refused because they can install
-packages outside the policy.
+use `brewmdm doctor`. `exec` is refused because it can install packages outside
+the policy.
 
 ### Troubleshoot local `brew` commands
 
