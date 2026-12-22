@@ -14,8 +14,6 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let approvalOrigin: EnrollmentApprovalOrigin?
     package let proposedDeviceName: String
     package let proposedPlacement: String?
-    package let instanceId: String?
-    package let authorizationId: String?
     package enum TokenSource: String, Sendable { case profile, file }
     package let enrollmentTokenSource: TokenSource?
 
@@ -24,16 +22,12 @@ package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
         approvalOrigin: EnrollmentApprovalOrigin? = nil,
         proposedDeviceName: String,
         proposedPlacement: String?,
-        instanceId: String? = nil,
-        authorizationId: String? = nil,
         enrollmentTokenSource: TokenSource? = nil
     ) {
         self.origin = origin
         self.approvalOrigin = approvalOrigin
         self.proposedDeviceName = proposedDeviceName
         self.proposedPlacement = proposedPlacement
-        self.instanceId = instanceId
-        self.authorizationId = authorizationId
         self.enrollmentTokenSource = enrollmentTokenSource
     }
 }
@@ -152,9 +146,11 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
             let interactiveKeys: Set<String> = [
                 "origin", "proposedDeviceName", "proposedPlacement",
             ]
-            let preauthorisedKeys = interactiveKeys.union(["instanceId", "authorizationId"])
-            // Optional in both forms: a preauthorised claim carries no verification
-            // URI, but its fallback is an interactive claim, which does.
+            // Written by the setup for the retired one-use flow. An enrolled Mac may still
+            // have them, so they are checked, ignored and read as a staged token file.
+            let retiredKeys = interactiveKeys.union(["instanceId", "authorizationId"])
+            // Optional in every form: a token claim carries no verification URI, but its
+            // fallback is an interactive claim, which does.
             let keys = Set(fields.keys).subtracting(["approvalOrigin"])
             let tokenSource: BrewMDMEnrollmentConfiguration.TokenSource?
             if keys == interactiveKeys.union(["enrollmentTokenSource"]) {
@@ -162,10 +158,17 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                       let parsed = BrewMDMEnrollmentConfiguration.TokenSource(rawValue: source)
                 else { throw BrewMDMEnrollmentConfigurationError.invalid }
                 tokenSource = parsed
+            } else if keys == retiredKeys {
+                guard case let .string(instance)? = fields["instanceId"],
+                      case let .string(authorization)? = fields["authorizationId"],
+                      EnrollmentTransportCanonicalUUID.validate(instance),
+                      EnrollmentTransportCanonicalUUID.validate(authorization)
+                else { throw BrewMDMEnrollmentConfigurationError.invalid }
+                tokenSource = .file
             } else {
                 tokenSource = nil
             }
-            guard keys == interactiveKeys || keys == preauthorisedKeys || tokenSource != nil,
+            guard keys == interactiveKeys || tokenSource != nil,
                   case let .string(originText)? = fields["origin"],
                   case let .string(proposedDeviceName)? = fields["proposedDeviceName"],
                   let originURL = URL(string: originText),
@@ -204,30 +207,11 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
                 throw BrewMDMEnrollmentConfigurationError.invalid
             }
 
-            let instanceId: String?
-            let authorizationId: String?
-            if keys == preauthorisedKeys {
-                guard case let .string(instance)? = fields["instanceId"],
-                      case let .string(authorization)? = fields["authorizationId"],
-                      EnrollmentTransportCanonicalUUID.validate(instance),
-                      EnrollmentTransportCanonicalUUID.validate(authorization)
-                else {
-                    throw BrewMDMEnrollmentConfigurationError.invalid
-                }
-                instanceId = instance
-                authorizationId = authorization
-            } else {
-                instanceId = nil
-                authorizationId = nil
-            }
-
             return try BrewMDMEnrollmentConfiguration(
                 origin: EnrollmentOrigin(originURL),
                 approvalOrigin: approvalOrigin,
                 proposedDeviceName: proposedDeviceName,
                 proposedPlacement: proposedPlacement,
-                instanceId: instanceId,
-                authorizationId: authorizationId,
                 enrollmentTokenSource: tokenSource
             )
         } catch let error as BrewMDMEnrollmentConfigurationError {

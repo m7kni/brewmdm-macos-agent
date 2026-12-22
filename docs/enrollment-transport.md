@@ -1,7 +1,7 @@
 # Enrollment transport
 
-`BrewMDMEnrollmentTransport` implements interactive and preauthorised device
-enrolment. The interactive client creates an in-memory pending claim, proves
+`BrewMDMEnrollmentTransport` implements device enrolment by an enrolment token
+and by interactive approval. The interactive client creates an in-memory pending claim, proves
 possession of the proposed device key and completes the owner-approved flow.
 The library does not provide a CLI, browser UI, owner approval, installer,
 daemon or polling loop.
@@ -48,9 +48,8 @@ which may need a different origin when the agent API is served on a separate dev
 ```
 
 - The value is one bare canonical HTTPS origin, in the protocol's canonical-origin grammar. `null`, any other
-  value, a duplicate or an unknown key refuses the whole configuration. It is accepted in both the
-  interactive and the preauthorised form, because a refused preauthorised enrolment falls back to an
-  interactive claim.
+  value, a duplicate or an unknown key refuses the whole configuration. It is accepted with
+  and without an enrolment token, because a refused token falls back to an interactive claim.
 - With the key, a claim's verification URI must be exactly
   `<approvalOrigin>/activate-device?code=<locator>`, compared byte for byte. The API origin is then refused, unless it is the same origin.
 - Without the key, the verification URI is checked against the API origin as before.
@@ -86,20 +85,18 @@ Only a bare HTTPS origin is accepted.
 [`URLSessionEnrollmentHTTPTransport`](../Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
 constructs the fixed claim, challenge and completion paths. For
 [managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon
-uses the enrolment token only in claim initiation, whether the token is for one
-Mac or many. The device signs the
-key-possession proof and the enrolment commitment as usual. There is no
-prepare, journal or reconciliation for this flow. A failed attempt falls back
-to a new interactive claim, never to an approved session.
+uses the enrolment token only in claim initiation. A token for one Mac and a
+token for many use the same path. The device signs the key-possession proof and
+the enrolment commitment as usual, and the agent verifies no signed server
+response before the claim. The daemon keeps no enrolment state on disk until the
+Mac is bound. A failed attempt falls back to a new interactive claim, never to
+an approved session.
 
-The signed prepare flow is separate. The daemon uses it only when the
-configuration file contains `instanceId` and `authorizationId`, and it needs a
-server that holds a response-signing key the agent trusts. Do not use it to
-deliver an enrolment token; use managed enrolment. In this flow the transport
-sends prepare requests for first use or recovery to
-`/agent/v1/enrollment/preauthorized/prepare`. If prepare reports a consumed
-binding, the preauthorised client can query its disposition at
-`/agent/v1/enrollment/preauthorized/reconcile`.
+A configuration file from an older setup may still contain `instanceId` and
+`authorizationId`. The daemon checks their form, ignores their values and reads
+the file as if it had `"enrollmentTokenSource": "file"`. Do not write these keys
+in a new file. The installer deletes the enrolment records that older agents
+left in `/private/var/db/brewmdm-preauthorisation`.
 
 The transport uses an ephemeral `URLSession` with no cache, cookies, shared
 credential storage or redirects. Requests and incrementally captured responses
@@ -117,7 +114,6 @@ or diagnostics.
 ## Explicitly deferred
 
 Interactive pending claim state is intentionally abandoned on process exit.
-Preauthorised recovery is a separate flow, not a way to resume an interactive
-claim secret. Durable sessions, reporting cadence and queueing,
+A token claim is abandoned in the same way. Durable sessions, reporting cadence and queueing,
 package-operation authority, release signing, notarisation and distribution
 remain separate contracts.

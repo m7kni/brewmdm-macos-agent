@@ -21,8 +21,6 @@ struct ManagedEnrollmentConfigurationTests {
         #expect(full.proposedDeviceName == "Build Mac SERIAL0001")
         #expect(full.proposedPlacement == nil)
         #expect(full.enrollmentTokenSource == .profile)
-        #expect(full.instanceId == nil)
-        #expect(full.authorizationId == nil)
 
         let originOnly = try managedReader(.dictionary(["origin": "https://brewmdm.uk"])).read()
         #expect(originOnly.origin.url.absoluteString == "https://brewmdm.uk")

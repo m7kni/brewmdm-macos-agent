@@ -8,10 +8,6 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
   private static let selectionPath = "/agent/v1/enrollment/reader-selection"
   private static let challengesPath = "/agent/v1/enrollment/challenges"
   private static let completionPath = "/agent/v1/enrollment/complete"
-  private static let preauthorisedPreparePath =
-    "/agent/v1/enrollment/preauthorized/prepare"
-  private static let preauthorisedReconcilePath =
-    "/agent/v1/enrollment/preauthorized/reconcile"
   private static let bodyLimit = DeviceAuthenticationV2Limits.enrollmentIngressBytes
 
   private let baseOrigin: URL
@@ -55,18 +51,6 @@ struct URLSessionEnrollmentHTTPTransport: EnrollmentHTTPTransport {
 
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
     try await send(body: body, path: Self.claimsPath, claimAuthority: nil, idempotencyKey: nil)
-  }
-
-  func preparePreauthorisedEnrollment(
-    body: Data,
-    reconcile: Bool
-  ) async throws -> EnrollmentHTTPResponse {
-    try await send(
-      body: body,
-      path: reconcile ? Self.preauthorisedReconcilePath : Self.preauthorisedPreparePath,
-      claimAuthority: nil,
-      idempotencyKey: nil
-    )
   }
 
   func provePreapproval(

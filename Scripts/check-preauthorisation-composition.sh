@@ -20,13 +20,10 @@ grep -Eq '^[[:space:]]*preauthorisationConsumer: DarwinBrewMDMPreauthorisationCo
     || fail 'daemon consumer missing'
 if grep -Fq 'BrewMDMAbsentPreauthorisationConsumer(' "$2"; then fail 'daemon uses absent consumer'; fi
 
-grep -Eq '^[[:space:]]*let prepareBindingStore = DarwinBrewMDMPreauthorisedPrepareBindingStore\(' "$3" \
-    && grep -Eq '^[[:space:]]*responseTrust = DarwinBrewMDMEnrollmentResponseTrustStore\(' "$3" \
-    && awk '/^[[:space:]]*prepareSigner: BrewMDMPreauthorisedPrepareSigner\(/{signer=1}
-            signer && /^[[:space:]]*bindingStore: prepareBindingStore,/{binding=1}
-            signer && /^[[:space:]]*epochProvider: responseTrust,/{epochs=1}
-            signer && /^[[:space:]]*\),/{signer=0}
-            END{exit !(binding && epochs)}' "$3" \
-    || fail 'root helper signed prepare custody missing'
+# The helper signs for the device identity only. It builds no enrolment request
+# and holds no enrolment trust or custody record.
+if grep -Eqi 'prepareSigner|prepareVerifier|prepareBinding|responseTrust|preauthorised' "$3"; then
+    fail 'root helper has enrolment custody'
+fi
 
 echo 'pre-authorisation composition policy passed'

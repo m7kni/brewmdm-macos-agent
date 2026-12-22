@@ -136,8 +136,8 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
         return "A recent interactive enrollment request returned 404 at the configured device origin, "
             + "which is separate from the browser approval origin. "
             + "If your deployment does not allow interactive enrollment on the device origin, ask your administrator "
-            + "to provision this Mac with a single-use pre-authorisation using the protected-file setup flow "
-            + "in the Mode 1 integration kit. Otherwise, ask them to check the device origin and enrollment route."
+            + "to give this Mac an enrolment token, in a protected file or a configuration profile, as the "
+            + "Mode 1 integration kit describes. Otherwise, ask them to check the device origin and enrollment route."
     }
 
     /// Keeps only the closed log vocabulary emitted by the agent logger. The daemon already redacts the

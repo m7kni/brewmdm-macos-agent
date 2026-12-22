@@ -14,35 +14,6 @@ import Testing
 @testable import BrewMDMEnrollmentTransport
 @testable import BrewMDMReportingTransport
 
-private struct UndispatchedPrepareTransport: EnrollmentHTTPTransport {
-    func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
-        try unexpectedDispatch()
-    }
-
-    func createClaim(body _: Data) async throws -> EnrollmentHTTPResponse { try unexpectedDispatch() }
-
-    func provePreapproval(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
-        -> EnrollmentHTTPResponse {
-        try unexpectedDispatch()
-    }
-
-    func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws
-        -> EnrollmentHTTPResponse {
-        try unexpectedDispatch()
-    }
-
-    func completeEnrollment(
-        body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String
-    ) async throws -> EnrollmentHTTPResponse {
-        try unexpectedDispatch()
-    }
-
-    private func unexpectedDispatch() throws -> EnrollmentHTTPResponse {
-        Issue.record("An unsigned prepare must not dispatch an HTTP request")
-        throw EnrollmentHTTPTransportError.invalidRequest
-    }
-}
-
 private struct InteractiveClaimResponseFixture: BrewMDMEnrollmentStarting, EnrollmentHTTPTransport {
     let statusCode: Int
 
@@ -90,16 +61,6 @@ private struct InteractiveClaimResponseFixture: BrewMDMEnrollmentStarting, Enrol
         throw EnrollmentHTTPTransportError.invalidRequest
     }
 }
-
-private struct UndispatchedPrepareJournal: PreauthorisedEnrollmentTransitionRecording {
-    func commit(_: PreauthorisedEnrollmentTransitionRecord) throws {
-        Issue.record("An unsigned prepare must not commit a dispatch record")
-        throw EnrollmentTransportError.terminal
-    }
-}
-
-/// Halves each backoff ceiling so tests see a deterministic, visibly jittered wait.
-private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
 
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
@@ -325,59 +286,6 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(try Data(contentsOf: legacyFixture.legacyV3URL) == legacyBytes)
         #expect(FileManager.default.fileExists(atPath: legacyFixture.v4URL.path))
         #expect(await custodian.hasActiveSession())
-    }
-
-    @Test("pre-authorised helper refusals and XPC failures are distinguished before dispatch", arguments: [
-        (BrewMDMRootHelperDeviceIdentityClientError.custodyUnavailable, "custody-unavailable"),
-        (BrewMDMRootHelperDeviceIdentityClientError.signingFailed, "signing-failed"),
-        (BrewMDMRootHelperDeviceIdentityClientError.denied, "denied"),
-        (BrewMDMRootHelperDeviceIdentityClientError.invalidRequest, "invalid-request"),
-        (
-            BrewMDMRootHelperDeviceIdentityClientError.connectionUnavailable,
-            "unavailable error-type=root-helper-connection-unavailable"
-        ),
-        (
-            BrewMDMRootHelperDeviceIdentityClientError.replyMismatch,
-            "invalid-response error-type=root-helper-reply-mismatch"
-        ),
-        (
-            BrewMDMRootHelperDeviceIdentityClientError.invalidReply,
-            "invalid-response error-type=root-helper-invalid-reply"
-        ),
-    ])
-    func logsHelperPrepareRefusalBeforeDispatch(
-        _ failure: BrewMDMRootHelperDeviceIdentityClientError, _ diagnostic: String
-    ) async {
-        let logger = EndpointLogRecorder()
-        let authorizer = ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(
-            logger: logger,
-            prepareSign: { request in
-                #expect(request.mode == .first)
-                throw failure
-            }
-        )
-        let client = PreauthorisedDeviceEnrollmentClient(
-            signingKey: SigningKeyFixture(),
-            authorizer: authorizer,
-            transport: UndispatchedPrepareTransport(),
-            platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
-            unixSeconds: { 0 },
-            idempotencyKey: { "synthetic-idempotency-key" },
-            transitionRecorder: UndispatchedPrepareJournal()
-        )
-
-        await #expect(throws: EnrollmentTransportError.terminal) {
-            try await client.begin(
-                instanceId: "11111111-1111-4111-8111-111111111111",
-                authorizationId: "22222222-2222-4222-8222-222222222222",
-                proposedDeviceName: "Synthetic diagnostic device",
-                proposedPlacement: nil,
-                capability: Data(repeating: 0x41, count: 32)
-            )
-        }
-        let expected = "daemon event=enrollment-refused stage=prepare-sign cause=\(diagnostic)"
-        let logged = logger.records.map { "\($0.component.rawValue) \($0.message)" }
-        #expect(logged == [expected], "Missing bounded prepare-sign diagnostic: \(expected)")
     }
 
     @Test(
@@ -973,34 +881,6 @@ struct BrewMDMEnrollmentCustodianTests {
         try await custodian.establishSession()
 
         #expect(sleeps.withLock { $0 } == [5, 10, 20, 5])
-    }
-
-    @Test("an existing binding retains preauthorised helper custody")
-    func existingBindingDoesNotReleasePreauthorisedHelper() async throws {
-        let signingKey = SigningKeyFixture()
-        let starter = EnrollmentStarterFixture([])
-        let preauthorised = BrewMDMEnrollmentConfiguration(
-            origin: try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!),
-            proposedDeviceName: "Build Mac",
-            proposedPlacement: "engineering/macos",
-            instanceId: instanceID,
-            authorizationId: "22222222-2222-4222-8222-222222222222"
-        )
-        let custodian = BrewMDMEnrollmentCustodian(
-            configurationReader: ConfigurationReaderFixture(preauthorised),
-            keyProvider: KeyProviderFixture(signingKey),
-            enrollmentStarter: starter,
-            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
-            sessionMinter: SessionMinterFixture(credential: try credential(0x55)),
-            statusUpdater: StatusUpdaterFixture(),
-            sleep: { _ in }
-        )
-
-        try await custodian.establishSession()
-
-        #expect(starter.beginCount == 0)
-        #expect(starter.releaseCount == 0)
-        #expect(await custodian.hasActiveSession())
     }
 
     @Test("established session remains leased until policy bootstrap releases it")
@@ -2673,11 +2553,9 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
     private let lock = NSLock()
     private var capabilities: [any BrewMDMPendingEnrollment]
     private var count = 0
-    private var releases = 0
 
     init(_ capabilities: [any BrewMDMPendingEnrollment]) { self.capabilities = capabilities }
     var beginCount: Int { lock.withLock { count } }
-    var releaseCount: Int { lock.withLock { releases } }
 
     func begin(
         configuration: BrewMDMEnrollmentConfiguration,
@@ -2688,10 +2566,6 @@ private final class EnrollmentStarterFixture: BrewMDMEnrollmentStarting, @unchec
             guard !capabilities.isEmpty else { throw EnrollmentTransportError.terminal }
             return capabilities.removeFirst()
         }
-    }
-
-    func releasePreauthorisedBindingAfterTerminal() async throws {
-        lock.withLock { releases += 1 }
     }
 }
 

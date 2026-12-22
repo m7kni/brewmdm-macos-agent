@@ -1,5 +1,4 @@
 import BrewMDMXPC
-import BrewMDMBuild
 import BrewMDMDiagnostics
 import BrewMDMLogging
 import BrewMDMProtocol
@@ -132,46 +131,12 @@ enum BrewMDMRootHelperMain {
                     ))
                 }
             )
-            let responseTrust: DarwinBrewMDMEnrollmentResponseTrustStore
-            switch BrewMDMAgentBuild.variant {
-            case .production:
-                responseTrust = DarwinBrewMDMEnrollmentResponseTrustStore(
-                    packageRoots: BrewMDMPackagedEnrollmentResponseSigningRoots.production,
-                    eligibility: "production",
-                    serviceAccountGroup: account.groupIdentifier
-                )
-            case .test:
-                #if BREWMDM_BUILD_VARIANT_TEST
-                responseTrust = DarwinBrewMDMEnrollmentResponseTrustStore(
-                    packageRoots: BrewMDMPackagedEnrollmentResponseSigningRoots.test,
-                    eligibility: "test-only",
-                    serviceAccountGroup: account.groupIdentifier
-                )
-                #else
-                preconditionFailure("test variant root helper compiled without test trust")
-                #endif
-            }
-            let outstandingResponse = BrewMDMPreauthorisedOutstandingResponse()
-            let prepareBindingStore = DarwinBrewMDMPreauthorisedPrepareBindingStore(
-                serviceAccountGroup: account.groupIdentifier
-            )
             let deviceIdentityService = BrewMDMRootHelperDeviceIdentityService(
                 authorizer: BrewMDMClosedDeviceIdentityAuthorizer(
                     expectedUserIdentifier: account.userIdentifier,
                     expectedGroupIdentifier: account.groupIdentifier
                 ),
                 custody: deviceIdentityCustody,
-                prepareSigner: BrewMDMPreauthorisedPrepareSigner(
-                    custody: deviceIdentityCustody,
-                    bindingStore: prepareBindingStore,
-                    epochProvider: responseTrust,
-                    outstandingResponse: outstandingResponse
-                ),
-                prepareVerifier: BrewMDMPreauthorisedResponseVerifier(
-                    trust: responseTrust,
-                    outstanding: outstandingResponse,
-                    bindingStore: prepareBindingStore
-                ),
                 logger: logger
             )
             let deviceIdentityListener = BrewMDMRootHelperListener(

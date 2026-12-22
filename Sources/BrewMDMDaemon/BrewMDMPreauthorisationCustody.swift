@@ -177,190 +177,6 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
     }
 }
 
-package enum BrewMDMPreauthorisedTransitionJournalFaultPoint: String, CaseIterable, Sendable {
-    case beforeRecordFsync
-    case afterRecordFsync
-    case afterRenameBeforeDirectoryFsync
-}
-
-package struct DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls: Sendable {
-    let shouldInterrupt: @Sendable (BrewMDMPreauthorisedTransitionJournalFaultPoint) -> Bool
-
-    package static let live = Self(shouldInterrupt: { _ in false })
-
-    package init(
-        shouldInterrupt: @escaping @Sendable (
-            BrewMDMPreauthorisedTransitionJournalFaultPoint
-        ) -> Bool
-    ) {
-        self.shouldInterrupt = shouldInterrupt
-    }
-}
-
-package final class DarwinBrewMDMPreauthorisedTransitionJournal:
-    PreauthorisedEnrollmentTransitionRecording, @unchecked Sendable
-{
-    package static let productionPath =
-        "\(BrewMDMPreauthorisedCustodyLayout.directory)/\(BrewMDMPreauthorisedCustodyLayout.transitionName)"
-    private let path: String
-    private let parentOwner: uid_t
-    private let parentGroup: gid_t
-    private let parentMode: mode_t
-    private let fileOwner: uid_t
-    private let fileGroup: gid_t
-    private let calls: DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls
-    private let lock = NSLock()
-
-    package init() {
-        let account = getpwnam("brewmdm")?.pointee
-        path = Self.productionPath
-        parentOwner = 0
-        parentGroup = account?.pw_gid ?? gid_t.max
-        parentMode = DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode
-        fileOwner = account?.pw_uid ?? uid_t.max
-        fileGroup = account?.pw_gid ?? gid_t.max
-        calls = .live
-    }
-
-    package init(
-        testPath: String,
-        parentOwner: uid_t,
-        parentGroup: gid_t,
-        parentMode: mode_t,
-        fileOwner: uid_t,
-        fileGroup: gid_t,
-        calls: DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls = .live
-    ) {
-        path = testPath
-        self.parentOwner = parentOwner
-        self.parentGroup = parentGroup
-        self.parentMode = parentMode
-        self.fileOwner = fileOwner
-        self.fileGroup = fileGroup
-        self.calls = calls
-    }
-
-    package func commit(_ record: PreauthorisedEnrollmentTransitionRecord) throws {
-        try lock.withLock {
-            guard !record.canonicalPayload.contains(Data("\"preAuthorization\"".utf8)) else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-            let data = try JSONSerialization.data(withJSONObject: [
-                "payload": record.canonicalPayload.base64EncodedString(),
-                "phase": record.phase.rawValue,
-                "version": 1,
-            ], options: [.sortedKeys, .withoutEscapingSlashes])
-            guard data.count <= 65_536 else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-            let (parentPath, name) = splitCustodyPath(path)
-            let parent = try openCustodyDirectory(parentPath)
-            defer { _ = close(parent) }
-            try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
-            let temporary = ".\(name).tmp.\(UUID().uuidString)"
-            let descriptor = openat(
-                parent,
-                temporary,
-                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-                0o600
-            )
-            guard descriptor >= 0 else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-            var renamed = false
-            defer {
-                _ = close(descriptor)
-                if !renamed { _ = unlinkat(parent, temporary, 0) }
-            }
-            guard fchown(descriptor, fileOwner, fileGroup) == 0,
-                  fchmod(descriptor, 0o600) == 0,
-                  writeAll(Array(data), to: descriptor),
-                  !calls.shouldInterrupt(.beforeRecordFsync),
-                  fsync(descriptor) == 0,
-                  !calls.shouldInterrupt(.afterRecordFsync),
-                  renameat(parent, temporary, parent, name) == 0
-            else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
-            renamed = true
-            guard !calls.shouldInterrupt(.afterRenameBeforeDirectoryFsync), fsync(parent) == 0 else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-        }
-    }
-
-    package func read() throws -> PreauthorisedEnrollmentTransitionRecord? {
-        try lock.withLock {
-            let (parentPath, name) = splitCustodyPath(path)
-            let parent: Int32
-            do {
-                parent = try openCustodyDirectory(parentPath)
-            } catch BrewMDMPreauthorisationCustodyError.absent {
-                return nil
-            }
-            defer { _ = close(parent) }
-            let descriptor = openat(
-                parent,
-                name,
-                O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-            )
-            guard descriptor >= 0 else {
-                if errno == ENOENT { return nil }
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-            defer { _ = close(descriptor) }
-            // An absent record reads as absent on any home layout; the parent is
-            // validated only once a record exists to be trusted.
-            try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
-            var status = stat()
-            guard fstat(descriptor, &status) == 0,
-                  (status.st_mode & S_IFMT) == S_IFREG,
-                  status.st_uid == fileOwner,
-                  status.st_gid == fileGroup,
-                  (status.st_mode & 0o7777) == 0o600,
-                  status.st_nlink == 1,
-                  status.st_size > 0,
-                  status.st_size <= 65_536
-            else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
-            var bytes = [UInt8](repeating: 0, count: Int(status.st_size))
-            var offset = 0
-            while offset < bytes.count {
-                let remaining = bytes.count - offset
-                let count = bytes.withUnsafeMutableBytes {
-                    Darwin.read(descriptor, $0.baseAddress!.advanced(by: offset), remaining)
-                }
-                if count > 0 { offset += count; continue }
-                if count < 0, errno == EINTR { continue }
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-            guard let value = try JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
-                  value.count == 3,
-                  (value["version"] as? NSNumber)?.intValue == 1,
-                  let phaseRaw = value["phase"] as? String,
-                  let phase = PreauthorisedEnrollmentTransitionPhase(rawValue: phaseRaw),
-                  let payloadText = value["payload"] as? String,
-                  let payload = Data(base64Encoded: payloadText)
-            else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
-            return try PreauthorisedEnrollmentTransitionRecord(
-                phase: phase,
-                canonicalPayload: payload
-            )
-        }
-    }
-
-    package func removeAfterTerminal() throws {
-        try lock.withLock {
-            let (parentPath, name) = splitCustodyPath(path)
-            let parent = try openCustodyDirectory(parentPath)
-            defer { _ = close(parent) }
-            try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
-            guard unlinkat(parent, name, 0) == 0 || errno == ENOENT,
-                  fsync(parent) == 0
-            else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-        }
-    }
-}
-
 package struct DarwinBrewMDMPreauthorisationHandoff {
     package static let stagingPath =
         "/private/var/db/brewmdm-bootstrap/pre-authorisation.v1"
@@ -429,7 +245,9 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         guard targetParentGroup != gid_t.max, targetOwner != uid_t.max else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
-        try ensureTargetDirectory()
+        let custody = try openTargetDirectory()
+        defer { _ = close(custody) }
+        Self.dropRetiredRecords(custody)
         do {
             try transferIfPresent()
         } catch BrewMDMPreauthorisationCustodyError.unsafeRecord {
@@ -456,13 +274,40 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         }
     }
 
+    /// Remove what the retired one-use flow left behind. Nothing reads these files, so a
+    /// failure must not stop an otherwise valid install. The next install tries again.
+    private static func dropRetiredRecords(_ descriptor: Int32) {
+        guard let names = try? entryNames(descriptor) else { return }
+        for name in names where isRecord(name, of: BrewMDMPreauthorisedCustodyLayout.retiredNames) {
+            _ = unlinkat(descriptor, name, 0)
+        }
+        _ = fsync(descriptor)
+    }
+
     private func removeCustodyRecords(_ descriptor: Int32) throws {
-        typealias Layout = BrewMDMPreauthorisedCustodyLayout
-        let records: Set<String> = [
-            Layout.capabilityName, Layout.transitionName, Layout.prepareBindingName,
-            Layout.prepareLockName, Layout.zeroUseTerminalName, Layout.responseTrustName, Layout.responseTrustLockName,
-        ]
-        let temporaryPrefixes = records.map { ".\($0).tmp." }
+        let records = BrewMDMPreauthorisedCustodyLayout.retiredNames
+            .union([BrewMDMPreauthorisedCustodyLayout.capabilityName])
+        let names = try Self.entryNames(descriptor)
+        guard names.allSatisfy({ Self.isRecord($0, of: records) }) else {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        for name in names {
+            guard unlinkat(descriptor, name, 0) == 0 || errno == ENOENT else {
+                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+            }
+        }
+        guard fsync(descriptor) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+    }
+
+    /// Whether `name` is one of `records` or a temporary file for one of them.
+    private static func isRecord(_ name: String, of records: Set<String>) -> Bool {
+        records.contains(name) || records.contains { record in
+            let prefix = ".\(record).tmp."
+            return name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+        }
+    }
+
+    private static func entryNames(_ descriptor: Int32) throws -> [String] {
         let copy = dup(descriptor)
         guard copy >= 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
         guard let entries = fdopendir(copy) else {
@@ -484,29 +329,27 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
                 }
             }
             if name == "." || name == ".." { continue }
-            guard let name, records.contains(name) || temporaryPrefixes.contains(where: {
-                name.hasPrefix($0) && UUID(uuidString: String(name.dropFirst($0.count))) != nil
-            }) else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+            guard let name else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
             names.append(name)
         }
-        for name in names {
-            guard unlinkat(descriptor, name, 0) == 0 || errno == ENOENT else {
-                throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-            }
-        }
-        guard fsync(descriptor) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        return names
     }
 
-    private func ensureTargetDirectory() throws {
+    /// Opens the custody directory, creating it first when it is absent. The caller closes it.
+    private func openTargetDirectory() throws -> Int32 {
         let (directory, _) = splitCustodyPath(targetPath)
         let (base, name) = splitCustodyPath(directory)
         let parent = try openInstallBase(base)
         defer { _ = close(parent) }
         let existing = openCustodyDirectoryEntry(parent, name)
         if existing >= 0 {
-            defer { _ = close(existing) }
-            try validateDirectory(existing, owner: targetParentOwner, group: targetParentGroup, mode: targetParentMode)
-            return
+            do {
+                try validateDirectory(existing, owner: targetParentOwner, group: targetParentGroup, mode: targetParentMode)
+            } catch {
+                _ = close(existing)
+                throw error
+            }
+            return existing
         }
         guard errno == ENOENT else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
 
@@ -518,7 +361,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         defer { _ = unlinkat(parent, temporary, AT_REMOVEDIR) }
         let created = openCustodyDirectoryEntry(parent, temporary)
         guard created >= 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
-        defer { _ = close(created) }
+        var published = false
+        defer { if !published { _ = close(created) } }
         guard fchown(created, targetParentOwner, targetParentGroup) == 0,
               fchmod(created, targetParentMode) == 0, fsync(created) == 0 else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
@@ -528,6 +372,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
               fsync(parent) == 0 else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
+        published = true
+        return created
     }
 
     private func openInstallBase(_ path: String) throws -> Int32 {
