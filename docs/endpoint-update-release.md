@@ -218,9 +218,12 @@ On 2026-08-23, a release and a CI build ran on the same physical Mac. The
 release stalled at the SwiftPM mutex and timed out after 90 minutes, which
 GitHub reported as `cancelled`.
 
-The `protected-package-build` group serialises releases. CI cancels superseded
-runs for the same pull request. The groups are separate: neither prevents CI
-from running alongside a release.
+The `protected-package-build` group serialises releases. Both release jobs have a
+job-wide timeout so that a stalled run frees the group: 90 minutes for the package
+and 15 minutes for the production signing preflight.
+
+CI cancels superseded runs for the same pull request. The groups are separate:
+neither prevents CI from running alongside a release.
 
 Check GitHub Actions for running or queued macOS CI and releases before
 dispatching. Dispatch only when both are idle, and do not push to this
