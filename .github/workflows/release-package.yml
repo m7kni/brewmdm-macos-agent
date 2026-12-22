@@ -86,7 +86,7 @@ jobs:
     # Apple notarization can remain queued for longer than 45 minutes even
     # after a successful signed upload. Leave enough time for the waiter to
     # receive the terminal result, staple, and upload the protected artifact.
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       BREWMDM_APPLICATION_SIGNING_IDENTITY: 6CFC85F26110798A6C6F16AABA6D1797C4B90D2D
       BREWMDM_SIGNING_IDENTITY: A85FC6317C7A95C3941AB09E952B59409D034873
@@ -104,11 +104,14 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
       BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
-      # The join and the hosts entry come first, because a hosted runner has no
-      # other way to reach OpenBao. They hold no signing material. On macOS the
+      # The join, the route drop and the hosts entry come first, because a hosted
+      # runner has no other way to reach OpenBao. They hold no signing material.
+      # The action always passes a bare --accept-routes, and the client refuses a
+      # flag given twice, so args must not repeat it: the second step turns routes
+      # off before anything else uses the network. On macOS the
       # tailscale action points the system resolver at the tailnet resolver
       # whenever MagicDNS is on, whatever --accept-dns says, and tag:gha may not
-      # reach the tailnet's own nameserver; so the next step hands DNS back to
+      # reach the tailnet's own nameserver; so the third step hands DNS back to
       # the runner's DHCP default (the image sets no static servers) and names
       # OpenBao alone, keeping GitHub, Apple notarisation and timestamping
       # resolvable. No cache: a signing job builds the pinned tailscale itself.
@@ -120,8 +123,17 @@ jobs:
           audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
-          args: --accept-routes=false --accept-dns=false --exit-node=
+          args: --accept-dns=false --exit-node=
           use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
 
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1
@@ -138,8 +150,8 @@ jobs:
 
       - name: Preflight OpenBao reachability
         # This must stay before checkout, dependency setup and the repository
-        # gate: an unreachable signing slot is an infrastructure failure, not
-        # a reason to spend the gate's 30-minute budget first.
+        # gate: an unreachable OpenBao is an infrastructure failure, not a
+        # reason to spend the gate's 60-minute budget first.
         timeout-minutes: 1
         shell: bash
         run: |
@@ -191,13 +203,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # A signing runner can inherit a launchd PATH with neither Homebrew
-          # prefix on it, so gh is installed but unresolvable and the step died
-          # with exit 127 (runs 33383255112 and 33401366895). The Zoomies job
-          # users on the signing Mac get both prefixes on PATH; both stay here so a host
-          # that does not is covered too.
-          # Append rather than prepend: nothing here may shadow the Xcode
-          # toolchain that DEVELOPER_DIR pins. The guard converts a bare
+          # The hosted image has gh in /opt/homebrew/bin. A runner without that
+          # prefix on PATH died here with exit 127 (runs 33383255112 and
+          # 33401366895), so both Homebrew prefixes are appended. The guard converts a bare
           # "command not found" into a named cause. See BMA-0075.
           export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
           command -v gh >/dev/null \
@@ -252,12 +260,32 @@ jobs:
             *) echo '::error::macOS 27 or later is required for BrewMDM package builds.'; exit 1 ;;
           esac
 
-      # Before the gate and before OpenBao is read. The signing runners are
-      # Zoomies job users on the signing Mac, started by a root LaunchDaemon, so a job is in
-      # the system security session: the only intermediates it can chain through
-      # are in /Library/Keychains/System.keychain, whatever it imports for itself.
-      # A host without the public G2 intermediate there cannot sign, and should
-      # not be handed the signing identity to find that out (run 45889848460).
+      # CI compiles and tests with Xcode 27.3; the image defaults to 27.1, whose
+      # Swift is older. A release must come from the toolchain that CI checked.
+      # When CI moves to another Xcode, move this path with it.
+      - name: Select the Xcode that CI builds with
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          export DEVELOPER_DIR="$developer_dir"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
+          df -h "$GITHUB_WORKSPACE"
+
+      # Before the gate and before OpenBao is read. A runner in the system
+      # security session can chain only through intermediates in
+      # /Library/Keychains/System.keychain, whatever it imports for itself, and
+      # one without the public G2 intermediate there cannot sign (run
+      # 45889848460). The hosted image carries G2 there and runs jobs in a
+      # logged-in session, so this passes; it stays to name the cause if not.
       - name: Check the signing host can chain the pinned identities
         timeout-minutes: 1
         shell: bash
@@ -328,6 +356,27 @@ jobs:
           "$actionlint_directory/actionlint" -version
           echo "$actionlint_directory" >> "$GITHUB_PATH"
 
+      # The hosted image has no SwiftLint, and the gate fails without it.
+      - name: Install checksum-verified SwiftLint
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftlint_version='0.65.1'
+          swiftlint_archive="$RUNNER_TEMP/portable_swiftlint_$swiftlint_version.zip"
+          swiftlint_directory="$RUNNER_TEMP/swiftlint"
+          curl --fail --location --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 120 \
+            "https://github.com/realm/SwiftLint/releases/download/$swiftlint_version/portable_swiftlint.zip" \
+            --output "$swiftlint_archive"
+          printf '%s  %s\n' 'c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0' \
+            "$swiftlint_archive" | shasum -a 256 --check
+          mkdir -p "$swiftlint_directory"
+          unzip -q "$swiftlint_archive" swiftlint -d "$swiftlint_directory"
+          test "$("$swiftlint_directory/swiftlint" version)" = "$swiftlint_version"
+          echo "$swiftlint_directory" >> "$GITHUB_PATH"
+
       # Before the gate, the build and the notarisation, because a window that
       # cannot match the fleet is only discoverable once a real endpoint has
       # ignored it for hours -- and by then a real Apple notarisation is spent.
@@ -339,16 +388,17 @@ jobs:
           Scripts/normalize-endpoint-update-window.sh > "$RUNNER_TEMP/endpoint-update-window.env"
 
       - name: Run complete repository gate
-        # Bounded well below the job's 90 minutes ON PURPOSE. CI runs these same
-        # Swift tests under `timeout-minutes: 30`; without a step bound here a
+        # Bounded well below the job's 150 minutes ON PURPOSE. The gate took about
+        # 14 minutes on the self-hosted Mac, and a standard hosted Mac has far
+        # fewer cores, so it gets 60 minutes; without a step bound here a
         # hung `swift test` consumes the whole job budget and GitHub reports the
         # result as `cancelled`, which is indistinguishable from a human pressing
         # stop. Run 32647213752 burned 5310s that way on 2026-08-23 and produced
         # no package. A step bound turns that into an honest failure with the
-        # step named, and still leaves ~60 minutes for signing and notarisation,
+        # step named, and still leaves over an hour for signing and notarisation,
         # which is the part that genuinely needs a long budget because it waits
         # on Apple.
-        timeout-minutes: 30
+        timeout-minutes: 60
         # BREWMDM_PROTOCOL_ROOT must be set here for the same reason ci.yml sets
         # it. The protocol dependency arrives through a swift package mirror
         # pointed at .private-dependencies/protocol-<sha>, so SPM never
@@ -381,7 +431,7 @@ jobs:
         # join-tailnet is false because the job joined the tailnet in its first
         # step and named openbao.saga-turtle.ts.net in the hosts file.
         #
-        # A failure here is infrastructure - studio down, OpenBao sealed, or the
+        # A failure here is infrastructure - OpenBao down or sealed, or the
         # tailnet - not the commit.
         uses: rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04
         with:
@@ -446,9 +496,9 @@ jobs:
           printf '%s' "$BREWMDM_SIGNING_CERTIFICATES_P12_BASE64" | base64 --decode > "$signing_directory/certificates.p12"
           # /usr/bin/openssl on macOS is LibreSSL, which has no -legacy flag, and
           # the certificate bundle needs OpenSSL 3 to read its legacy encryption.
-          # A hosted runner happens to put Homebrew's OpenSSL 3 first on PATH; the
-          # self-hosted runner does not, so resolve it explicitly and assert the
-          # major version rather than trusting whichever binary PATH finds.
+          # The hosted image puts Homebrew's OpenSSL 4 first on PATH and keeps
+          # OpenSSL 3 beside it, so resolve it explicitly and assert the major
+          # version rather than trusting whichever binary PATH finds.
           openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl
           test -x "$openssl_bin"
           "$openssl_bin" version | grep '^OpenSSL 3\.' >/dev/null
@@ -464,8 +514,8 @@ jobs:
           # A runner account may outlive this job, so the user keychain search
           # list must be restored afterwards - otherwise a later job inherits a
           # search list pointing at a keychain that cleanup has already deleted.
-          # Restored by the Remove signing material step. (A Zoomies job user's
-          # home is wiped after the job; this does not rely on that.)
+          # Restored by the Remove signing material step. (A hosted runner is
+          # discarded after the job; this does not rely on that.)
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
           # Include the system keychains, not just the signing keychain. Trust
           # evaluation needs the Apple Root CA anchor, and replacing the search
@@ -544,7 +594,7 @@ jobs:
           swift build -c release
           printf '%s\n' '[release-package] Locate release binaries'
           release_artifacts=$(swift build -c release --show-bin-path)
-          # `swift build` can leave this self-hosted runner in a fresh security
+          # `swift build` left an earlier signing runner in a fresh security
           # session. Reassert the keychain immediately before the first codesign
           # rather than relying only on the pre-build check above.
           printf '%s\n' '[release-package] Recheck signing identity after build'
@@ -648,8 +698,8 @@ jobs:
     environment: release-signing
     runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the tailnet join (10 minutes) and hosts entry
-    # (1 minute) step limits, then checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), route drop and
+    # hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
       - name: Join the tailnet as a short-lived node
@@ -660,8 +710,17 @@ jobs:
           audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
-          args: --accept-routes=false --accept-dns=false --exit-node=
+          args: --accept-dns=false --exit-node=
           use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
 
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1

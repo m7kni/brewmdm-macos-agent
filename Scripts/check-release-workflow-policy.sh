@@ -117,8 +117,9 @@ preflight_input='      production_signing_preflight:
 test "$(grep -FxA 3 '      production_signing_preflight:' "$workflow")" = "$preflight_input" || fail
 
 # Both jobs start on a fresh GitHub-hosted Mac by joining the tailnet as a
-# short-lived node and naming OpenBao in the hosts file. The two steps are
-# pinned whole: tag:gha reaches only OpenBao on 443, the client id and audience
+# short-lived node, dropping its routes and naming OpenBao in the hosts file. The
+# three steps are pinned whole: the action itself passes --accept-routes, which
+# the client refuses twice, so args leave it out and the next step turns it off; tag:gha reaches only OpenBao on 443, the client id and audience
 # exist only as variables of the approval-gated environment, nothing is cached
 # between jobs, and the resolver goes back to the runner's own so that public
 # names keep resolving. They carry no signing material.
@@ -131,8 +132,17 @@ join_expected=$(cat <<'EOF'
           audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
-          args: --accept-routes=false --accept-dns=false --exit-node=
+          args: --accept-dns=false --exit-node=
           use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
 
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1
@@ -159,6 +169,7 @@ package_join=$(/usr/bin/awk '
 ' "$workflow")
 test "$package_join" = "$join_expected" || fail
 test "$(grep -Fxc '      - name: Join the tailnet as a short-lived node' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '      - name: Drop tailnet routes and DNS' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '      - name: Name OpenBao in the hosts file' "$workflow")" -eq 2 || fail
 
 # Pin the whole diagnostic job so it cannot inherit release work, use the
@@ -174,8 +185,8 @@ preflight_expected=$(cat <<EOF
     environment: release-signing
     runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the tailnet join (10 minutes) and hosts entry
-    # (1 minute) step limits, then checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), route drop and
+    # hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
 $join_expected
@@ -207,15 +218,15 @@ test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc '    environment: release-signing' "$workflow")" -eq 2 || fail
 test "$(grep -Ec '^[[:space:]]*environment:' "$workflow")" -eq 2 || fail
 
-# Reachability must be the first step after the tailnet join and the hosts
-# entry, before checkout or any repository work. It is deliberately
-# credential-free: this probe only proves that the signing slot can reach the
-# fixed OpenBao health endpoint. The name and body are read from the third
+# Reachability must be the first step after the tailnet join, the route drop and
+# the hosts entry, before checkout or any repository work. It is deliberately
+# credential-free: this probe only proves that the runner can reach the
+# fixed OpenBao health endpoint. The name and body are read from the fourth
 # step, so a compliant block later in the job cannot satisfy them.
 first_step_name=$(
     /usr/bin/awk '
         /^    steps:$/ { in_steps = 1; next }
-        in_steps && /^      - name:/ { count += 1; if (count == 3) { print; exit } }
+        in_steps && /^      - name:/ { count += 1; if (count == 4) { print; exit } }
     ' "$workflow"
 )
 test "$first_step_name" = '      - name: Preflight OpenBao reachability' || fail
@@ -224,9 +235,9 @@ first_step=$(
         /^    steps:$/ { in_steps = 1; next }
         in_steps && /^      - name:/ {
             count += 1
-            if (count == 4) exit
+            if (count == 5) exit
         }
-        in_steps && count == 3 { print }
+        in_steps && count == 4 { print }
     ' "$workflow"
 )
 if printf '%s\n' "$first_step" | grep -Eq 'BREWMDM_|\$\{\{[[:space:]]*secrets\.'; then
@@ -280,11 +291,73 @@ test "$(grep -Fc 'uses:' "$workflow")" -eq 12 || fail
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            --connect-timeout 10 \' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            --max-time 120 \' "$workflow")" -eq 1 || fail
+test "$(grep -Fxc '            --connect-timeout 10 \' "$workflow")" -eq 2 || fail
+test "$(grep -Fxc '            --max-time 120 \' "$workflow")" -eq 2 || fail
 test "$(grep -Fxc "          printf '%s  %s\\n' 'aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f' \\" "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail
+
+# The hosted image defaults to an older Xcode than CI and carries no SwiftLint.
+# Both steps are pinned whole, up to the blank line that ends them. Xcode is
+# selected before the first swift call, and SwiftLint is there before the gate.
+step_text() {
+    /usr/bin/awk -v name="      - name: $1" '
+        $0 == name { on = 1 }
+        on && /^$/ { exit }
+        on { print }
+    ' "$workflow"
+}
+step_line() {
+    grep -nFx "      - name: $1" "$workflow" | cut -d: -f1
+}
+xcode_expected=$(cat <<'EOF'
+      - name: Select the Xcode that CI builds with
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          export DEVELOPER_DIR="$developer_dir"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
+          df -h "$GITHUB_WORKSPACE"
+EOF
+)
+test "$(step_text 'Select the Xcode that CI builds with')" = "$xcode_expected" || fail
+swiftlint_expected=$(cat <<'EOF'
+      - name: Install checksum-verified SwiftLint
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftlint_version='0.65.1'
+          swiftlint_archive="$RUNNER_TEMP/portable_swiftlint_$swiftlint_version.zip"
+          swiftlint_directory="$RUNNER_TEMP/swiftlint"
+          curl --fail --location --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 120 \
+            "https://github.com/realm/SwiftLint/releases/download/$swiftlint_version/portable_swiftlint.zip" \
+            --output "$swiftlint_archive"
+          printf '%s  %s\n' 'c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0' \
+            "$swiftlint_archive" | shasum -a 256 --check
+          mkdir -p "$swiftlint_directory"
+          unzip -q "$swiftlint_archive" swiftlint -d "$swiftlint_directory"
+          test "$("$swiftlint_directory/swiftlint" version)" = "$swiftlint_version"
+          echo "$swiftlint_directory" >> "$GITHUB_PATH"
+EOF
+)
+test "$(step_text 'Install checksum-verified SwiftLint')" = "$swiftlint_expected" || fail
+test "$(grep -Fc 'DEVELOPER_DIR=' "$workflow")" -eq 2 || fail
+test "$(step_line 'Select the Xcode that CI builds with')" -lt \
+    "$(step_line 'Configure immutable private dependency mirrors')" || fail
+test "$(step_line 'Install checksum-verified SwiftLint')" -lt \
+    "$(step_line 'Run complete repository gate')" || fail
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail
 # All three secret reads and the preflight token stay off their own tailnet
@@ -366,7 +439,7 @@ fi
 
 # The signing certificate conversion must use an explicitly resolved OpenSSL 3.
 # /usr/bin/openssl is LibreSSL and silently lacks -legacy; depending on PATH made
-# the step work on a hosted runner and fail on the self-hosted one.
+# the step work on one runner and fail on another.
 test "$(grep -Fxc '          openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "          \"\$openssl_bin\" version | grep '^OpenSSL 3\.' >/dev/null" "$workflow")" -eq 1 || fail
 if grep -Eq '^[[:space:]]+openssl pkcs12' "$workflow"; then
@@ -432,7 +505,7 @@ test "$trust_preflight_line" -lt "$(grep -nFx '        run: just check' "$workfl
 test "$trust_preflight_line" -lt "$(grep -nF 'bao-secret@' "$workflow" | head -1 | cut -d: -f1)" || fail
 
 # The signing step must re-unlock the keychain both on entry and after the
-# release build: either boundary can leave this persistent runner in a fresh
+# release build: either boundary can leave a runner in a fresh
 # security session, and a locked keychain reports "no identity found" rather
 # than a lock error.
 test "$(grep -Fxc '          security unlock-keychain -p '"'"''"'"' "$signing_keychain"' "$workflow")" -eq 3 || fail

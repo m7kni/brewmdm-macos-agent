@@ -219,7 +219,7 @@ release stalled at the SwiftPM mutex and timed out after 90 minutes, which
 GitHub reported as `cancelled`.
 
 The `protected-package-build` group serialises releases. Both release jobs have a
-job-wide timeout so that a stalled run frees the group: 90 minutes for the package
+job-wide timeout so that a stalled run frees the group: 150 minutes for the package
 and 15 minutes for the production signing preflight.
 
 CI cancels superseded runs for the same pull request. The groups are separate:
