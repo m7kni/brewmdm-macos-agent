@@ -1,0 +1,144 @@
+{
+  "title": "BrewMDM macOS agent process architecture",
+  "description": "The non-root daemon, brewmdmd, exchanges enrolment, inventory, policy and offers with the control plane over HTTPS. It runs Homebrew to read inventory and to carry out policy-admitted remote operations. It starts the non-root brewmdm-containment process for local Homebrew requests, and that process can ask the daemon to refresh policy. Containment also runs on a schedule. It runs its own bounded Homebrew commands, and exchanges policy and containment reports with the control plane. Both processes ask brewmdm-root-helper to sign over signed-peer XPC. The root helper only signs, and it alone is linked to the P-256 device key in the System keychain. The command-line tool and the app send status, catalogue and local Homebrew requests to the daemon over signed-peer XPC. The root lifecycle installs, uninstalls and updates the daemon.",
+  "size": [500, 754],
+  "boxes": [
+    {
+      "id": "ui",
+      "kind": "accent",
+      "label": "Command-line tool and app",
+      "detail": "brewmdm-cli, BrewMDM",
+      "box": [14, 20, 228, 62]
+    },
+    {
+      "id": "life",
+      "kind": "trust",
+      "label": "Apply and install lifecycle",
+      "detail": "root",
+      "box": [258, 20, 228, 62]
+    },
+    {
+      "id": "daemon",
+      "kind": "core",
+      "label": "brewmdmd",
+      "detail": "non-root brewmdm",
+      "box": [14, 180, 472, 54]
+    },
+    {
+      "id": "cp",
+      "kind": "plain",
+      "label": "BrewMDM control plane",
+      "detail": "over HTTPS",
+      "box": [14, 370, 116, 170]
+    },
+    {
+      "id": "brew",
+      "kind": "plain",
+      "label": "Homebrew",
+      "detail": "/opt/homebrew/bin/brew",
+      "box": [146, 370, 176, 170]
+    },
+    {
+      "id": "root",
+      "kind": "trust",
+      "label": "Root helper",
+      "detail": "brewmdm-root-helper (signing only)",
+      "box": [330, 370, 156, 84]
+    },
+    {
+      "id": "key",
+      "kind": "store",
+      "label": "System keychain",
+      "detail": "P-256 device key",
+      "box": [330, 474, 112, 78]
+    },
+    {
+      "id": "contain",
+      "kind": "core",
+      "label": "brewmdm-containment",
+      "detail": "non-root brewmdm",
+      "box": [14, 680, 472, 54]
+    }
+  ],
+  "arrows": [
+    {
+      "from": "ui.bottom",
+      "to": "daemon.top@0.2415",
+      "label": "Status, catalogue and local Homebrew requests (signed-peer XPC)",
+      "at": [128, 130],
+      "width": 170,
+      "ends": "both"
+    },
+    {
+      "from": "life.bottom",
+      "to": "daemon.top@0.7585",
+      "label": "Install, uninstall and verified self-update",
+      "at": [372, 130],
+      "width": 200,
+      "kind": "dashed"
+    },
+    {
+      "from": "daemon.bottom@0.1186",
+      "to": "cp.top@0.4825",
+      "label": "Enrolment, inventory, policy and offers",
+      "at": [70, 322],
+      "width": 112,
+      "ends": "both"
+    },
+    {
+      "from": "daemon.bottom@0.2627",
+      "to": "contain.top@0.2627",
+      "label": "Local requests, policy refresh",
+      "at": [138, 262],
+      "width": 120,
+      "ends": "both"
+    },
+    {
+      "from": "daemon.bottom@0.4661",
+      "to": "brew.top",
+      "label": "Inventory, policy-admitted remote operations",
+      "at": [234, 326],
+      "width": 128,
+      "kind": "main"
+    },
+    {
+      "from": "daemon.bottom@0.8538",
+      "to": "root.top@0.5577",
+      "label": "Sign only (signed-peer XPC)",
+      "at": [417, 326],
+      "width": 120,
+      "kind": "trust",
+      "ends": "both"
+    },
+    {
+      "from": "root.bottom@0.359",
+      "to": "key.top@0.5",
+      "ends": "none"
+    },
+    {
+      "from": "contain.top@0.1186",
+      "to": "cp.bottom@0.4825",
+      "label": "Policy and containment reports",
+      "at": [72, 610],
+      "width": 112,
+      "ends": "both"
+    },
+    {
+      "from": "contain.top@0.4661",
+      "to": "brew.bottom",
+      "label": "Local and scheduled operations",
+      "at": [234, 610],
+      "width": 128,
+      "kind": "main"
+    },
+    {
+      "from": "contain.top@0.9661",
+      "to": "root.bottom@0.8974",
+      "label": "Sign only (signed-peer XPC)",
+      "at": [424, 610],
+      "width": 120,
+      "kind": "trust",
+      "ends": "both"
+    }
+  ]
+}
