@@ -1,12 +1,8 @@
 # Before accepting public pull requests
 
-While this repository is private, each job runs on a private runner. Once it is public, the same
-expression selects a GitHub-hosted image, as it also does when the value is missing:
-
-`runs-on: ${{ github.event.repository.private && '<private label>' || '<hosted image>' }}`
-
-The private half is removed in the first change after the switch. The release, publication and
-service-account workflows start by hand only and keep runner rules of their own.
+Each CI job names a standard GitHub-hosted image: `ubuntu-24.04`, or `xcode-27` for the Mac jobs. No job
+may name a private runner. The release, publication and service-account workflows start by hand only and
+keep runner rules of their own.
 
 Workflow labels are not an access control. A pull request can change its own workflow before any
 check runs. Keep public contributions closed until you verify these settings:

@@ -11,15 +11,9 @@ permissions:
 jobs:
   workflow-policy:
     name: Trusted workflow lint
-    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # The hosted images carry Ruby; the private runner image does not.
-      - name: Install Ruby if the runner lacks it
-        run: |
-          command -v ruby >/dev/null && exit 0
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ruby
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -47,22 +41,14 @@ jobs:
                                  14dba52b2ba38ed9e4f02999ec4815e6e8a7336d],
             'pr-metadata.yml' => %w[2f92715ca43a2476eede0abc39b891b50b40d89e 4c4a8b7a915428ef37b8714983e467e69580cf0f]
           }.freeze
-          # The only accepted runner values: the private label while the repository is private,
-          # otherwise (public, or the value missing) the named GitHub-hosted image.
-          def route(private_label, hosted_label)
-            '$' + "{{ github.event.repository.private && '#{private_label}' || '#{hosted_label}' }}"
-          end
-          SMALL_RUNNER = route('ci-fleet-x64-small', 'ubuntu-24.04')
-          MEDIUM_RUNNER = route('ci-fleet-x64-medium', 'ubuntu-24.04')
-          MAC_RUNNER = route('macos-pool', 'xcode-27')
-          # The only jobs that take another pair, by workflow and job id. A workflow named here is
+          # The only accepted runner values.
+          LINUX_RUNNER = 'ubuntu-24.04'
+          MAC_RUNNER = 'xcode-27'
+          # The only jobs that take the Mac image, by workflow and job id. A workflow named here is
           # checked whatever its triggers are.
           RUNNERS = {
             '.github/workflows/ci.yml' => {
-              'policy' => MEDIUM_RUNNER,
-              'linux-neutral' => MEDIUM_RUNNER,
               'installer' => MAC_RUNNER,
-              'installer-uninstall' => MEDIUM_RUNNER,
               'packaging' => MAC_RUNNER,
               'swift-test' => MAC_RUNNER
             }.freeze,
@@ -204,9 +190,9 @@ jobs:
                 callee = workflows[ref.delete_prefix('./')]
                 return callee && events(callee.last).include?('workflow_call')
               end
-              return job.dig('with', 'runs-on') == SMALL_RUNNER && audited?(ref)
+              return job.dig('with', 'runs-on') == LINUX_RUNNER && audited?(ref)
             end
-            job['runs-on'] == SMALL_RUNNER
+            job['runs-on'] == LINUX_RUNNER
           end
 
           base = ENV.fetch('BASE')
@@ -254,7 +240,7 @@ jobs:
               next unless needs_hosted && !hosted?(path, id, job, workflows)
 
               warn "Workflow job #{id.dump} in #{path.dump}"
-              abort 'Expected the approved runner expression'
+              abort 'Expected an approved GitHub-hosted image'
             end
           end
           File.binwrite('audit/.github/actionlint.yaml', git('show', "#{base}:.github/actionlint.yaml"))
@@ -288,19 +274,6 @@ jobs:
             self-repository:
               disable: true
           YAML
-
-      - name: Check for pip
-        id: pip
-        run: |
-          if python3 -m pip --version >/dev/null 2>&1; then
-            echo 'available=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Python for zizmor
-        if: ${{ steps.pip.outputs.available != 'true' }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.15'
 
       - name: Run enforcing zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
@@ -362,14 +335,9 @@ jobs:
 
           collector = Path(os.environ['RUNNER_TEMP']) / 'collect-workflow-policy'
 
-          def route(private_label, hosted_label):
-              condition = "{{ github.event.repository.private && '%s' || '%s' }}"
-              return '$' + condition % (private_label, hosted_label)
-
-          small = route('ci-fleet-x64-small', 'ubuntu-24.04')
-          medium = route('ci-fleet-x64-medium', 'ubuntu-24.04')
-          mac = route('macos-pool', 'xcode-27')
-          refused = 'Expected the approved runner expression'
+          linux = 'ubuntu-24.04'
+          mac = 'xcode-27'
+          refused = 'Expected an approved GitHub-hosted image'
           workflow = '.github/workflows/example.yml'
           ci = '.github/workflows/ci.yml'
           proof = '.github/workflows/red-proof.yml'
@@ -377,10 +345,10 @@ jobs:
           caller = '''on: [push, pull_request]
           jobs:
             verify:
-              runs-on: SMALL
+              runs-on: LINUX
               steps:
                 - uses: ./fixtures/tool
-          '''.replace('SMALL', small)
+          '''.replace('LINUX', linux)
           manifest = '''name: Fixture
           description: Synthetic composite
           runs:
@@ -392,11 +360,7 @@ jobs:
           special = '''on: pull_request
           jobs:
             ci-success:
-              runs-on: SMALL
-              steps:
-                - run: 'true'
-            policy:
-              runs-on: MEDIUM
+              runs-on: LINUX
               steps:
                 - run: 'true'
             swift-test:
@@ -406,7 +370,7 @@ jobs:
               runs-on: MAC
               steps:
                 - run: 'true'
-          '''.replace('SMALL', small).replace('MEDIUM', medium).replace('MAC', mac)
+          '''.replace('LINUX', linux).replace('MAC', mac)
           manual = '''on: workflow_dispatch
           jobs:
             red-proof:
@@ -419,7 +383,7 @@ jobs:
           waived_step = f"      - uses: actions/cache@{'1' * 40} # v1.0.0 {waiver}"
           waived = caller.replace('      - uses: ./fixtures/tool', waived_step)
           repinned = waived.replace('1' * 40, '2' * 40).replace('v1.0.0', 'v1.0.1')
-          legacy = caller.replace('[push, pull_request]', 'push').replace(small, 'fixture-runner')
+          legacy = caller.replace('[push, pull_request]', 'push').replace(linux, 'fixture-runner')
           reused = '''on: pull_request
           jobs:
             verify:
@@ -428,7 +392,7 @@ jobs:
           called = legacy.replace('on: push', 'on: workflow_call')
           unapproved = reused.replace('./.github/workflows/called.yml',
                                        'example/ci/.github/workflows/check.yml@' + '1' * 40)
-          unapproved += '    with:\n      runs-on: ' + small + '\n'
+          unapproved += '    with:\n      runs-on: ' + linux + '\n'
 
           # Stand in for the shared workflow hub. Its audited contents are
           # synthetic, so give a copy of the collector their blob ids.
@@ -496,41 +460,30 @@ jobs:
               ('shared workflow private runner', {workflow: pinned(audited)},
                {workflow: pinned(released).replace('ubuntu-24.04', 'fixture-runner')},
                refused),
-              ('approved pairs', {ci: special, proof: manual}, {}, None),
-              ('bare hosted Mac', {ci: special}, {ci: special.replace(mac, 'xcode-27')}, refused),
-              ('bare private Mac', {ci: special}, {ci: special.replace(mac, 'macos-pool')}, refused),
-              ('swapped Mac halves', {ci: special}, {ci: special.replace(mac, route('xcode-27', 'macos-pool'))},
-               refused),
-              ('signing pool', {ci: special}, {ci: special.replace(mac, route('brewmdm-signing', 'xcode-27'))},
-               refused),
-              ('another hosted Mac', {ci: special}, {ci: special.replace(mac, route('macos-pool', 'macos-latest'))},
-               refused),
-              ('Linux pair for a Mac job', {ci: special}, {ci: special.replace(mac, medium)}, refused),
-              ('small pair for a medium job', {ci: special}, {ci: special.replace(medium, small)}, refused),
-              ('medium pair for a small job', {ci: special}, {ci: special.replace(small, medium)}, refused),
-              ('Mac pair in another workflow', {workflow: caller.replace(small, mac), action: manifest}, {}, refused),
-              ('bare private manual proof', {proof: manual}, {proof: manual.replace(mac, 'macos-pool')}, refused),
+              ('approved images', {ci: special, proof: manual}, {}, None),
+              ('private Mac', {ci: special}, {ci: special.replace(mac, 'macos-pool')}, refused),
+              ('signing pool', {ci: special}, {ci: special.replace(mac, 'brewmdm-signing')}, refused),
+              ('another hosted Mac', {ci: special}, {ci: special.replace(mac, 'macos-latest')}, refused),
+              ('Linux image for a Mac job', {ci: special}, {ci: special.replace(mac, linux)}, refused),
+              ('Mac image for a Linux job', {ci: special}, {ci: special.replace(linux, mac)}, refused),
+              ('Mac image in another workflow', {workflow: caller.replace(linux, mac), action: manifest}, {}, refused),
+              ('private manual proof', {proof: manual}, {proof: manual.replace(mac, 'macos-pool')}, refused),
               ('extra job in the manual proof', {proof: manual}, {proof: manual.replace('red-proof:', 'other:')},
                refused),
               ('called workflow in a Mac job', {ci: special}, {ci: special.replace(
                   '    strategy:', '    uses: ./.github/workflows/called.yml\n    strategy:')}, refused),
-              ('bare private label', {workflow: caller.replace(small, 'ci-fleet-x64-small'), action: manifest}, {},
+              ('private label', {workflow: caller.replace(linux, 'ci-fleet-x64-small'), action: manifest}, {}, refused),
+              ('conditional runner', {workflow: caller.replace(linux, '$' + "{{ github.event.repository.private &&"
+                                                               " 'ci-fleet-x64-small' || 'ubuntu-24.04' }}"),
+                                      action: manifest}, {}, refused),
+              ('another hosted label', {workflow: caller.replace(linux, 'ubuntu-latest'), action: manifest}, {},
                refused),
-              ('bare hosted label', {workflow: caller.replace(small, 'ubuntu-24.04'), action: manifest}, {}, refused),
-              ('swapped halves', {workflow: caller.replace(small, route('ubuntu-24.04', 'ci-fleet-x64-small')),
-                                  action: manifest}, {}, refused),
-              ('negated condition', {workflow: caller.replace('github.event', '!github.event'), action: manifest}, {},
-               refused),
-              ('another private label', {workflow: caller.replace(small, route('ci-fleet-x64', 'ubuntu-24.04')),
-                                         action: manifest}, {}, refused),
-              ('another hosted label', {workflow: caller.replace(small, route('ci-fleet-x64-small', 'ubuntu-latest')),
-                                        action: manifest}, {}, refused),
-              ('runner array', {workflow: caller.replace(small, '[' + '"' + small + '", ci-fleet-x64-small]'),
+              ('runner array', {workflow: caller.replace(linux, '[ubuntu-24.04, ci-fleet-x64-small]'),
                                 action: manifest}, {}, refused),
-              ('runner group', {workflow: caller.replace(small, '{group: zoomies-private}'), action: manifest}, {},
+              ('runner group', {workflow: caller.replace(linux, '{group: zoomies-private}'), action: manifest}, {},
                refused),
               ('matrix in an ordinary job', {workflow: caller.replace(
-                  'runs-on: ' + small,
+                  'runs-on: ' + linux,
                   'strategy:\n      matrix:\n        runner: [ci-fleet-x64-small]\n'
                   '    runs-on: $' + '{{ matrix.runner }}'), action: manifest}, {}, refused),
               ('bare label to a reusable', {workflow: unapproved.replace(

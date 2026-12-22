@@ -56,7 +56,7 @@ perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9]
 expect_failure macos-26-floor-check "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/macos-pool/macos-26-intel/' "$temporary_root/ci.yml"
+perl -0pi -e 's/runs-on: xcode-27/runs-on: macos-26-intel/' "$temporary_root/ci.yml"
 expect_failure non-arm64-runner "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -82,14 +82,6 @@ expect_failure shallow-protocol-checkout "$temporary_root/ci.yml"
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/variant: \[production, test\]/variant: [production]/' "$temporary_root/ci.yml"
 expect_failure dropped-test-build-variant "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^        run: just reclaim-disk$/        run: true/m' "$temporary_root/ci.yml"
-expect_failure missing-disk-reclamation "$temporary_root/ci.yml"
-
-cp "$repo_root/justfile" "$temporary_root/justfile"
-perl -0pi -e 's/^    Scripts\/reclaim-ci-disk\.test\.sh\n//m; s/\z/\n# decoy recipe must not satisfy policy\ndecoy-reclaim:\n    Scripts\/reclaim-ci-disk.test.sh\n/' "$temporary_root/justfile"
-expect_failure missing-disk-reclamation-test "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
@@ -169,76 +161,8 @@ perl -0pi -e 's#^        run: just lint-workflows$#        run: true#m' "$tempor
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/cache_slot=\$\{RUNNER_NAME%-\*\}/cache_slot=shared/' "$temporary_root/ci.yml"
-expect_failure shared-swiftpm-scratch-slot "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/scratch_path_preexisted=%s/scratch_path_preexisted_wrong=%s/' "$temporary_root/ci.yml"
-expect_failure missing-swiftpm-scratch-observability "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#\$cache_root/\.brewmdm-swiftpm#\$RUNNER_TEMP/brewmdm-swiftpm#' "$temporary_root/ci.yml"
-expect_failure nonpersistent-swiftpm-scratch-root "$temporary_root/ci.yml"
-
-# The runner's persistent folder must stay the scratch root when it is set: a job that ignores it
-# is cold on every runner that wipes the account home after each job.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/cache_root=\$ZOOMIES_CACHE_DIR/cache_root=\$HOME/' "$temporary_root/ci.yml"
-expect_failure swiftpm-scratch-ignores-zoomies-cache-dir "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/if test -n "\$\{ZOOMIES_CACHE_DIR:-\}"; then/if false; then/' "$temporary_root/ci.yml"
-expect_failure swiftpm-scratch-never-reads-zoomies-cache-dir "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/            cache_root=\$HOME\n/            cache_root=\$RUNNER_TEMP\n/' "$temporary_root/ci.yml"
-expect_failure swiftpm-scratch-fallback-not-account-home "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/ zoomies_cache_dir_used=%s//' "$temporary_root/ci.yml"
-expect_failure swiftpm-scratch-log-drops-cache-dir-use "$temporary_root/ci.yml"
-
-# A pull request must not share main's namespace, and must not share one with another pull request.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/push:refs\/heads\/main\|workflow_dispatch:refs\/heads\/main\)/push:refs\/heads\/main|workflow_dispatch:refs\/heads\/main|pull_request:*)/' "$temporary_root/ci.yml"
-expect_failure pull-request-shares-main-swiftpm-namespace "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace=trusted-main/' "$temporary_root/ci.yml"
-expect_failure pull-request-swiftpm-namespace-is-main "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace=isolated-pr/' "$temporary_root/ci.yml"
-expect_failure pull-requests-share-one-swiftpm-namespace "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/            pull_request:\*\)\n.*?              ;;\n//s' "$temporary_root/ci.yml"
-expect_failure pull-request-swiftpm-namespace-arm-removed "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/                \x27\x27\|\*\[!0-9\]\*\) exit 1 ;;\n/                \x27\x27) exit 1 ;;\n/' "$temporary_root/ci.yml"
-expect_failure pull-request-number-not-validated "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/trust_namespace="isolated-pr-\$PR_NUMBER"/trust_namespace="isolated-pr-\x24\x7b\x7b github.event.pull_request.number \x7d\x7d"/' "$temporary_root/ci.yml"
-expect_failure pull-request-number-interpolated-into-script "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/          PR_NUMBER: \$\{\{ github.event.pull_request.number \}\}\n/          PR_NUMBER: 0\n/' "$temporary_root/ci.yml"
-expect_failure pull-request-number-not-from-event "$temporary_root/ci.yml"
-
-# First match wins in a case: a catch-all above the pull request arm would take every pull request.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/(            pull_request:\*\)\n(?:.*\n){4}              ;;\n)(            \*\)\n.*\n              ;;\n)/$2$1/' "$temporary_root/ci.yml"
-expect_failure swiftpm-catch-all-before-pull-request-arm "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/(            push:refs\/heads\/main\|workflow_dispatch:refs\/heads\/main\)\n.*\n              ;;\n)(            pull_request:\*\)\n(?:.*\n){4}              ;;\n)/$2$1/' "$temporary_root/ci.yml"
-expect_failure swiftpm-pull-request-arm-before-main "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/trust_namespace=trusted-main/trust_namespace=shared/' "$temporary_root/ci.yml"
-expect_failure shared-untrusted-swiftpm-scratch "$temporary_root/ci.yml"
+perl -0pi -e 's#\$RUNNER_TEMP/swiftpm-scratch#\$HOME/.brewmdm-swiftpm#' "$temporary_root/ci.yml"
+expect_failure persistent-swiftpm-scratch "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/--scratch-path "\$SWIFTPM_SCRATCH_PATH" //' "$temporary_root/ci.yml"
@@ -522,40 +446,34 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/jobs:\n/jobs:\n  extra:\n    runs-on: brewmdm-signing\n    steps:\n      - run: true\n/' "$temporary_root/ci.yml"
 expect_failure ci-job-on-signing-runner "$temporary_root/ci.yml"
 
-# Every job uses the one runner expression, with the pair fixed for that job. Try each wrong form on
-# the first job of each pair, in every workflow that has it.
+# Every job names the one hosted image fixed for it. Try each wrong value on the first job of each
+# image, in every workflow that has it.
 reject_runner() {
   runner_name=$1
   runner_file=$2
-  runner_private=$3
+  runner_hosted=$3
   cp "$repo_root/.github/workflows/$runner_file.yml" "$temporary_root/$runner_file.yml"
-  RUNNER_VALUE=$4 perl -0pi -e 's/^( +runs-on: )[^\n]*\x27'"$runner_private"'\x27[^\n]*$/$1$ENV{RUNNER_VALUE}/m' \
-    "$temporary_root/$runner_file.yml"
-  expect_failure "runner-$runner_file-$runner_private-$runner_name" "$temporary_root/$runner_file.yml"
+  RUNNER_VALUE=$4 perl -0pi -e 's/^( +runs-on: )'"$runner_hosted"'$/$1$ENV{RUNNER_VALUE}/m' "$temporary_root/$runner_file.yml"
+  expect_failure "runner-$runner_file-$runner_hosted-$runner_name" "$temporary_root/$runner_file.yml"
 }
-for pair in ci:ci-fleet-x64-small:ubuntu-24.04 ci:ci-fleet-x64-medium:ubuntu-24.04 ci:macos-pool:xcode-27 \
-  red-proof:macos-pool:xcode-27 pr-metadata:ci-fleet-x64-small:ubuntu-24.04 workflow-policy:ci-fleet-x64-small:ubuntu-24.04; do
+for pair in ci:ubuntu-24.04:ci-fleet-x64-small ci:xcode-27:macos-pool red-proof:xcode-27:macos-pool \
+  pr-metadata:ubuntu-24.04:ci-fleet-x64-small workflow-policy:ubuntu-24.04:ci-fleet-x64-small; do
   file=${pair%%:*}
   labels=${pair#*:}
-  private=${labels%%:*}
-  hosted=${labels#*:}
-  reject_runner bare-private "$file" "$private" "$private"
-  reject_runner bare-hosted "$file" "$private" "$hosted"
-  reject_runner swapped "$file" "$private" "\${{ github.event.repository.private && '$hosted' || '$private' }}"
-  reject_runner negated "$file" "$private" "\${{ !github.event.repository.private && '$private' || '$hosted' }}"
-  reject_runner other-private "$file" "$private" "\${{ github.event.repository.private && 'ci-fleet-x64' || '$hosted' }}"
-  reject_runner other-hosted "$file" "$private" "\${{ github.event.repository.private && '$private' || 'ubuntu-latest' }}"
-  reject_runner signing-pool "$file" "$private" "\${{ github.event.repository.private && 'brewmdm-signing' || '$hosted' }}"
-  reject_runner array "$file" "$private" "[self-hosted, $private]"
-  reject_runner group "$file" "$private" "{group: zoomies-private}"
-  reject_runner matrix "$file" "$private" "\${{ matrix.runner }}"
+  hosted=${labels%%:*}
+  private=${labels#*:}
+  reject_runner private "$file" "$hosted" "$private"
+  reject_runner conditional "$file" "$hosted" "\${{ github.event.repository.private && '$private' || '$hosted' }}"
+  reject_runner other-hosted "$file" "$hosted" ubuntu-latest
+  reject_runner signing-pool "$file" "$hosted" brewmdm-signing
+  reject_runner array "$file" "$hosted" "[self-hosted, $private]"
+  reject_runner group "$file" "$hosted" "{group: zoomies-private}"
+  reject_runner matrix "$file" "$hosted" "\${{ matrix.runner }}"
 done
-# A pair that is right for one job is wrong for another.
-reject_runner linux-pair-on-a-mac-job ci macos-pool "\${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}"
-reject_runner small-pair-on-a-medium-job ci ci-fleet-x64-medium "\${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}"
-reject_runner mac-pair-on-a-linux-job ci ci-fleet-x64-small "\${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}"
+reject_runner linux-image-on-a-mac-job ci xcode-27 ubuntu-24.04
+reject_runner mac-image-on-a-linux-job ci ubuntu-24.04 xcode-27
 
-# The hosted Mac image needs its Xcode selected and has no stable runner name or earlier files.
+# The hosted Mac image needs its Xcode selected, and nothing from an earlier job is reused.
 reject_hosted_step() {
   for file in ci red-proof; do
     cp "$repo_root/.github/workflows/$file.yml" "$temporary_root/$file.yml"
@@ -565,10 +483,7 @@ reject_hosted_step() {
 }
 reject_hosted_step other-xcode 's/Xcode_27\.3\.app/Xcode.app/'
 reject_hosted_step xcode-not-exported 's/^          echo "DEVELOPER_DIR=.*\n//m'
-reject_hosted_step xcode-on-private-macs 's/^        if: runner\.environment == .*\n//m'
-reject_hosted_step reclaim-on-hosted 's/^        if: runner\.environment != .*\n//m'
-reject_hosted_step no-hosted-scratch 's/^          if test "\$\{RUNNER_ENVIRONMENT:-\}".*?          fi\n//ms'
-reject_hosted_step hosted-scratch-everywhere 's/if test "\$\{RUNNER_ENVIRONMENT:-\}" = github-hosted; then/if true; then/'
+reject_hosted_step persistent-scratch 's#"\$RUNNER_TEMP/swiftpm-scratch"#"\$HOME/swiftpm-scratch"#'
 
 # The focused red-proof runner dispatches arbitrary refs, so it keeps isolated scratch, pinned
 # dependencies, zero-test rejection and env-only input passing.
@@ -576,10 +491,6 @@ red_proof="$repo_root/.github/workflows/red-proof.yml"
 cp "$red_proof" "$temporary_root/red-proof.yml"
 perl -0pi -e 's/^  workflow_dispatch:\n/  pull_request:\n  workflow_dispatch:\n/m' "$temporary_root/red-proof.yml"
 expect_failure red-proof-pull-request-trigger "$temporary_root/red-proof.yml"
-
-cp "$red_proof" "$temporary_root/red-proof.yml"
-perl -0pi -e 's/trust_namespace="isolated-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"/trust_namespace=trusted-main/' "$temporary_root/red-proof.yml"
-expect_failure red-proof-uses-trusted-main-scratch "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
 perl -0pi -e 's/ --filter "\$RUN_PATTERN"/ --filter "\x24{{ inputs.run_pattern }}"/' "$temporary_root/red-proof.yml"

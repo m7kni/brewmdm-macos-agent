@@ -91,7 +91,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 ## Mutexes
 
 - Builds, tests and full-repo lints run in hosted CI only; local load is not a mutex.
-- Every CI job picks its runner with the one expression in `.github/hosted-ci.md`; never add another label.
+- Every CI job names the GitHub-hosted image that `.github/hosted-ci.md` lists; never add another label.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
   The signing pool (the Zoomies runners on the signing Mac, label `brewmdm-signing`) takes one release at a time.
 - One GUI session at a time on the enrolled Mac.
