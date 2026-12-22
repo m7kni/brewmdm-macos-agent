@@ -279,8 +279,6 @@ jobs:
           ref: 7f0642708a1e306bb7ff789448a36340e0367fc6
           fetch-depth: 0
           path: .private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
-          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
       - name: Check out private agent-core dependency
@@ -290,8 +288,6 @@ jobs:
           ref: 6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
           fetch-depth: 0
           path: .private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
-          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
       - name: Install just
