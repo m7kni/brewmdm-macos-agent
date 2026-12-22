@@ -24,6 +24,7 @@ func postEnrolmentRefusalsStayInsidePinnedVocabulary() async throws {
     )
     let refusals: [BrewMDMEndpointLogRecord] = [
         .init(component: .daemon, event: .daemonStarted),
+        .init(component: .daemon, event: .policyConverged, cause: .noPolicyAssigned),
         .init(component: .daemon, event: .endpointUpdatePollFailed, stage: .resolve, cause: .resolveContentTypeMismatch),
         .init(component: .daemon, event: .endpointUpdatePollFailed, stage: .resolve, cause: .resolveWireContract),
         .init(component: .daemon, event: .dependencyEdgesPublicationFailed, cause: .dependencyCommandFailed),
@@ -45,6 +46,7 @@ func postEnrolmentRefusalsStayInsidePinnedVocabulary() async throws {
     }
     #expect(records.map({ WireLine($0) }) == [
         WireLine(event: "daemon-started"),
+        WireLine(event: "policy-converged"),
         WireLine(event: "endpoint-update-poll-failed", stage: "resolve", cause: "invalid-response"),
         WireLine(event: "endpoint-update-poll-failed", stage: "resolve", cause: "invalid-response"),
         WireLine(event: "dependency-edges-publication-failed", cause: "inventory-command-failed"),

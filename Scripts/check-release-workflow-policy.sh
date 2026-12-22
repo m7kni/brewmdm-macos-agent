@@ -173,6 +173,10 @@ preflight_expected=$(cat <<EOF
       id-token: write
     environment: release-signing
     runs-on: xcode-27
+    # This job holds the non-cancelling release concurrency group, so it has a
+    # budget for the whole job: the tailnet join (10 minutes) and hosts entry
+    # (1 minute) step limits, then checkout and the profile check.
+    timeout-minutes: 15
     steps:
 $join_expected
 

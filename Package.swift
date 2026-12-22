@@ -191,6 +191,7 @@ let package = Package(
                 "BrewMDMHomebrewPreparation.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewCommandShellHook.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
                 "ScriptPolicyConvergence.swift",
@@ -237,6 +238,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewCommandShellHook.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
@@ -279,6 +281,7 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
+                "BrewCommandShellHook.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
@@ -332,7 +335,13 @@ let package = Package(
             dependencies: [agentCoreBuildDependency, "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"],
             swiftSettings: variantSwiftSettings
         ),
-        .executableTarget(name: "BrewMDMCLI", dependencies: [agentCoreBuildDependency, "BrewMDMXPC"]),
+        // Doctor's login-shell probe launches a process, so it sits outside the
+        // CLI sources, which launch none to collect diagnostics.
+        .target(name: "BrewMDMShellProbe"),
+        .executableTarget(
+            name: "BrewMDMCLI",
+            dependencies: [agentCoreBuildDependency, "BrewMDMShellProbe", "BrewMDMXPC"]
+        ),
         // This target is intentionally incomplete and must not be treated as acceptance evidence.
         .executableTarget(
             name: "BrewMDMConformanceProbe",
@@ -481,7 +490,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BrewMDMCLITests",
-            dependencies: [agentCoreBuildDependency, "BrewMDMCLI", "BrewMDMXPC"]
+            dependencies: [agentCoreBuildDependency, "BrewMDMCLI", "BrewMDMShellProbe", "BrewMDMXPC"]
         ),
         // BrewMDMInventoryCollector is a *test-only* dependency here: the app never links the
         // collector. It is present so BrewMDMFirstRunTests can switch exhaustively over

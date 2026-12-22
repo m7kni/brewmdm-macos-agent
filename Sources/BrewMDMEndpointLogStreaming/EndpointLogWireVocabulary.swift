@@ -206,7 +206,10 @@ package struct EndpointLogWireRecord: Equatable, Sendable {
         component = record.component
         self.event = event
         stage = record.stage.flatMap { EndpointLogWireStage(rawValue: $0.rawValue) }
-        cause = record.cause.map(endpointLogWireCause)
+        // The protocol lists no cause for "no policy assigned". Sending
+        // `unclassified` would report a healthy device as a finding, so the
+        // cause stays in the local log and the event travels without one.
+        cause = record.cause == .noPolicyAssigned ? nil : record.cause.map(endpointLogWireCause)
         disposition = record.disposition.flatMap { EndpointLogWireDisposition(rawValue: $0.rawValue) }
         localCommandKind = Self.qualifiedLocalCommand(in: record)
     }
@@ -256,7 +259,8 @@ package func endpointLogWireCause(_ cause: BrewMDMEndpointLogCause) -> String {
     case .invalidDependencyOutput, .invalidInventorySourceDiagnostic: .invalidInventorySource
     case .enrollmentActiveNameConflict: .enrollmentFailed
         case .enrollmentSplitOriginClaimNotFound: .enrollmentTerminal
-    case .dependencyCollectionFailed, .unsupportedRecoveryVersion: .unclassified
+    case .dependencyCollectionFailed, .unsupportedRecoveryVersion,
+         .noPolicyAssigned: .unclassified
     case .concurrentRun, .bindingConflict, .keyUnavailable,
          .enrollmentFailed, .enrollmentInvalidInput, .enrollmentTerminal,
          .enrollmentRetryablePreapproval, .enrollmentRetryableCompletion, .enrollmentPreapprovalOutcomeUnknown,

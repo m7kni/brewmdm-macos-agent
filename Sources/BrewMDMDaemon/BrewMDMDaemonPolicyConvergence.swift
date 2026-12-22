@@ -53,7 +53,11 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
             logger.record(.init(component: .daemon, event: .policyReconciliationAttempt))
             switch await attempt() {
             case .converged(let policyAssigned):
-                logger.record(.init(component: .daemon, event: .policyConverged))
+                logger.record(.init(
+                    component: .daemon,
+                    event: .policyConverged,
+                    cause: policyAssigned ? nil : .noPolicyAssigned
+                ))
                 return .converged(policyAssigned: policyAssigned)
             case .cancelled:
                 return .cancelled

@@ -145,28 +145,87 @@ package struct HomebrewContainmentScheduledInvocationRunner: Sendable {
         self.executionID = executionID
     }
 
+    /// One scheduled check. Reading policy and package state is the slow part
+    /// (a policy refresh and several Homebrew reads), so it runs without the
+    /// invocation lease and a user's local change is not refused behind it
+    /// (macos-agent #668). The lease is held to flush a retained report and,
+    /// only when the plan found something to change, for a second plan and the
+    /// mutations: that plan is re-read under the lease, so a change that ran in
+    /// between cannot make the mutations act on a stale view.
     package func run() async throws -> HomebrewContainmentScheduledResult {
-        let lease = try invocationGate.acquire()
-        defer { lease.release() }
-
-        if let pending = try await operationRunner.flushPendingReport() {
-            guard pending.reportDeliveryPending else {
-                throw HomebrewContainmentCoordinatorError.invalidState
-            }
-            return .reportDeliveryPending
+        if let pending = try await flushPendingUnderLease() {
+            return pending
+        }
+        let readOnlyPlan = try await plan()
+        guard case .operations(let candidate) = readOnlyPlan, !candidate.isEmpty else {
+            return readOnlyPlan.terminalResult
         }
 
+        let lease = try invocationGate.acquire()
+        defer { lease.release() }
+        if let pending = try await pendingReportResult() {
+            return pending
+        }
+        let confirmedPlan = try await plan()
+        guard case .operations(let operations) = confirmedPlan else {
+            return confirmedPlan.terminalResult
+        }
+        for (operation, target) in operations {
+            let result = try await operationRunner.executeScheduled(
+                executionID: await executionID(),
+                operation: operation,
+                target: target
+            )
+            guard result.outcome == .executedContained else {
+                return .operationFailedClosed
+            }
+            guard !result.reportDeliveryPending else {
+                return .reportDeliveryPending
+            }
+        }
+        return .contained
+    }
+
+    private func flushPendingUnderLease() async throws -> HomebrewContainmentScheduledResult? {
+        let lease = try invocationGate.acquire()
+        defer { lease.release() }
+        return try await pendingReportResult()
+    }
+
+    private func pendingReportResult() async throws -> HomebrewContainmentScheduledResult? {
+        guard let pending = try await operationRunner.flushPendingReport() else { return nil }
+        guard pending.reportDeliveryPending else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        return .reportDeliveryPending
+    }
+
+    private enum Plan {
+        case failed(HomebrewContainmentScheduledResult)
+        case operations([(HomebrewContainmentOperation, HomebrewPackageReferenceV1)])
+
+        var terminalResult: HomebrewContainmentScheduledResult {
+            switch self {
+            case .failed(let result): result
+            case .operations: .contained
+            }
+        }
+    }
+
+    /// Reads policy and state and names the closed operations that would
+    /// bring the device into policy. It changes nothing.
+    private func plan() async throws -> Plan {
         do {
             try await policyEvaluator.prepare()
         } catch {
-            return .policyUnavailableOrStale
+            return .failed(.policyUnavailableOrStale)
         }
 
         let state: HomebrewAuthoritativePackageState
         do {
             state = try await stateCollector.collect()
         } catch {
-            return .stateUnavailable
+            return .failed(.stateUnavailable)
         }
         let formulae = state.entries.compactMap {
             $0.reference.kind == .formula ? $0.reference.identity : nil
@@ -182,42 +241,29 @@ package struct HomebrewContainmentScheduledInvocationRunner: Sendable {
                 casks: casks
             )
         } catch {
-            return .policyUnavailableOrStale
+            return .failed(.policyUnavailableOrStale)
         }
         guard evaluation.deniedFormulae.isEmpty,
               evaluation.deniedCasks.isEmpty,
               !evaluation.localPathInstallDenied
         else {
-            return .stateUnavailable
+            return .failed(.stateUnavailable)
         }
         guard evaluation.missingRequiredCasks.isEmpty else {
             // Homebrew's dependency output does not preserve package kind, so
             // scheduled cask install deliberately remains outside authority.
-            return .requiredCaskInstallUnavailable
+            return .failed(.requiredCaskInstallUnavailable)
         }
 
-        let operations = evaluation.prohibitedCasks.map {
-            (HomebrewContainmentOperation.uninstall, reference(.cask, $0))
-        } + evaluation.prohibitedFormulae.map {
-            (HomebrewContainmentOperation.uninstall, reference(.formula, $0))
-        } + evaluation.missingRequiredFormulae.map {
-            (HomebrewContainmentOperation.install, reference(.formula, $0))
-        }
-
-        for (operation, target) in operations {
-            let result = try await operationRunner.executeScheduled(
-                executionID: await executionID(),
-                operation: operation,
-                target: target
-            )
-            guard result.outcome == .executedContained else {
-                return .operationFailedClosed
+        return .operations(
+            evaluation.prohibitedCasks.map {
+                (HomebrewContainmentOperation.uninstall, reference(.cask, $0))
+            } + evaluation.prohibitedFormulae.map {
+                (HomebrewContainmentOperation.uninstall, reference(.formula, $0))
+            } + evaluation.missingRequiredFormulae.map {
+                (HomebrewContainmentOperation.install, reference(.formula, $0))
             }
-            guard !result.reportDeliveryPending else {
-                return .reportDeliveryPending
-            }
-        }
-        return .contained
+        )
     }
 
     private func reference(

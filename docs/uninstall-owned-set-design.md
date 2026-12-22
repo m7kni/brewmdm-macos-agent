@@ -122,6 +122,7 @@ Staged by [`Packaging/stage-package-root.sh`](../Packaging/stage-package-root.sh
 | `/private/var/db/brewmdm/` service home and everything in it | lifecycle (home), when created |
 | System keychain key tagged `<p>.root-helper.device-identity.v1` | lifecycle |
 | `/private/etc/paths.d/00-brewmdm` | lifecycle |
+| `/private/etc/zshenv`, only while it carries the BrewMDM marker line | lifecycle |
 | `/private/var/db/brewmdm-runtime/` handoff directory | lifecycle |
 | legacy `/private/var/run/brewmdm` handoff directory | lifecycle, best effort |
 | `/opt/brewmdm/bin/brew` and its two parent directories | kept: becomes the forwarding tombstone ([shim contract](brew-command-path-shim.md)) |
@@ -264,7 +265,7 @@ lifecycle has succeeded or proved it already succeeded.
 
 The already-complete rule for the lifecycle is a read-only check under the
 existing lock: install state absent, service account absent,
-`/private/etc/paths.d/00-brewmdm` absent, the runtime directory absent, and the
+`/private/etc/paths.d/00-brewmdm` absent, no marked `/private/etc/zshenv`, the runtime directory absent, and the
 `/opt/homebrew` root owned by an account that still resolves. The state record
 is removed last, so its absence with the rest proves every earlier step
 finished. The ownership condition is a guard: if the prefix is
