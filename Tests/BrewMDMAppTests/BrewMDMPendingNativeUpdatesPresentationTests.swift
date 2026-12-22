@@ -1,9 +1,8 @@
-import AppKit
 import BrewMDMProtocol
 import Foundation
+import PDFKit
 import SwiftUI
 import Testing
-import Vision
 
 @testable import BrewMDMApp
 
@@ -73,38 +72,44 @@ struct BrewMDMPendingNativeUpdatesPresentationTests {
       contentsOf: tests.appendingPathComponent("Fixtures/PendingNativeUpdates/pending-v1.json"))
   }
 
+  /// The text SwiftUI draws, read back from a PDF of the section. This stays exact on every Mac.
+  /// Recognising it from pixels does not: Vision's accurate model does not run on GitHub's
+  /// virtual xcode-27 Mac, and its fast model misreads letters and digits.
   private static func renderedText(_ packet: PendingNativeUpdatesResponseV1?) throws -> String {
-    let width: CGFloat = 720
-    let host = NSHostingView(
-      rootView: BrewMDMPendingNativeUpdatesSection(packet: packet)
+    let renderer = ImageRenderer(
+      content: BrewMDMPendingNativeUpdatesSection(packet: packet)
+        .groupBoxStyle(DrawnGroupBoxStyle())
         .font(.title3)
         .padding(20)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: width)
-        .background(.white)
+        .frame(width: 720)
         .environment(\.colorScheme, .light))
-    // Mount native descendants for AppKit layout, but never order the fixture window on screen.
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: width, height: 240),
-      styleMask: [.borderless], backing: .buffered, defer: false)
-    window.contentView = host
-    defer { window.contentView = nil }
-    host.layoutSubtreeIfNeeded()
-    let height = ceil(host.fittingSize.height)
-    try #require(height.isFinite && height > 0, "The AppKit host did not resolve its content size")
-    window.setContentSize(NSSize(width: width, height: height))
-    host.layoutSubtreeIfNeeded()
-    let bounds = host.bounds
-    try #require(
-      bounds.width >= width && bounds.height >= height, "The AppKit host clipped its content")
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: bounds))
-    host.cacheDisplay(in: bounds, to: bitmap)
-    let image = try #require(bitmap.cgImage)
-    let recognition = VNRecognizeTextRequest()
-    recognition.recognitionLanguages = ["en-US"]
-    recognition.usesLanguageCorrection = false
-    try VNImageRequestHandler(cgImage: image).perform([recognition])
-    return (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-      .joined(separator: " ").lowercased()
+    let output = NSMutableData()
+    renderer.render { size, draw in
+      var page = CGRect(origin: .zero, size: size)
+      guard page.width > 0, page.height > 0, let consumer = CGDataConsumer(data: output as CFMutableData),
+        let context = CGContext(consumer: consumer, mediaBox: &page, nil)
+      else { return }
+      context.beginPDFPage(nil)
+      draw(context)
+      context.endPDFPage()
+      context.closePDF()
+    }
+    let document = try #require(
+      PDFDocument(data: output as Data), "SwiftUI did not draw the section into a PDF")
+    let text = try #require(document.string, "The drawn section carries no text")
+    try #require(!text.isEmpty, "The drawn section carries no text")
+    return text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+  }
+}
+
+/// ImageRenderer leaves out views that AppKit draws. Lay out the label and content in SwiftUI alone,
+/// so that no system box can hide the text under test.
+private struct DrawnGroupBoxStyle: GroupBoxStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      configuration.label
+      configuration.content
+    }
   }
 }
