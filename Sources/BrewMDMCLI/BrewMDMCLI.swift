@@ -1,4 +1,5 @@
 import BrewMDMBuild
+import BrewMDMShellProbe
 import BrewMDMXPC
 import Darwin
 import Foundation
@@ -55,6 +56,7 @@ public struct BrewMDMDoctorCLI: Sendable {
     private let client: any BrewMDMDaemonStatusRequesting
     private let isExecutable: @Sendable (String) -> Bool
     private let pathActivationActive: @Sendable () -> Bool
+    private let brewResolution: @Sendable () -> BrewMDMBrewResolution
     private let now: @Sendable () -> UInt64
     private let json: Bool
 
@@ -63,7 +65,8 @@ public struct BrewMDMDoctorCLI: Sendable {
         json: Bool = false,
         now: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) },
         isExecutable: (@Sendable (String) -> Bool)? = nil,
-        pathActivationActive: (@Sendable () -> Bool)? = nil
+        pathActivationActive: (@Sendable () -> Bool)? = nil,
+        brewResolution: (@Sendable () -> BrewMDMBrewResolution)? = nil
     ) {
         self.client = client
         self.json = json
@@ -78,6 +81,14 @@ public struct BrewMDMDoctorCLI: Sendable {
                 return resolvedExecutable(Self.activeLauncherPath)
             }
             return Self.hasActivePathFile(at: Self.pathActivationPath)
+        }
+        // A test that injects the filesystem view gets a matching answer and
+        // never starts the real login shell of the machine running it.
+        self.brewResolution = brewResolution ?? {
+            if injectedExecutable {
+                return resolvedExecutable(Self.activeLauncherPath) ? .managed : .bypassed
+            }
+            return BrewMDMBrewResolutionProbe().resolve()
         }
     }
 
@@ -110,8 +121,10 @@ public struct BrewMDMDoctorCLI: Sendable {
 
     public func run() async -> BrewMDMEnrollmentStatusCLIResult {
         let snapshot = try? await client.status()
+        let policyState = try? await (client as? any BrewMDMDaemonPolicyStateRequesting)?.policyState()
         let checks = Self.checks(
             snapshot: snapshot,
+            policyState: policyState,
             containmentLaunchable: isExecutable(
                 "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
             ),
@@ -122,6 +135,7 @@ public struct BrewMDMDoctorCLI: Sendable {
                 "/opt/homebrew/bin/brew",
                 "/usr/local/bin/brew",
             ].contains(where: isExecutable),
+            brewResolution: brewResolution(),
             now: now()
         )
         let exitStatus = checks.allSatisfy { !$0.tested || $0.passed } ? EXIT_SUCCESS : EXIT_FAILURE
@@ -166,11 +180,31 @@ public struct BrewMDMDoctorCLI: Sendable {
         }
     }
 
+    /// "No policy assigned" passes: the Mac runs on the open default. A policy
+    /// that could not be verified fails, because changes are refused.
+    private static func policyCheck(
+        trusted: Bool,
+        state: BrewMDMDaemonPolicyState?
+    ) -> BrewMDMDoctorCheck {
+        let (passed, detail) = switch (trusted, state) {
+        case (false, _): (false, "trusted policy is unavailable")
+        case (true, .active): (true, "trusted policy is active")
+        case (true, .notAssigned):
+            (true, "no policy is assigned to this Mac, so no package policy restrictions apply")
+        case (true, .unverified):
+            (false, "the package policy could not be verified, so managed Homebrew changes are refused")
+        case (true, nil): (true, "policy trust is established; the daemon did not report a policy state")
+        }
+        return .init(name: "policy-trust-state-present", passed: passed, detail: detail)
+    }
+
     public static func checks(
         snapshot: BrewMDMDaemonStatusSnapshot?,
+        policyState: BrewMDMDaemonPolicyState? = nil,
         containmentLaunchable: Bool,
         pathShimIntact: Bool,
         homebrewReachable: Bool,
+        brewResolution: BrewMDMBrewResolution = .managed,
         now: UInt64
     ) -> [BrewMDMDoctorCheck] {
         // The doctor runs as the invoking user and has no authenticated path to
@@ -195,14 +229,14 @@ public struct BrewMDMDoctorCLI: Sendable {
         return [
             .init(name: "daemon-running-and-enrolled", passed: enrolled,
                   detail: enrolled ? "daemon replied enrolled" : "daemon did not reply enrolled"),
-            .init(name: "policy-trust-state-present", passed: policyTrust,
-                  detail: policyTrust ? "trusted policy is active" : "trusted policy is unavailable"),
+            policyCheck(trusted: policyTrust, state: policyState),
             .init(name: "containment-executor-launchable", passed: containmentLaunchable,
                   detail: containmentLaunchable ? "fixed executable is launchable" : "fixed executable is unavailable"),
             .init(name: "path-shim-intact", passed: pathShimIntact,
                   detail: pathShimIntact
                       ? "active PATH shim is installed"
                       : "active PATH shim is missing or incomplete"),
+            brewResolutionCheck(brewResolution),
             .init(name: "homebrew-reachable", passed: homebrewReachable,
                   detail: homebrewReachable ? "fixed Homebrew executable exists" : "Homebrew executable is unavailable"),
             checkIn,
@@ -210,6 +244,29 @@ public struct BrewMDMDoctorCLI: Sendable {
                   detail: "not tested: doctor does not contact the control plane; the check-in above may be old",
                   tested: false),
         ]
+    }
+
+    /// The installed files cannot show the shell's lookup order, so this asks a
+    /// fresh login shell. A bypass means local `brew` changes never reach
+    /// BrewMDM, whatever the other checks say.
+    static func brewResolutionCheck(_ resolution: BrewMDMBrewResolution) -> BrewMDMDoctorCheck {
+        let name = "brew-resolves-to-managed-command"
+        switch resolution {
+        case .managed:
+            return .init(name: name, passed: true, detail: "a fresh login shell runs the managed brew command")
+        case .bypassed:
+            return .init(
+                name: name, passed: false,
+                detail: "a fresh login shell does not run the managed brew command, so local brew changes bypass BrewMDM; "
+                    + "check your shell profile for a brew alias, function or PATH change"
+            )
+        case .untested:
+            return .init(
+                name: name, passed: false,
+                detail: "not tested: doctor could not read how your login shell resolves brew",
+                tested: false
+            )
+        }
     }
 }
 

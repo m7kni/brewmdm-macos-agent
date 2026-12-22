@@ -375,7 +375,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             custodian: custodian,
             bindingStore: bindingStore,
             store: policyStore,
-            keyProvider: keyProvider
+            keyProvider: keyProvider,
+            statusStore: statusStore
         )
         let adapter = HomebrewContainmentRemoteOperationAdapter(
             invocationGate: invocationGate,
@@ -1037,62 +1038,5 @@ private struct HomebrewRemotePolicyProvider:
             throw HomebrewRemoteOperationCompositionError.unavailable
         }
         return binding
-    }
-}
-
-package struct HomebrewRemotePolicyRefresher:
-    HomebrewContainmentRemotePolicyRefreshing, Sendable
-{
-    let custodian: BrewMDMEnrollmentCustodian
-    let bindingStore: any BrewMDMEnrollmentBindingStoring
-    let store: DarwinAtomicPolicyTrustStore
-    let keyProvider: any DeviceIdentityKeyProvider
-
-    package init(
-        custodian: BrewMDMEnrollmentCustodian,
-        bindingStore: any BrewMDMEnrollmentBindingStoring,
-        store: DarwinAtomicPolicyTrustStore,
-        keyProvider: any DeviceIdentityKeyProvider
-    ) {
-        self.custodian = custodian
-        self.bindingStore = bindingStore
-        self.store = store
-        self.keyProvider = keyProvider
-    }
-
-    package func refresh() async throws {
-        _ = try await refreshAndReturnAcceptance()
-    }
-
-    func refreshAndReturnAcceptance() async throws -> PolicyTrustAcceptance {
-        try await refreshOnline(scriptSession: nil).acceptance
-    }
-
-    func refreshOnline(scriptSession: DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
-        let signingKey = try await keyProvider.loadOrCreateSigningKey()
-        let binding = try bindingStore.read(
-            verifyingWith: try await signingKey.publicKeyX963()
-        )
-        let origin = try await custodian.reportingOrigin()
-        let transport = try URLSessionAgentHTTPTransport(baseOrigin: origin)
-        let acknowledgementReporter = PolicyApplicationAcknowledgementReporter(
-            sessionAcquirer: custodian,
-            transport: transport,
-            journal: DarwinPolicyApplicationAcknowledgementJournal.shared
-        )
-        let versionLockReceiptReporter = VersionLockApplicationReceiptReporter(
-            sessionAcquirer: custodian, transport: transport,
-            journal: DarwinVersionLockApplicationReceiptJournal.shared,
-            identity: try binding.versionLockReceiptIdentity(), signingKey: signingKey
-        )
-        await acknowledgementReporter.flushPending()
-        await versionLockReceiptReporter.flushPending()
-        return try await PolicyRefreshClient(
-            sessionAcquirer: custodian,
-            transport: transport,
-            store: store,
-            acknowledgementReporter: acknowledgementReporter,
-            versionLockReceiptReporter: versionLockReceiptReporter
-        ).refreshOnline(authority: try binding.policyBootstrapAuthority(), scriptSession: scriptSession)
     }
 }
