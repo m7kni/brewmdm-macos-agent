@@ -2,15 +2,39 @@
 (
     printf '%s\000' "$@" | "/Library/Application Support/BrewMDM/brewmdm-command-observer" >/dev/null 2>&1
 ) >/dev/null 2>&1 &
+# Homebrew locks the managed prefix to update itself. BrewMDM does that instead.
+export HOMEBREW_NO_AUTO_UPDATE=1
 # Find the verb without stripping options: the CLI must refuse unsupported
 # forms, not perform a different change. Never scan a read command's operands.
 for brewmdm_argument in "$@"; do
     case "$brewmdm_argument" in
-        # A first-argument -S is the native search command.
-        -S) [ "$1" = -S ] && break ;;
+        --config | --env)
+            export HOMEBREW_NO_INSTALL_FROM_API=1
+            break
+            ;;
+        # Homebrew's search alias. The CLI accepts it only as the first argument.
+        -S) exec /usr/local/bin/brewmdm brew "$@" ;;
         -*) continue ;;
-        update | up | upgrade | install | instal | reinstall | uninstall | uninstal | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate | postinstall | post_install | fetch | update-reset | services)
+        update | up | upgrade | install | instal | reinstall | uninstall | uninstal | remove | rm | tap | untap | cleanup | autoremove | link | ln | unlink | pin | unpin | migrate | postinstall | post_install | fetch | update-reset | services | bundle | exec | x | version-install | update-if-needed)
             exec /usr/local/bin/brewmdm brew "$@"
+            ;;
+        # These load package data, and refreshing it takes a lock in the prefix.
+        outdated | info | abv | search | desc | deps | uses | leaves | options | missing | tap-info | vulns | doctor | dr | home | homepage | log | source | cat | livecheck | lc)
+            exec /usr/local/bin/brewmdm brew "$@"
+            ;;
+        list | ls)
+            case " $* " in
+                *-installed-on-request* | *" --poured-from-bottle "* | *" --built-from-source "* | *" --full-name "*)
+                    exec /usr/local/bin/brewmdm brew "$@"
+                    ;;
+            esac
+            export HOMEBREW_NO_INSTALL_FROM_API=1
+            break
+            ;;
+        # These need no package data, so native Homebrew must not refresh it.
+        config | environment | commands | command | alias | unalias | analytics | docs | developer | completions)
+            export HOMEBREW_NO_INSTALL_FROM_API=1
+            break
             ;;
         *) break ;;
     esac

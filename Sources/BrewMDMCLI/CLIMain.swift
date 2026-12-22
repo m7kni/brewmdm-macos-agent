@@ -55,7 +55,8 @@ enum BrewMDMCLIExecutable {
             let configuration = try BrewMDMCLILaunchConfiguration.make(signingInfo: signingInfo)
             if case .brew(let brewArguments) = command {
                 return await BrewMDMLocalBrewCLI(
-                    client: localHomebrewClientFactory(configuration)
+                    client: localHomebrewClientFactory(configuration),
+                    isTerminal: isatty(STDOUT_FILENO) == 1
                 ).run(arguments: brewArguments)
             }
             let client = clientFactory(configuration)

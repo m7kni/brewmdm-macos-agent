@@ -56,8 +56,8 @@ which may need a different origin when the agent API is served on a separate dev
 - Without the key, the verification URI is checked against the API origin as before.
 - It is local configuration only. It is never sent, signed, stored in the enrollment binding, read from a
   response or used to select transport. The binding, sessions, trust context and bootstrap use `origin`.
-- An agent built before this key refuses a configuration that contains it, and an enrolled Mac reads this file
-  for every session. So an older agent on a Mac with the key has no session, no policy and no update, and
+- An agent built before this key refuses a configuration that contains it, and an enrolled Mac that has this
+  file reads it for every session. So an older agent on a Mac with the key has no session, no policy and no update, and
   cannot roll itself forward: someone with root has to edit the file there. Update the agent first, never
   authorise a rollback past this version while the key is present, and remove the key before going back.
 

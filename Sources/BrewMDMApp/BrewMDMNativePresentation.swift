@@ -79,7 +79,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
       return true
     case .notConverging:
       return self != .software
-    case .starting, .awaitingApproval, .failedClosed:
+    case .starting, .notConfigured, .awaitingApproval, .failedClosed:
       return self != .software && self != .activity
     case .unavailable:
       return self == .overview || self == .diagnostics || self == .settings
@@ -150,7 +150,7 @@ enum BrewMDMNativePresentation {
         symbol: "building.2.crop.circle",
         word: "Enrolling"
       )
-    case .starting:
+    case .starting, .notConfigured:
       return BrewMDMMenuBarPresentation(symbol: "hourglass", word: nil)
     case .failedClosed, .unavailable:
       return BrewMDMMenuBarPresentation(
@@ -178,6 +178,13 @@ enum BrewMDMNativePresentation {
         symbol: "hourglass",
         title: "Starting up",
         detail: "",
+        tone: .neutral
+      )
+    case .notConfigured:
+      return BrewMDMStatusHeroPresentation(
+        symbol: "hourglass",
+        title: "Waiting for enrollment settings",
+        detail: "Your organisation has not sent this Mac its enrollment settings yet. BrewMDM checks again every 30 seconds.",
         tone: .neutral
       )
     case .awaitingApproval:
@@ -253,6 +260,8 @@ enum BrewMDMNativePresentation {
     switch status {
     case .starting:
       return ("Starting", .neutral)
+    case .notConfigured:
+      return ("Not configured", .neutral)
     case .awaitingApproval:
       return ("Waiting for approval", .warning)
     case .enrolled where snapshot?.compliance == .nonCompliant:
@@ -275,6 +284,8 @@ enum BrewMDMNativePresentation {
     switch snapshot.state {
     case .starting:
       return "Starting"
+    case .notConfigured:
+      return "Not configured"
     case .awaitingApproval:
       return "Waiting for approval"
     case .enrolled where snapshot.compliance == .nonCompliant:
@@ -299,6 +310,7 @@ enum BrewMDMNativePresentation {
     let statusValue: String
     switch status {
     case .starting: statusValue = "starting"
+    case .notConfigured: statusValue = "not-configured"
     case .awaitingApproval: statusValue = "awaiting-approval"
     case .enrolled: statusValue = "enrolled"
     case .notConverging: statusValue = "enrolled-not-converging"

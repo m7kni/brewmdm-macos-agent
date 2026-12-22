@@ -1,9 +1,11 @@
 import BrewMDMBuild
 import BrewMDMEnrollmentTransport
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import CoreFoundation
 import Darwin
 import Foundation
+import SystemConfiguration
 
 package struct BrewMDMEnrollmentConfiguration: Equatable, Sendable {
     package let origin: EnrollmentOrigin
@@ -41,10 +43,19 @@ package enum BrewMDMEnrollmentConfigurationError: Error, Equatable, Sendable {
     case invalid
 }
 
+/// Neither a configuration file nor a forced managed preference configures this Mac.
+/// It is a waiting state, not a refusal: the daemon reports it and reads again.
+package struct BrewMDMEnrollmentNotConfigured: Error, Equatable, Sendable {
+    package init() {}
+}
+
 package protocol BrewMDMEnrollmentConfigurationReading: Sendable {
+    /// Throws `BrewMDMEnrollmentNotConfigured` when nothing configures this Mac.
     func read() throws -> BrewMDMEnrollmentConfiguration
 }
 
+/// Reads the root-owned configuration file. When that file does not exist, the forced
+/// `ManagedEnrollment` preference is the whole configuration instead.
 package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConfigurationReading {
     private static let productionPath = "/private/etc/brewmdm/enrollment.v1.json"
 
@@ -52,30 +63,44 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
     private let expectedMode: mode_t
+    private let managedPreference: @Sendable () -> ManagedEnrollmentPreference.Forced
+    private let managedDeviceName: @Sendable () -> String
 
     package init() {
         path = Self.productionPath
         expectedOwnerID = 0
         expectedGroupID = 0
         expectedMode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH
+        managedPreference = { ManagedEnrollmentPreference.forced() }
+        managedDeviceName = { ManagedEnrollmentDeviceName.current() }
     }
 
     package init(
         testPath: String,
         expectedOwnerID: uid_t,
         expectedGroupID: gid_t,
-        expectedMode: mode_t
+        expectedMode: mode_t,
+        managedPreference: @escaping @Sendable () -> ManagedEnrollmentPreference.Forced = { .absent },
+        managedDeviceName: @escaping @Sendable () -> String = { "Mac" }
     ) {
         path = testPath
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
         self.expectedMode = expectedMode
+        self.managedPreference = managedPreference
+        self.managedDeviceName = managedDeviceName
     }
 
     package func read() throws -> BrewMDMEnrollmentConfiguration {
         let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
+        let openError = errno
         guard descriptor >= 0 else {
-            throw BrewMDMEnrollmentConfigurationError.unsafeRecord
+            // Only a missing file hands over to the forced preference. A record that
+            // exists but cannot be opened safely still refuses, so a file always wins.
+            guard openError == ENOENT else {
+                throw BrewMDMEnrollmentConfigurationError.unsafeRecord
+            }
+            return try managedConfiguration()
         }
         defer { _ = close(descriptor) }
 
@@ -105,6 +130,20 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
             data.append(buffer, count: count)
         }
         return try Self.decode(data)
+    }
+
+    private func managedConfiguration() throws -> BrewMDMEnrollmentConfiguration {
+        switch managedPreference() {
+        case .absent:
+            throw BrewMDMEnrollmentNotConfigured()
+        case .malformed:
+            throw BrewMDMEnrollmentConfigurationError.invalid
+        case let .dictionary(value):
+            return try ManagedEnrollmentPreference.configuration(
+                from: value,
+                proposedDeviceName: managedDeviceName()
+            )
+        }
     }
 
     private static func decode(_ data: Data) throws -> BrewMDMEnrollmentConfiguration {
@@ -207,24 +246,122 @@ package struct DarwinBrewMDMEnrollmentConfigurationReader: BrewMDMEnrollmentConf
     }
 }
 
-/// Read a single forced dictionary so the origin and token come from the same
-/// profile. Neither a local default nor a profile can choose the API origin.
+/// The forced `ManagedEnrollment` dictionary in the daemon's preference domain. It is read
+/// as one value so the origin and token come from the same profile. Only a forced value
+/// counts: a local default can neither choose the API origin nor supply a token. Without a
+/// configuration file the dictionary is the whole configuration. With one, the file wins and
+/// the dictionary may supply only a token, and only for the file's origin.
 package enum ManagedEnrollmentPreference {
-    static func read(origin: String) -> Data? {
+    package enum Forced: Equatable, Sendable {
+        case absent
+        case malformed
+        case dictionary([String: String])
+    }
+
+    /// The closed dictionary: `origin`, and optionally `approvalOrigin` and `token`.
+    private struct Entries {
+        let origin: String
+        let approvalOrigin: String?
+        let token: String?
+
+        init?(_ value: [String: String]) {
+            guard Set(value.keys).isSubset(of: ["origin", "approvalOrigin", "token"]),
+                  let origin = value["origin"]
+            else { return nil }
+            self.origin = origin
+            approvalOrigin = value["approvalOrigin"]
+            token = value["token"]
+        }
+    }
+
+    static func forced() -> Forced {
         let domain = "\(BrewMDMAgentBuild.variant.productIdentifierPrefix).daemon" as CFString
         let key = "ManagedEnrollment" as CFString
-        guard CFPreferencesAppValueIsForced(key, domain) else { return nil }
-        let value = CFPreferencesCopyAppValue(key, domain) as? [String: String]
-        return decode(value, forced: CFPreferencesAppValueIsForced(key, domain), origin: origin)
+        // The daemon outlives profile installs, so it must not answer from a value
+        // cached before the profile arrived.
+        _ = CFPreferencesAppSynchronize(domain)
+        guard CFPreferencesAppValueIsForced(key, domain) else { return .absent }
+        let value = CFPreferencesCopyAppValue(key, domain)
+        return classify(value, forced: CFPreferencesAppValueIsForced(key, domain))
+    }
+
+    /// A value that is not forced does not exist here, whatever it holds.
+    static func classify(_ value: Any?, forced: Bool) -> Forced {
+        guard forced else { return .absent }
+        guard let value = value as? [String: String] else { return .malformed }
+        return .dictionary(value)
+    }
+
+    static func read(origin: String) -> Data? {
+        guard case let .dictionary(value) = forced() else { return nil }
+        return decode(value, forced: true, origin: origin)
     }
 
     static func decode(_ value: [String: String]?, forced: Bool, origin: String) -> Data? {
-        guard forced, let value, value.count == 2,
-              value["origin"] == origin, let token = value["token"]
+        guard forced, let value, let entries = Entries(value),
+              entries.origin == origin, let token = entries.token
         else { return nil }
         return try? DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
             token, expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
         )
+    }
+
+    /// The whole configuration of a Mac that has no configuration file. The token is not
+    /// part of it: the claim reads it from the same forced dictionary when it starts.
+    /// Placement is not proposed; the server decides it.
+    static func configuration(
+        from value: [String: String],
+        proposedDeviceName: String
+    ) throws -> BrewMDMEnrollmentConfiguration {
+        guard let entries = Entries(value),
+              let originURL = URL(string: entries.origin),
+              originURL.absoluteString == entries.origin,
+              let origin = try? EnrollmentOrigin(originURL)
+        else {
+            throw BrewMDMEnrollmentConfigurationError.invalid
+        }
+        let approvalOrigin: EnrollmentApprovalOrigin?
+        if let text = entries.approvalOrigin {
+            guard let parsed = try? EnrollmentApprovalOrigin(text) else {
+                throw BrewMDMEnrollmentConfigurationError.invalid
+            }
+            approvalOrigin = parsed
+        } else {
+            approvalOrigin = nil
+        }
+        return BrewMDMEnrollmentConfiguration(
+            origin: origin,
+            approvalOrigin: approvalOrigin,
+            proposedDeviceName: proposedDeviceName,
+            proposedPlacement: nil,
+            enrollmentTokenSource: .profile
+        )
+    }
+}
+
+/// The device name a Mac proposes when a managed preference is its whole configuration:
+/// its computer name and serial number, inside the protocol's device name bound.
+package enum ManagedEnrollmentDeviceName {
+    private static let computerNameCharacters = 48
+
+    static func current() -> String {
+        compose(
+            computerName: SCDynamicStoreCopyComputerName(nil, nil).map { $0 as String },
+            serialNumber: platformSerialNumber()
+        )
+    }
+
+    /// Both parts are reduced to ASCII, so a character is a byte in the bound below.
+    static func compose(computerName: String?, serialNumber: String?) -> String {
+        let named = (computerName ?? "")
+            .filter { $0.isASCII && ($0.isLetter || $0.isNumber || " ._-".contains($0)) }
+            .prefix(computerNameCharacters)
+            .trimmingCharacters(in: .whitespaces)
+        let name = named.isEmpty ? "Mac" : named
+        let serial = (serialNumber ?? "").filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        let room = DeviceAuthenticationV2Limits.deviceNameUtf8Bytes - name.utf8.count - 1
+        guard !serial.isEmpty, room > 0 else { return name }
+        return "\(name) \(serial.prefix(room))"
     }
 }
 

@@ -155,8 +155,8 @@ enum ScriptReadinessWire {
   private static let headerLimit = 8_192
   private static let requiredReplyFields: Set<String> = ["instanceId", "deviceId", "bindingGeneration", "state"]
 
-  static func validateHeaders(_ response: HTTPURLResponse, expectedURL: URL) throws {
-    guard response.url?.absoluteString == expectedURL.absoluteString, response.statusCode == 200 else {
+  static func validateHeaders(_ response: HTTPURLResponse, expectedURL: URL, statuses: Set<Int> = [200]) throws {
+    guard response.url?.absoluteString == expectedURL.absoluteString, statuses.contains(response.statusCode) else {
       throw AgentHTTPTransportError.invalidResponse
     }
     var remaining = headerLimit
@@ -309,4 +309,12 @@ private struct ScriptReadinessReplyJSON {
       cursor += 1
     }
   }
+}
+
+/// The server refused a script result record as invalid or conflicting. The
+/// same bytes can never be accepted.
+package enum ScriptResultSubmissionError: Error, Equatable, Sendable {
+  case rejected
+
+  static let refusalStatuses: Set<Int> = [400, 409]
 }

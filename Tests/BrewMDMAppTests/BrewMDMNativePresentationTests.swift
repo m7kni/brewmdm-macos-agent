@@ -275,6 +275,10 @@ struct BrewMDMNativePresentationTests {
           BrewMDMMenuBarPresentation(symbol: "hourglass", word: nil)
         ),
         (
+          .notConfigured, BrewMDMDaemonStatusSnapshot(state: .notConfigured), .connected,
+          BrewMDMMenuBarPresentation(symbol: "hourglass", word: nil)
+        ),
+        (
           BrewMDMAppStatus(snapshot: awaitingSnapshot),
           awaitingSnapshot,
           .connected,
@@ -385,6 +389,35 @@ struct BrewMDMNativePresentationTests {
         surface: .window
       ).detail
         == "Enrolled under an organisational authorisation. Compliant with every policy that applies to it."
+    )
+  }
+
+  @Test("presents a Mac waiting for its enrollment settings as waiting, not blocked")
+  func presentsNotConfigured() {
+    let snapshot = BrewMDMDaemonStatusSnapshot(state: .notConfigured)
+    #expect(BrewMDMAppStatus(snapshot: snapshot) == .notConfigured)
+    #expect(
+      BrewMDMNativePresentation.hero(status: .notConfigured, snapshot: snapshot, surface: .window)
+        == BrewMDMStatusHeroPresentation(
+          symbol: "hourglass",
+          title: "Waiting for enrollment settings",
+          detail:
+            "Your organisation has not sent this Mac its enrollment settings yet. BrewMDM checks again every 30 seconds.",
+          tone: .neutral
+        )
+    )
+    let sidebar = BrewMDMNativePresentation.sidebarStatus(
+      status: .notConfigured, snapshot: snapshot, connection: .connected)
+    #expect(sidebar.text == "Not configured")
+    #expect(sidebar.tone == .neutral)
+    #expect(BrewMDMNativePresentation.lastKnownState(snapshot) == "Not configured")
+    let diagnostics = BrewMDMNativePresentation.diagnosticsText(
+      status: .notConfigured, snapshot: snapshot, connection: .connected, isSnapshotStale: false)
+    #expect(diagnostics.contains("state: not-configured"))
+    #expect(diagnostics.contains("snapshotState: not-configured"))
+    #expect(
+      enabledDestinations(status: .notConfigured, connection: .connected)
+        == [.overview, .enrollment, .diagnostics, .settings]
     )
   }
 

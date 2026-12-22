@@ -104,7 +104,7 @@ import sys
 
 expected = (
     "0ae6ee62f622a6715879d3010f83ab0adfabde6b7355b6bbc6226804bea95b18",
-    "7f848152930b3fc47bb6bea413216d63bdb6b41d616702668e32bc16fcb9b87b",
+    "10bac80c6b5344ba7d05e1d7afa199a76f6580438b73f5b9ffa0a5aeb25f02d2",
 )
 if tuple(sha256(Path(path).read_bytes()).hexdigest() for path in sys.argv[1:]) != expected:
     sys.exit(1)

@@ -1,3 +1,4 @@
+import BrewMDMDaemon
 import Foundation
 import Testing
 
@@ -71,6 +72,25 @@ struct DaemonStartupRecoveryTests {
     )
   }
 
+  @Test("a Mac waiting for its configuration keeps its status and reads again every 30 seconds")
+  func waitsForConfigurationWithoutFailingClosed() async {
+    let probe = StartupRecoveryProbe(outcomes: [.notConfigured, .notConfigured, .success])
+    let recovery = DaemonStartupRecovery(
+      sleep: { duration in await probe.recordSleep(duration) }
+    )
+
+    let started: Bool? = await recovery.acquire(
+      attempt: { try await probe.attempt() },
+      beforeRetry: { await probe.recordRetry() },
+      updateHealth: { health in await probe.recordHealth(health) }
+    )
+
+    #expect(started == true)
+    #expect(await probe.attemptCount() == 3)
+    #expect(await probe.sleeps() == [.seconds(30), .seconds(30)])
+    #expect(await probe.healthStates() == [.runtimeStarted])
+  }
+
   @Test("a terminal policy status survives until the next retry")
   func preservesSpecificTerminalStatus() async {
     let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])
@@ -95,7 +115,7 @@ struct DaemonStartupRecoveryTests {
 }
 
 private actor StartupRecoveryProbe {
-  enum Outcome: Sendable { case failure, preservedFailure, success }
+  enum Outcome: Sendable { case failure, preservedFailure, notConfigured, success }
 
   private var outcomes: [Outcome]
   private var recordedSleeps: [Duration] = []
@@ -112,6 +132,7 @@ private actor StartupRecoveryProbe {
     switch outcomes.removeFirst() {
     case .failure: throw StartupRecoveryError.unavailable
     case .preservedFailure: throw StartupRecoveryPreservedError.policyNotConverging
+    case .notConfigured: throw BrewMDMEnrollmentNotConfigured()
     case .success: return true
     }
   }

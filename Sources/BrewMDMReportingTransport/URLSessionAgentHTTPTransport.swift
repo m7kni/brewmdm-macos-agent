@@ -1016,8 +1016,14 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           record["scriptReadiness"] == nil, record["runId"] as? String == runID
     else { throw AgentHTTPTransportError.invalidRequest }
     let response = try await sendScriptReadiness(
-      body: body, bodyLimit: bodyLimit, origin: origin, credential: credential
+      body: body, bodyLimit: bodyLimit, origin: origin, credential: credential,
+      acceptedStatuses: ScriptResultSubmissionError.refusalStatuses.union([200])
     )
+    // A refusal of the record itself is final. Session, availability and
+    // transport failures stay retryable and keep the record pending.
+    if ScriptResultSubmissionError.refusalStatuses.contains(response.statusCode) {
+      throw ScriptResultSubmissionError.rejected
+    }
     try StrictCompletionJSON.validate(response.body)
     guard let reply = try JSONSerialization.jsonObject(with: response.body) as? [String: Any],
           Set(reply.keys) == ["status", "receipt"], let status = reply["status"] as? String,
@@ -1031,7 +1037,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   }
 
   func sendScriptReadiness(
-    body: Data, bodyLimit: Int, origin: String, credential: DeviceSessionCredential
+    body: Data, bodyLimit: Int, origin: String, credential: DeviceSessionCredential,
+    acceptedStatuses: Set<Int> = [200]
   ) async throws -> AgentHTTPResponse {
     guard baseOrigin.absoluteString == origin else {
       throw AgentHTTPTransportError.invalidOrigin
@@ -1043,7 +1050,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       path: Self.scriptReadinessPath,
       idempotencyKey: nil,
       credential: credential,
-      scriptReadiness: true
+      scriptReadiness: true,
+      scriptReadinessStatuses: acceptedStatuses
     )
   }
 
@@ -1079,7 +1087,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     timeoutInterval: TimeInterval = 30,
     resourceTimeoutInterval: TimeInterval = Self.defaultResourceTimeoutInterval,
     policyDeliveryID: PolicyDeliveryID? = nil,
-    scriptReadiness: Bool = false
+    scriptReadiness: Bool = false,
+    scriptReadinessStatuses: Set<Int> = [200]
   ) async throws -> AgentHTTPResponse {
     guard body.map({ data in bodyLimit.map { data.count <= $0 } ?? false }) ?? true else {
       throw AgentHTTPTransportError.requestTooLarge
@@ -1091,8 +1100,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     let requestURL = endpoint(path: path, queryItems: queryItems)
     var request = URLRequest(url: requestURL)
     request.httpMethod = method
+    // Every caller refuses a Content-Encoding reply, so ask for an identity one on all requests.
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
     if scriptReadiness {
-      request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
     }
     request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1146,7 +1156,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           throw AgentHTTPTransportError.invalidResponse
         }
         if scriptReadiness {
-          try ScriptReadinessWire.validateHeaders(response, expectedURL: requestURL)
+          try ScriptReadinessWire.validateHeaders(
+            response, expectedURL: requestURL, statuses: scriptReadinessStatuses
+          )
         }
         if response.expectedContentLength > responseBodyLimit {
           throw AgentHTTPTransportError.responseTooLarge

@@ -39,6 +39,7 @@ struct BrewMDMStatusViewModelTests {
     func rendersClosedStatuses() async {
         for (snapshot, expected) in [
             (BrewMDMDaemonStatusSnapshot(state: .starting), BrewMDMAppStatus.starting),
+            (BrewMDMDaemonStatusSnapshot(state: .notConfigured), .notConfigured),
             (BrewMDMDaemonStatusSnapshot(state: .enrolled), .enrolled),
             (BrewMDMDaemonStatusSnapshot(state: .failedClosed), .failedClosed),
         ] {

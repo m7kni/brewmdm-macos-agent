@@ -37,8 +37,10 @@ package enum HomebrewContainmentLocalUpgradeBatch: Sendable {
 
 /// A user's forwarded `brew upgrade` with no operand (macos-agent #440): every
 /// installed, outdated formula goes through the coordinator one at a time, as
-/// its own audited, policy-admitted upgrade. Package refusals do not stop the
-/// others, but a fleet refusal or pending report does. Cask upgrade stays a
+/// its own audited, policy-admitted upgrade. A formula an earlier step already
+/// brought current as a dependency needs no change and is neither run nor
+/// recorded as denied. Package refusals do not stop the others, but a fleet
+/// refusal or pending report does. Cask upgrade stays a
 /// policy-admitted remote operation.
 package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
     private let stateCollector: any HomebrewAuthoritativeStateCollecting
@@ -74,7 +76,18 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
             .policyUnavailableOrCorrupt, .containmentBreach, .containmentUnknown,
         ]
         var attempts: [HomebrewContainmentLocalUpgradeAttempt] = []
-        for target in targets {
+        for (index, target) in targets.enumerated() {
+            // An earlier upgrade may have brought this formula current as a
+            // dependency. The coordinator would refuse it as not outdated and
+            // record a policy denial that never happened, so read the state
+            // again and leave a formula that needs no change alone. A refused
+            // formula is still outdated and goes to the coordinator. If the
+            // state cannot be read, the coordinator makes its own decision.
+            if index > 0, let latest = try? await stateCollector.collect(),
+               !latest.entries.contains(where: { $0.reference == target && $0.isOutdated })
+            {
+                continue
+            }
             let result = try await operationRunner.execute(
                 executionID: executionID(),
                 operation: .upgrade,

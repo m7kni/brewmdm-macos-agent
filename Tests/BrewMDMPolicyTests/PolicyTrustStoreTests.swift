@@ -28,6 +28,37 @@ struct PolicyTrustStoreTests {
         #expect(observed == .valid(state))
     }
 
+    @Test("the open default launch guard follows the stored trust record")
+    func openDefaultLaunchGuardFollowsStoredRecord() async throws {
+        let fixture = try PolicyStoreDirectoryFixture()
+        let store = DarwinAtomicPolicyTrustStore(
+            testDirectory: fixture.path,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let state = try trustOnlyState(epoch: 1)
+        #expect(try await insertIfAbsent(state, in: store))
+        let authority = PolicyBootstrapAuthority(
+            instanceId: state.pinnedTrust.instanceId,
+            deviceId: state.pinnedTrust.deviceId,
+            activeDeviceKeyFingerprint: state.pinnedTrust.policyRootFingerprint,
+            deviceAuthorityVersion: 1,
+            canonicalOrigin: "https://control.brewmdm.example",
+            expectedPolicyKeyEpoch: 1
+        )
+
+        let context = try await PolicyTrustManager(store: store)
+            .openDefaultEnforcementContext(authority: authority)
+
+        #expect(try context.launchGuard.withCurrentPolicy { $0.instanceId } == state.pinnedTrust.instanceId)
+
+        let other = try trustOnlyState(epoch: 1)
+        _ = try await store.transaction { _ in .replace(other, ()) }
+        #expect(throws: PolicyLaunchGuard.Refusal.unavailable) {
+            try context.launchGuard.withCurrentPolicy { $0.instanceId }
+        }
+    }
+
     @Test("concurrent transactions are linearizable and re-read inside the mutation")
     func transactionsAreLinearizable() async throws {
         let store = InMemoryPolicyTrustStore()

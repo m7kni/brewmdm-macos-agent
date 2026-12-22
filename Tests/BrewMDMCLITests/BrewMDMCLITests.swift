@@ -318,6 +318,7 @@ struct BrewMDMCLITests {
     func presentsClosedStates() async {
         let states: [(BrewMDMDaemonStatusState, String, Int32)] = [
             (.starting, variantPrefix + "enrollment starting\n", 0),
+            (.notConfigured, variantPrefix + "enrollment not configured\n", 0),
             (.enrolled, variantPrefix + "enrolled\n", 0),
             (.failedClosed, variantPrefix + "enrollment blocked\n", 1),
         ]

@@ -53,9 +53,14 @@ package struct ScriptPolicyAdmission: Sendable {
     /// Check the complete wire record again on every delivery, including after restart.
     package func resultIdentity(_ body: Data) throws -> (runID: String, maximumBytes: Int) {
         let run = try decodeManagedScriptResultV1(body)
-        guard run.instanceId == instanceID, run.deviceId == deviceID,
-              run.purpose == ManagedScriptV1Constants.purposeAdmin
+        let maximumBytes: UInt64
+        switch run.purpose {
+        case ManagedScriptV1Constants.purposeAdmin: maximumBytes = ManagedScriptLimitsV1.adminResultIngressBytes
+        case ManagedScriptV1Constants.purposeAttribute: maximumBytes = ManagedScriptLimitsV1.attributeResultIngressBytes
+        default: throw ManagedScriptPolicyError.invalidEntry
+        }
+        guard run.instanceId == instanceID, run.deviceId == deviceID, UInt64(body.count) <= maximumBytes
         else { throw ManagedScriptPolicyError.invalidEntry }
-        return (run.runId, Int(ManagedScriptLimitsV1.adminResultIngressBytes))
+        return (run.runId, Int(maximumBytes))
     }
 }

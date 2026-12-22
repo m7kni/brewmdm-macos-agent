@@ -373,7 +373,8 @@ private func sysctlString(_ name: String) -> String? {
     return bytes.withUnsafeBufferPointer { nonempty(String(cString: $0.baseAddress!)) }
 }
 
-private func platformSerialNumber() -> String? {
+/// The serial number in the IORegistry platform expert entry, which needs no privilege to read.
+package func platformSerialNumber() -> String? {
     let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
     guard service != 0 else { return nil }
     defer { IOObjectRelease(service) }

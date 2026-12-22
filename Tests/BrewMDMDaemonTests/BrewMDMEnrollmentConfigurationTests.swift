@@ -50,6 +50,20 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(ManagedEnrollmentPreference.decode(["origin": origin, "token": "invalid"], forced: true, origin: origin) == nil)
     }
 
+    @Test("a forced dictionary outside the closed token shape supplies no token")
+    func managedPreferenceRefusesOpenShapes() {
+        let origin = "https://brewmdm.uk"
+        let token = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        )
+        #expect(ManagedEnrollmentPreference.decode(nil, forced: true, origin: origin) == nil)
+        #expect(ManagedEnrollmentPreference.decode(["origin": origin], forced: true, origin: origin) == nil)
+        #expect(ManagedEnrollmentPreference.decode(["token": token], forced: true, origin: origin) == nil)
+        #expect(ManagedEnrollmentPreference.decode(
+            ["origin": origin, "token": token, "proposedDeviceName": "Build Mac"], forced: true, origin: origin
+        ) == nil)
+    }
+
     @Test("accepts only the closed pre-authorised coordinate key set")
     func readsPreauthorisedCoordinate() throws {
         let fixture = try ConfigurationFixture(

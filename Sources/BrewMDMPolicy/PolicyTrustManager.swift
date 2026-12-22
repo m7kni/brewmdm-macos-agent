@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 
 package final class PolicyBootstrapAuthority: Sendable, CustomStringConvertible,
@@ -291,6 +292,66 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     } catch {
       throw Self.mapStoreError(error, fallback: .stateUnavailable)
     }
+  }
+
+  /// The open default for a device the control plane has just reported has no
+  /// policy assigned (macos-agent #665). It needs the verified pinned trust and
+  /// no accepted policy, so a missing, damaged or policy-bearing state never
+  /// opens the device. The caller holds the control plane's current "no policy
+  /// assigned" answer; this method cannot check it. The launch guard refuses at
+  /// spawn once the stored record is anything other than that same trust.
+  package func openDefaultEnforcementContext(
+    authority: PolicyBootstrapAuthority
+  ) async throws -> PolicyEnforcementContext {
+    do {
+      return try await store.transaction { record in
+        let pinned = try Self.openDefaultAuthority(record, authority: authority)
+        let launchGuard = PolicyLaunchGuard(store: store as? DarwinAtomicPolicyTrustStore) { record in
+          guard let current = try? Self.openDefaultAuthority(record, authority: authority),
+                current == pinned else { throw PolicyLaunchGuard.Refusal.unavailable }
+          return current
+        }
+        return .noChange(PolicyEnforcementContext(
+          launchGuard: launchGuard,
+          pinnedTrust: pinned,
+          evaluator: .openDefault,
+          effectiveRevision: 0,
+          authenticatedEnvelopeDigest: Self.openDefaultDigest,
+          catalogueFormulaIdentities: [],
+          upgradeSafety: nil,
+          localHomebrewWrites: nil,
+          versionCeilings: nil,
+          instanceId: pinned.instanceId,
+          deviceId: pinned.deviceId
+        ))
+      }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .stateUnavailable)
+    }
+  }
+
+  /// Names the open default in reports; it is no signed envelope's digest.
+  private static var openDefaultDigest: String {
+    EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
+      Data(SHA256.hash(data: Data("brewmdm-open-default-policy-v1".utf8)))
+    )
+  }
+
+  private static func openDefaultAuthority(
+    _ record: PolicyTrustStoreRecord,
+    authority: PolicyBootstrapAuthority
+  ) throws -> PolicyPinnedTrustV2 {
+    guard case .valid(let state) = record, case .trustOnly = state else {
+      throw PolicyTrustManagerError.stateUnavailable
+    }
+    let pinned = state.pinnedTrust
+    guard pinned.instanceId == authority.context.instanceId,
+      pinned.deviceId == authority.context.deviceId,
+      pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
+    else {
+      throw PolicyTrustManagerError.authorityChanged
+    }
+    return pinned
   }
 
   /// Decide admission synchronously under the same store transaction as policy

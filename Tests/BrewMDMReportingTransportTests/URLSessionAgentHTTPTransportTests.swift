@@ -182,6 +182,44 @@ struct URLSessionAgentHTTPTransportTests {
     }
   }
 
+  @Test("a script result refused as invalid or conflicting is final, and other failures stay retryable",
+    arguments: [400, 409, 401, 503])
+  func managedScriptResultRefusal(status: Int) async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let origin = "https://device.example.invalid"
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: origin)), protocolClasses: [AgentHTTPStubURLProtocol.self]
+    )
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    let run = "40000000-0000-4000-8000-000000000001"
+    let body = Data("""
+      {"schemaId":"urn:brewmdm:protocol:managed-script-result:v1","instanceId":"30000000-0000-4000-8000-000000000001",
+       "deviceId":"30000000-0000-4000-8000-000000000002","effectiveRevision":20,
+       "scriptId":"10000000-0000-4000-8000-000000000001","scriptRevision":7,"runId":"\(run)","purpose":"attribute",
+       "startedAt":1800000001,"durationMilliseconds":25,"outcome":{"kind":"exited","exitCode":3},
+       "stdout":{"maskedText":"","truncated":false},"stderr":{"maskedText":"","truncated":false}}
+      """.utf8)
+    let failure = #"{"error":"invalid-request","cause":"fixture","retryable":false,"requestId":"fixture"}"#
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: status, headers: [
+      "Content-Type": "application/json", "Cache-Control": "no-store",
+    ], bodyChunks: [Data(failure.utf8)]))
+    let refused = [400, 409].contains(status)
+    do {
+      try await transport.submitScriptResult(
+        body, origin: origin, runID: run, bodyLimit: Int(ManagedScriptLimitsV1.attributeResultIngressBytes),
+        credential: credential
+      )
+      Issue.record("a refusal was read as a receipt")
+    } catch ScriptResultSubmissionError.rejected {
+      #expect(refused)
+    } catch AgentHTTPTransportError.invalidResponse {
+      #expect(!refused)
+    }
+    let request = try #require(AgentHTTPStubURLProtocol.capturedRequests().first)
+    #expect(request.path == "/agent/v1/scripts/results")
+    #expect(request.body == body)
+  }
+
   @Test("version-lock application receipts use the fixed authenticated JSON route")
   func versionLockApplicationReceiptWireContract() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, headers: [
@@ -635,6 +673,25 @@ struct URLSessionAgentHTTPTransportTests {
         Data(),
         Data(),
       ])
+  }
+
+  @Test("requests that refuse a Content-Encoding reply ask for an identity reply")
+  func requestsAskForIdentityEncoding() async throws {
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 200, bodyChunks: [Data("response".utf8)])
+    )
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data((0...31).map(UInt8.init)))
+
+    _ = try await transport.challenge(body: Data("challenge".utf8))
+    _ = try await transport.inventory(body: Data("inventory".utf8), credential: credential)
+    _ = try await transport.effectivePolicy(credential: credential)
+    _ = try await transport.companionNotices(body: Data("{}".utf8), credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    #expect(requests.count == 4)
+    #expect(requests.map(\.acceptEncoding) == Array(repeating: "identity", count: 4))
   }
 
   @Test("remote operation transport uses fixed authenticated routes and timeouts")
@@ -1852,6 +1909,7 @@ struct CapturedAgentHTTPRequest: Sendable {
   let query: String?
   let contentType: String?
   let contentEncoding: String?
+  let acceptEncoding: String?
   let idempotencyKey: String?
   let authorization: String?
   let timeout: TimeInterval
@@ -1865,6 +1923,7 @@ struct CapturedAgentHTTPRequest: Sendable {
     query = request.url?.query
     contentType = request.value(forHTTPHeaderField: "Content-Type")
     contentEncoding = request.value(forHTTPHeaderField: "Content-Encoding")
+    acceptEncoding = request.value(forHTTPHeaderField: "Accept-Encoding")
     idempotencyKey = request.value(forHTTPHeaderField: "Idempotency-Key")
     authorization = request.value(forHTTPHeaderField: "Authorization")
     timeout = request.timeoutInterval

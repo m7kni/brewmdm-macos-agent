@@ -29,6 +29,7 @@ struct DaemonStatusXPCTests {
     func closedStatesCarryNoPresentation() throws {
         for state in [
             BrewMDMDaemonStatusState.starting,
+            .notConfigured,
             .enrolled,
             .failedClosed,
         ] {
@@ -263,6 +264,24 @@ struct DaemonStatusXPCTests {
             )
             #expect(decoded?.snapshot == snapshot)
         }
+    }
+
+    @Test("not configured crosses XPC as its own closed state")
+    func notConfiguredRoundTrips() throws {
+        #expect(BrewMDMDaemonStatusState.notConfigured.rawValue == "not-configured")
+        let identifier = UUID()
+        let snapshot = BrewMDMDaemonStatusSnapshot(state: .notConfigured)
+        let replyData = try NSKeyedArchiver.archivedData(
+            withRootObject: BrewMDMDaemonStatusXPCReply(requestIdentifier: identifier, snapshot: snapshot),
+            requiringSecureCoding: true
+        )
+        let decodedReply = try NSKeyedUnarchiver.unarchivedObject(
+            ofClass: BrewMDMDaemonStatusXPCReply.self,
+            from: replyData
+        )
+        let reply = try #require(decodedReply)
+        #expect(reply.snapshot.state == .notConfigured)
+        #expect(reply.reply.snapshot == snapshot)
     }
 
     @Test("ordinary enrolled status cannot carry a blocking reason")

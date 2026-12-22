@@ -5,6 +5,7 @@ import Foundation
 
 enum BrewMDMAppStatus: Equatable, Sendable {
   case starting
+  case notConfigured
   case awaitingApproval(BrewMDMEnrollmentPresentation)
   case enrolled
   case notConverging(BrewMDMDaemonBlockingReason)
@@ -15,6 +16,8 @@ enum BrewMDMAppStatus: Equatable, Sendable {
     switch snapshot.state {
     case .starting:
       self = .starting
+    case .notConfigured:
+      self = .notConfigured
     case .enrolled:
       self = .enrolled
     case .enrolledNotConverging:
@@ -436,6 +439,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
     switch status {
     case .starting:
       "Starting"
+    case .notConfigured:
+      "Not configured"
     case .awaitingApproval:
       "Waiting for approval"
     case .enrolled:

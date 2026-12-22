@@ -328,15 +328,21 @@ package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
               verified.identity.effectiveRevision == policy.effectiveRevision,
               verified.identity.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest
         else { throw ManagedScriptPolicyError.invalidEntry }
-        // Collection is a separate operation. Never turn it into an administrator run.
-        return try (verified.envelope.payload.managedScripts ?? []).compactMap { entry in
-            guard entry.purpose == ManagedScriptV1Constants.purposeAdmin else { return nil }
+        return try (verified.envelope.payload.managedScripts ?? []).map { entry in
+            let purpose = try Self.purpose(of: entry)
+            // The protocol codec already holds each entry to its purpose. Check
+            // the pinned manifest again here, so no bound comes from elsewhere.
+            let bounds = ManagedScriptManifestLimits.pinned.limits(for: purpose)
             guard entry.executionContext == ManagedScriptExecutionContext.daemonNonRoot.rawValue,
                   let interpreter = ManagedScriptInterpreter(rawValue: entry.interpreter),
-                  let output = Int(exactly: entry.runLimits.outputBytesPerStream)
+                  let output = Int(exactly: entry.runLimits.outputBytesPerStream),
+                  bounds.bodyBytes.contains(entry.body.utf8.count),
+                  bounds.timeoutMilliseconds.contains(entry.runLimits.timeoutMilliseconds),
+                  bounds.outputBytesPerStream.contains(output),
+                  entry.schedule.intervalSeconds.map { bounds.intervalSeconds.contains($0) } ?? true
             else { throw ManagedScriptPolicyError.invalidEntry }
             var script = ManagedScript(
-                identity: entry.scriptId, revision: entry.scriptRevision, purpose: .admin,
+                identity: entry.scriptId, revision: entry.scriptRevision, purpose: purpose,
                 interpreter: interpreter, executionContext: .daemonNonRoot,
                 schedule: entry.schedule.intervalSeconds.map { .every(seconds: $0) } ?? .once,
                 runLimits: ManagedScriptRunLimits(
@@ -345,6 +351,24 @@ package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
             )
             script.window = verified.envelope.issuedAt..<entry.expiresAt
             return script
+        }
+    }
+
+    /// An attribute assignment collects a value and an administrator entry runs
+    /// a task. Neither is ever read as the other: the replay key, ingress bound
+    /// and result record all follow the signed purpose.
+    private static func purpose(of entry: ManagedScriptV3) throws -> ManagedScriptPurpose {
+        switch entry.purpose {
+        case ManagedScriptV1Constants.purposeAdmin where entry.attribute == nil:
+            return .admin
+        case ManagedScriptV1Constants.purposeAttribute:
+            guard entry.trigger == "assignment", entry.sourceId == entry.scriptId,
+                  entry.schedule.intervalSeconds != nil, let attribute = entry.attribute,
+                  let valueType = CustomAttributeValueTypeV1(rawValue: attribute.valueType)
+            else { throw ManagedScriptPolicyError.invalidEntry }
+            return .attribute(ManagedScriptAttributeBinding(definitionId: attribute.definitionId, valueType: valueType))
+        default:
+            throw ManagedScriptPolicyError.invalidEntry
         }
     }
 }

@@ -671,13 +671,13 @@ private func captureAcceptance(
   }
 }
 
-private enum PolicyTrustManagerTestRecordKind: Equatable, Sendable {
+enum PolicyTrustManagerTestRecordKind: Equatable, Sendable {
   case absent
   case valid
   case corrupt
 }
 
-private actor PolicyTrustManagerTestStore: PolicyTrustStore {
+actor PolicyTrustManagerTestStore: PolicyTrustStore {
   private var record: PolicyTrustStoreRecord
   private var failure: PolicyTrustStoreError?
 
@@ -719,7 +719,7 @@ private actor PolicyTrustManagerTestStore: PolicyTrustStore {
   }
 }
 
-private struct PolicyTrustFixture {
+struct PolicyTrustFixture {
   let instanceId = "00112233-4455-6677-8899-aabbccddeeff"
   let deviceId = "10213243-5465-7687-98a9-bacbdcedfe0f"
   let otherInstanceId = "11223344-5566-7788-99aa-bbccddeeff00"

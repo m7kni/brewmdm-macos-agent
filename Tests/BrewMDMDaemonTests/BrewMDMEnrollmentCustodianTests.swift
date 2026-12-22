@@ -141,6 +141,32 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
     }
 
+    // Reads this host's managed preferences as production does, so it holds
+    // wherever no enrolment profile is installed.
+    @Test("a profile token source without a forced token starts one interactive claim")
+    func profileSourceWithoutTokenUsesInteractiveClaim() async throws {
+        let issued = try issuedResult()
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [.success(issued)])
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive)
+        let bindings = BindingStoreFixture()
+        let statuses = StatusUpdaterFixture()
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: "engineering/macos", enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config), keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: bindings, sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses, sleep: { _ in throw UnexpectedRetryError() }
+        )
+        try await custodian.establishSession()
+        #expect(starter.events.withLock { $0 } == ["interactive"])
+        #expect(interactive.preapprovalCount == 1)
+        #expect(statuses.snapshots.compactMap(\.locatorCode) == ["12HJKMNP"])
+        #expect(bindings.binding?.approvalProvenance == .interactive)
+    }
+
     @Test("retains one claim across approval polling then persists only the success binding")
     func enrollsWithoutRotatingDuringApprovalPolling() async throws {
         let signingKey = SigningKeyFixture()
@@ -1722,6 +1748,173 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(statuses.snapshots.last?.state == .failedClosed)
     }
 
+    @Test(
+        "an invalid or unsafe configuration fails closed even on an enrolled Mac",
+        arguments: [
+            BrewMDMEnrollmentConfigurationError.invalid,
+            BrewMDMEnrollmentConfigurationError.unsafeRecord,
+        ]
+    )
+    func configurationFailureFailsClosed(
+        _ failure: BrewMDMEnrollmentConfigurationError
+    ) async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: FailingConfigurationReaderFixture(failure),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: signingKey)),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        await #expect(throws: failure) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.map(\.state) == [.failedClosed])
+    }
+
+    @Test("an unenrolled Mac with no configuration waits without failing closed")
+    func unconfiguredMacWaits() async throws {
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let logger = EndpointLogRecorder()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: FailingConfigurationReaderFixture(BrewMDMEnrollmentNotConfigured()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            logger: logger,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        for _ in 0..<2 {
+            await #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
+                try await custodian.establishSession()
+            }
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+        #expect(!(await custodian.hasActiveSession()))
+        #expect(statuses.snapshots.map(\.state) == [.notConfigured, .notConfigured])
+        // The wait is one attempt in the log however often the configuration is read again.
+        #expect(logger.records.map(\.message) == ["event=enrollment-attempt"])
+    }
+
+    @Test("a waiting Mac enrols on the first read that finds a configuration")
+    func waitingMacEnrolsWhenConfigured() async throws {
+        let issued = try issuedResult()
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            completionResults: [
+                .success(EnrollmentResult(
+                    receipt: issued.receipt, platformPrefix: issued.platformPrefix,
+                    credentialState: issued.credentialState, sessionCredential: issued.sessionCredential,
+                    approvalProvenance: .organisationalAuthorisation
+                )),
+            ]
+        )
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [.success(issued)])
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let bindings = BindingStoreFixture()
+        let statuses = StatusUpdaterFixture()
+        let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac SERIAL0001",
+            proposedPlacement: nil, enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: SequencedConfigurationReaderFixture([
+                .failure(BrewMDMEnrollmentNotConfigured()), .success(config),
+            ]),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: bindings, sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: statuses, sleep: { _ in throw UnexpectedRetryError() },
+            managedEnrollmentToken: { origin in origin == "https://brewmdm.uk" ? material : nil }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
+            try await custodian.establishSession()
+        }
+        #expect(starter.events.withLock { $0 }.isEmpty)
+        try await custodian.establishSession()
+
+        // The forced token is read at the claim and never staged or removed as a file.
+        #expect(starter.events.withLock { $0 } == ["managed"])
+        #expect(interactive.preapprovalCount == 0)
+        #expect(bindings.binding?.origin == "https://brewmdm.uk")
+        #expect(bindings.binding?.approvalProvenance == .organisationalAuthorisation)
+        #expect(statuses.snapshots.first?.state == .notConfigured)
+        #expect(statuses.snapshots.last?.state == .enrolled)
+        #expect(!statuses.snapshots.map(\.state).contains(.failedClosed))
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("an enrolled Mac with no configuration starts a session at its bound origin")
+    func enrolledMacWithoutConfigurationUsesBinding() async throws {
+        let signingKey = SigningKeyFixture()
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: FailingConfigurationReaderFixture(BrewMDMEnrollmentNotConfigured()),
+            keyProvider: KeyProviderFixture(signingKey),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(
+                try await binding(signingKey: signingKey, origin: "https://bound.example")
+            ),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        try await custodian.establishSession()
+        _ = try await custodian.acquireSession()
+        let reportingOrigin = try await custodian.reportingOrigin()
+
+        #expect(reportingOrigin.absoluteString == "https://bound.example")
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 1)
+        #expect(statuses.snapshots.map(\.state) == [.enrolled])
+    }
+
+    @Test("a binding for another key is refused even with no configuration to compare")
+    func unconfiguredBindingForAnotherKeyFailsClosed() async throws {
+        let starter = EnrollmentStarterFixture([])
+        let minter = SessionMinterFixture(credential: try credential(0x55))
+        let statuses = StatusUpdaterFixture()
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: FailingConfigurationReaderFixture(BrewMDMEnrollmentNotConfigured()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter,
+            bindingStore: BindingStoreFixture(try await binding(signingKey: SigningKeyFixture())),
+            sessionMinter: minter,
+            statusUpdater: statuses,
+            sleep: { _ in throw UnexpectedRetryError() }
+        )
+
+        await #expect(throws: BrewMDMEnrollmentCustodyError.bindingConflict) {
+            try await custodian.establishSession()
+        }
+
+        #expect(starter.beginCount == 0)
+        #expect(minter.callCount == 0)
+        #expect(statuses.snapshots.map(\.state) == [.failedClosed])
+    }
+
     @Test("a later session cannot replace the enrolled platform-prefix authority")
     func sessionPlatformPrefixChangeFailsClosed() async throws {
         let signingKey = SigningKeyFixture()
@@ -2231,6 +2424,29 @@ private struct ConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading
     let configuration: BrewMDMEnrollmentConfiguration
     init(_ configuration: BrewMDMEnrollmentConfiguration) { self.configuration = configuration }
     func read() throws -> BrewMDMEnrollmentConfiguration { configuration }
+}
+
+private struct FailingConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+    // Omits every production read rule and returns one fixed refusal.
+    let error: any Error
+    init(_ error: any Error) { self.error = error }
+    func read() throws -> BrewMDMEnrollmentConfiguration { throw error }
+}
+
+private final class SequencedConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading {
+    // Omits every production read rule. Each read returns the next fixed outcome and the
+    // last one repeats, which is how a profile arriving between two reads looks.
+    private let outcomes: Mutex<[Result<BrewMDMEnrollmentConfiguration, any Error>]>
+
+    init(_ outcomes: [Result<BrewMDMEnrollmentConfiguration, any Error>]) {
+        self.outcomes = Mutex(outcomes)
+    }
+
+    func read() throws -> BrewMDMEnrollmentConfiguration {
+        try outcomes.withLock { outcomes in
+            try (outcomes.count > 1 ? outcomes.removeFirst() : outcomes[0]).get()
+        }
+    }
 }
 
 private final class ChangingConfigurationReaderFixture: BrewMDMEnrollmentConfigurationReading,

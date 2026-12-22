@@ -134,6 +134,11 @@ struct DaemonStartupRecovery: Sendable {
 
 protocol RuntimeStartupHealthPreservingError: Error {}
 
+/// A Mac waiting for its enrolment configuration has not failed to start. The custodian has
+/// already reported "not configured", and the next attempt reads the configuration again
+/// after the retry delay.
+extension BrewMDMEnrollmentNotConfigured: RuntimeStartupHealthPreservingError {}
+
 private enum DaemonStartupRecoveryError: RuntimeStartupHealthPreservingError {
   case policyDidNotConverge
 }
@@ -303,6 +308,7 @@ let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
 )
 let diagnosticsLogReader = BrewMDMDaemonDiagnosticsLogReader()
 let localHomebrewRunner = BrewMDMDaemonLocalHomebrewRunner()
+let localHomebrewReader = BrewMDMDaemonLocalHomebrewReader()
 let noticesService = BrewMDMDaemonCompanionNotices(custodian: custodian)
 private let setupProgressReader = BrewMDMDaemonSetupProgressReader(custodian: custodian)
 let statusListener = BrewMDMDaemonStatusListener(
@@ -332,6 +338,7 @@ let statusListener = BrewMDMDaemonStatusListener(
       },
       readSetupProgress: { await setupProgressReader.read() },
       localHomebrewRunner: localHomebrewRunner,
+      localHomebrewReader: localHomebrewReader,
       permitsLocalHomebrew: permitsLocalHomebrew
     )
   }

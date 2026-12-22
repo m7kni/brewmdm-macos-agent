@@ -1,4 +1,4 @@
-# BrewMDM macOS agent - Homebrew device agent for Apple Silicon
+# BrewMDM macOS agent - manage Homebrew on a fleet of Macs
 
 [![CI](https://github.com/m7kni/brewmdm-macos-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/m7kni/brewmdm-macos-agent/actions/workflows/ci.yml)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-003f40)](LICENSE)
@@ -6,7 +6,7 @@
 [![Platform: Apple Silicon macOS 27+](https://img.shields.io/badge/macOS-27%2B%20Apple%20Silicon-003f40)](#supported-development-matrix)
 [![Website: brewmdm.app](https://img.shields.io/badge/site-brewmdm.app-003f40)](https://brewmdm.app)
 
-Native Swift device agent for [BrewMDM](https://brewmdm.app) on Apple Silicon Macs. It collects Homebrew inventory, enforces signed policy through a non-root containment boundary and reports compliance state to a self-hosted BrewMDM control plane.
+Native Swift device agent for [BrewMDM](https://brewmdm.app), the open-source, self-hosted MDM for Mac, iPhone and iPad. It runs on Apple Silicon Macs beside Apple device management. It collects Homebrew inventory, enforces signed policy through a non-root containment boundary and reports compliance state to a self-hosted BrewMDM control plane.
 
 > **Pre-release development code:** This repository holds unreleased Apache-2.0-licensed source code. BrewMDM is not yet a distributed product - there is no published installer package, release download or `brew install` distribution.
 
@@ -104,6 +104,10 @@ just check
 [Package.swift](Package.swift) declares the protocol and agent-core requirements; [Package.resolved](Package.resolved) records the exact revisions SwiftPM resolves. Developers need read access to the pinned dependencies while the repositories remain private.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules and [SECURITY.md](SECURITY.md) for security reporting.
+
+## About BrewMDM
+
+[BrewMDM](https://brewmdm.app/) is an open-source, self-hosted MDM for Mac, iPhone and iPad with Homebrew management built in. It is pre-release. See [what is built and what is planned](https://brewmdm.app/features/) and the [other BrewMDM repositories](https://github.com/brewmdm).
 
 ## Licence
 

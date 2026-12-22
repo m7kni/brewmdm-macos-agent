@@ -58,6 +58,7 @@ enum BrewMDMAppDiagnosticsBundle {
   static func make(_ input: BrewMDMAppDiagnosticsBundleInput) -> String {
     let state: String = switch input.status {
     case .starting: "starting"
+    case .notConfigured: "not-configured"
     case .awaitingApproval: "awaiting-approval"
     case .enrolled: "enrolled"
     case .notConverging: "enrolled-not-converging"
