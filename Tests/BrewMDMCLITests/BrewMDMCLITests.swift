@@ -175,6 +175,16 @@ struct BrewMDMCLITests {
         #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 6)
     }
 
+    @Test("doctor does not claim an active policy the daemon never reported")
+    func doctorDoesNotClaimUnreportedPolicy() async throws {
+        let result = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            isExecutable: { _ in true }
+        ).run()
+        #expect(result.standardOutput.contains("PASS policy-trust-state-present:"))
+        #expect(!result.standardOutput.contains("trusted policy is active"))
+    }
+
     @Test("doctor fails path-shim-intact when only the packaged launcher template exists")
     func doctorRequiresActivePathShimLauncher() async throws {
         let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
