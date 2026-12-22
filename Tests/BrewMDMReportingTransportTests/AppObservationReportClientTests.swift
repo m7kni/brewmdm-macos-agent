@@ -976,7 +976,7 @@ actor FixtureAppReportingTransport: AgentHTTPTransport {
     }
 }
 
-private struct CapturedAppReportingRequest: Sendable {
+struct CapturedAppReportingRequest: Sendable {
     let method: String?
     let path: String
     let query: String?
@@ -1013,7 +1013,7 @@ private struct CapturedAppReportingRequest: Sendable {
     }
 }
 
-private final class AppReportingStubURLProtocol: URLProtocol {
+final class AppReportingStubURLProtocol: URLProtocol {
     struct Step: Sendable {
         let path: String
         let query: String?

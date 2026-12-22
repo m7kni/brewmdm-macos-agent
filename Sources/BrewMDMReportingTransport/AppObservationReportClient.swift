@@ -63,6 +63,27 @@ public struct AppObservationReportPassSummary: Equatable, Sendable {
     }
 }
 
+public struct DefinitionFileReportSummary: Equatable, Sendable {
+    public var disposition: AppObservationReportDisposition
+    public var scopesFetched = 0
+    public var receiptsSubmitted = 0
+    public var scopesRefused = 0
+    public var scopesSkippedClockSkew = 0
+    public var readingsFailed = 0
+    public var scopesWithdrawn = 0
+    public var receiptsRejected = 0
+
+    public init(disposition: AppObservationReportDisposition) {
+        self.disposition = disposition
+    }
+
+    func ending(_ disposition: AppObservationReportDisposition) -> Self {
+        var summary = self
+        summary.disposition = disposition
+        return summary
+    }
+}
+
 /// Fetches current-enrolment app reporting scopes, observes local read-only state,
 /// and submits bounded v1 receipts for the exact current generation. Stops and
 /// clears retained scope state cleanly on withdrawal or re-enrolment.
@@ -72,6 +93,7 @@ public actor AppObservationReportClient {
     private let transport: any AgentHTTPTransport
     private let pendingAppObserver: any PendingAppRunningStateObserving
     private let patcherProgressObserver: any AppAutoPatchProgressObserving
+    private let definitionFileReader: any DefinitionFileReading
     private let now: @Sendable () -> UInt64
     private let maximumPages: Int
     private let maximumScopesPerPage: Int
@@ -85,6 +107,7 @@ public actor AppObservationReportClient {
         transport: any AgentHTTPTransport,
         pendingAppObserver: any PendingAppRunningStateObserving = DarwinPendingAppRunningStateObserver(),
         patcherProgressObserver: any AppAutoPatchProgressObserving = AppAutoPatchProgressCollector(),
+        definitionFileReader: any DefinitionFileReading = DarwinDefinitionFileReader(),
         now: @escaping @Sendable () -> UInt64 = {
             let seconds = Date().timeIntervalSince1970
             return seconds >= 0 ? UInt64(seconds.rounded(.down)) : 0
@@ -99,6 +122,7 @@ public actor AppObservationReportClient {
         self.transport = transport
         self.pendingAppObserver = pendingAppObserver
         self.patcherProgressObserver = patcherProgressObserver
+        self.definitionFileReader = definitionFileReader
         self.now = now
         self.maximumPages = maximumPages
         self.maximumScopesPerPage = maximumScopesPerPage
@@ -514,5 +538,137 @@ public actor AppObservationReportClient {
             return .response(response)
         }
         throw AppObservationReportError.unauthorized
+    }
+}
+
+extension AppObservationReportClient {
+    /// Reads the reviewed definition files each current scope names and reports size and digest.
+    /// An unreadable file or a scope outside the fixed list sends nothing for that scope.
+    public func reportDefinitionFilesOnce() async throws -> DefinitionFileReportSummary {
+        try Task.checkCancellation()
+        guard let generation = try await currentGeneration() else {
+            return DefinitionFileReportSummary(disposition: .notEnrolled)
+        }
+        var summary = DefinitionFileReportSummary(disposition: .completed)
+        let scopes: [DefinitionFileScopeV1]
+        switch try await fetchDefinitionScopes(generation: generation) {
+        case .scopes(let fetched): scopes = fetched
+        case .ended(let disposition): return summary.ending(disposition)
+        }
+        summary.scopesFetched = scopes.count
+
+        for scope in scopes {
+            try Task.checkCancellation()
+            guard let body = try definitionFileReceiptBody(for: scope, summary: &summary) else { continue }
+            let transport = self.transport
+            let outcome = try await performAuthenticated(expectedGeneration: generation) { credential in
+                try await transport.definitionFileReceipt(body: body, credential: credential)
+            }
+            guard case .response(let response) = outcome else {
+                return summary.ending(.generationChanged)
+            }
+            switch response.statusCode {
+            case 204 where response.body.isEmpty
+                && response.contentEncoding == nil
+                && response.cacheControl == "no-store":
+                summary.receiptsSubmitted += 1
+            case 409:
+                summary.scopesWithdrawn += 1
+            case 404:
+                return summary.ending(.routeUnavailable)
+            case 429, 503:
+                return summary.ending(.unavailable)
+            default:
+                summary.receiptsRejected += 1
+            }
+        }
+        return summary
+    }
+
+    private enum DefinitionScopeOutcome {
+        case scopes([DefinitionFileScopeV1])
+        case ended(AppObservationReportDisposition)
+    }
+
+    private func fetchDefinitionScopes(
+        generation: AppReportingEnrolmentGeneration
+    ) async throws -> DefinitionScopeOutcome {
+        var scopes: [DefinitionFileScopeV1] = []
+        var cursor: String?
+        let transport = self.transport
+        for _ in 0 ..< maximumPages {
+            try Task.checkCancellation()
+            let after = cursor
+            let outcome = try await performAuthenticated(expectedGeneration: generation) { credential in
+                try await transport.definitionFileScope(after: after, credential: credential)
+            }
+            guard case .response(let response) = outcome else { return .ended(.generationChanged) }
+            // A server without the route is older than this reading.
+            if response.statusCode == 404 { return .ended(.routeUnavailable) }
+            if response.statusCode == 429 || response.statusCode == 503 { return .ended(.unavailable) }
+            guard response.statusCode == 200,
+                  response.contentEncoding == nil,
+                  response.cacheControl == "no-store",
+                  response.contentType == "application/json",
+                  let page = try? DefinitionFilesProtocolV1.decodeScopePage(response.body)
+            else {
+                throw AppObservationReportError.invalidScopeResponse
+            }
+            scopes += page.scopes
+            guard let nextAfter = page.nextAfter else { return .scopes(scopes) }
+            guard cursor.map({ nextAfter > $0 }) ?? true else { break }
+            cursor = nextAfter
+        }
+        throw AppObservationReportError.invalidScopeResponse
+    }
+
+    /// Returns nil, and counts why, when nothing may be sent for this scope.
+    private func definitionFileReceiptBody(
+        for scope: DefinitionFileScopeV1,
+        summary: inout DefinitionFileReportSummary
+    ) throws -> Data? {
+        guard scope.root.utf8.elementsEqual(DefinitionFileLocations.root.utf8),
+              scope.paths.allSatisfy({ DefinitionFileLocations.paths.contains($0) })
+        else {
+            summary.scopesRefused += 1
+            return nil
+        }
+        // Wire times are whole seconds, so a reading in the second of issue could precede the send.
+        let observedAt = now()
+        guard observedAt > scope.issuedAt,
+              observedAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds)
+        else {
+            summary.scopesSkippedClockSkew += 1
+            return nil
+        }
+        guard let files = definitionFileReader.read(
+            paths: scope.paths, maximumBytes: DefinitionFilesLimitsV1.fileSizeBytes
+        ) else {
+            summary.readingsFailed += 1
+            return nil
+        }
+        let receipt = DefinitionFileReceiptV1(
+            schemaId: definitionFileReceiptSchemaIdV1,
+            protocolVersion: DefinitionFilesLimitsV1.formatVersion,
+            scopeId: scope.scopeId,
+            attemptId: scope.attemptId,
+            observedAt: observedAt,
+            files: files.map { DefinitionFileV1(path: $0.path, size: $0.size, sha256: $0.sha256) }
+        )
+        let root: [String: Any] = [
+            "schemaId": receipt.schemaId,
+            "protocolVersion": receipt.protocolVersion,
+            "scopeId": receipt.scopeId,
+            "attemptId": receipt.attemptId,
+            "observedAt": receipt.observedAt,
+            "files": receipt.files.map { ["path": $0.path, "size": $0.size, "sha256": $0.sha256] as [String: Any] },
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]
+        ), (try? DefinitionFilesProtocolV1.decodeReceipt(data)) == receipt
+        else {
+            throw AppObservationReportError.invalidReceipt
+        }
+        return data
     }
 }
