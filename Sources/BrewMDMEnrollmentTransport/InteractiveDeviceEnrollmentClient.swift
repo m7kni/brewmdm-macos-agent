@@ -341,6 +341,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       resumeProofBody = nil
       phase = .awaitingCompletion(claim)
     } catch let error as EnrollmentTransportError {
+      // A failure before dispatch, such as a proof key that is not the claim's key, ends the claim.
+      if case .preapprovalInFlight = phase { phase = .terminal }
       throw error
     } catch let error as EnrollmentHTTPTransportError {
       switch error {
