@@ -1,6 +1,5 @@
 import BrewMDMProtocol
 import Foundation
-import Synchronization
 
 public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonDiagnosticsLogRequesting,
@@ -128,31 +127,25 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   }
 
   private func statusRequest<Value: Sendable>(
-    _ send: (BrewMDMDaemonStatusXPCProtocol, BrewMDMDaemonStatusContinuationResolver<Value>) -> Void
+    _ send: (BrewMDMDaemonStatusXPCProtocol, XPCContinuationResolver<Value, BrewMDMDaemonStatusClientError>) -> Void
   ) async throws -> Value {
-    let connection = statusConnection()
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonStatusContinuationResolver(
-        continuation,
-        connection: connection
-      )
-      connection.interruptionHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.invalidationHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.activate()
-      guard
-        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-          resolver.resume(.failure(.connectionUnavailable))
-        }) as? BrewMDMDaemonStatusXPCProtocol
-      else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
-      send(proxy, resolver)
-    }
+    try await withXPCReply(
+      statusConnection(),
+      as: (any BrewMDMDaemonStatusXPCProtocol).self,
+      unavailable: BrewMDMDaemonStatusClientError.connectionUnavailable,
+      send: send
+    )
+  }
+
+  private func catalogueExchange<Value: Sendable>(
+    _ send: (BrewMDMDaemonStatusXPCProtocol, XPCContinuationResolver<Value, BrewMDMDaemonCatalogueClientError>) -> Void
+  ) async throws -> Value {
+    try await withXPCReply(
+      statusConnection(),
+      as: (any BrewMDMDaemonStatusXPCProtocol).self,
+      unavailable: BrewMDMDaemonCatalogueClientError.connectionUnavailable,
+      send: send
+    )
   }
 
   public func selfInstall(
@@ -168,30 +161,11 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       packageKind: packageKind,
       packageIdentity: packageIdentity
     )
-    let connection = NSXPCConnection(machServiceName: machServiceName.rawValue)
-    connection.remoteObjectInterface = NSXPCInterface(with: BrewMDMDaemonStatusXPCProtocol.self)
-    connection.setCodeSigningRequirement(daemonIdentity.designatedRequirement)
-
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonSelfInstallContinuationResolver(
-        continuation,
-        connection: connection
-      )
-      connection.interruptionHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.invalidationHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.activate()
-      guard
-        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-          resolver.resume(.failure(.connectionUnavailable))
-        }) as? BrewMDMDaemonStatusXPCProtocol
-      else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
+    return try await withXPCReply(
+      statusConnection(),
+      as: (any BrewMDMDaemonStatusXPCProtocol).self,
+      unavailable: BrewMDMDaemonSelfInstallClientError.connectionUnavailable
+    ) { proxy, resolver in
       proxy.selfInstall(request) { reply in
         do {
           resolver.resume(
@@ -213,27 +187,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   public func catalogue() async throws -> BrewMDMDaemonCatalogueSnapshot {
     let requestIdentifier = UUID()
     let request = BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: requestIdentifier)
-    let connection = statusConnection()
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonCatalogueContinuationResolver(
-        continuation,
-        connection: connection
-      )
-      connection.interruptionHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.invalidationHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.activate()
-      guard
-        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-          resolver.resume(.failure(.connectionUnavailable))
-        }) as? BrewMDMDaemonStatusXPCProtocol
-      else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
+    return try await catalogueExchange { proxy, resolver in
       proxy.catalogue(request) { reply in
         do {
           resolver.resume(
@@ -272,27 +226,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       packageIdentity: packageIdentity,
       justification: justification
     )
-    let connection = statusConnection()
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonCatalogueContinuationResolver(
-        continuation,
-        connection: connection
-      )
-      connection.interruptionHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.invalidationHandler = {
-        resolver.resume(.failure(.connectionUnavailable))
-      }
-      connection.activate()
-      guard
-        let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-          resolver.resume(.failure(.connectionUnavailable))
-        }) as? BrewMDMDaemonStatusXPCProtocol
-      else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
+    return try await catalogueExchange { proxy, resolver in
       proxy.catalogueRequest(request) { reply in
         do {
           resolver.resume(
@@ -315,18 +249,7 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     identifier: UUID,
     send: (any BrewMDMDaemonStatusXPCProtocol, @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void) -> Void
   ) async throws -> Data {
-    let connection = statusConnection()
-    return try await withCheckedThrowingContinuation { continuation in
-      let resolver = BrewMDMDaemonCatalogueContinuationResolver(continuation, connection: connection)
-      connection.interruptionHandler = { resolver.resume(.failure(.connectionUnavailable)) }
-      connection.invalidationHandler = { resolver.resume(.failure(.connectionUnavailable)) }
-      connection.activate()
-      guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-        resolver.resume(.failure(.connectionUnavailable))
-      }) as? BrewMDMDaemonStatusXPCProtocol else {
-        resolver.resume(.failure(.connectionUnavailable))
-        return
-      }
+    return try await catalogueExchange { proxy, resolver in
       send(proxy) { reply in
         do {
           resolver.resume(.success(try BrewMDMDaemonCatalogueReplyValidator.payload(reply, for: identifier)))
@@ -400,116 +323,5 @@ extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
         BrewMDMManagedCatalogueSelectionXPC(identifier: identifier, key: key, selection: selection), reply: reply)
     }
     return try BrewMDMManagedCataloguePayload.result(payload, for: selection)
-  }
-}
-
-private final class BrewMDMDaemonStatusResolution: Sendable {
-  private let resolved = Mutex(false)
-
-  func claim() -> Bool {
-    resolved.withLock {
-      guard !$0 else { return false }
-      $0 = true
-      return true
-    }
-  }
-}
-
-private final class BrewMDMDaemonStatusContinuationResolver<Value: Sendable>:
-  @unchecked Sendable
-{
-  private let resolution = BrewMDMDaemonStatusResolution()
-  private let lock = NSLock()
-  private var continuation: CheckedContinuation<Value, Error>?
-  private var connection: NSXPCConnection?
-
-  init(_ continuation: CheckedContinuation<Value, Error>, connection: NSXPCConnection) {
-    self.continuation = continuation
-    self.connection = connection
-  }
-
-  func resume(_ result: Result<Value, BrewMDMDaemonStatusClientError>) {
-    guard resolution.claim() else { return }
-    lock.lock()
-    let continuation = continuation
-    let connection = connection
-    self.continuation = nil
-    self.connection = nil
-    lock.unlock()
-    connection?.interruptionHandler = nil
-    connection?.invalidationHandler = nil
-    connection?.invalidate()
-    switch result {
-    case .success(let value):
-      continuation?.resume(returning: value)
-    case .failure(let error):
-      continuation?.resume(throwing: error)
-    }
-  }
-}
-
-private final class BrewMDMDaemonSelfInstallContinuationResolver<Value: Sendable>:
-  @unchecked Sendable
-{
-  private let resolution = BrewMDMDaemonStatusResolution()
-  private let lock = NSLock()
-  private var continuation: CheckedContinuation<Value, Error>?
-  private var connection: NSXPCConnection?
-
-  init(_ continuation: CheckedContinuation<Value, Error>, connection: NSXPCConnection) {
-    self.continuation = continuation
-    self.connection = connection
-  }
-
-  func resume(_ result: Result<Value, BrewMDMDaemonSelfInstallClientError>) {
-    guard resolution.claim() else { return }
-    lock.lock()
-    let continuation = continuation
-    let connection = connection
-    self.continuation = nil
-    self.connection = nil
-    lock.unlock()
-    connection?.interruptionHandler = nil
-    connection?.invalidationHandler = nil
-    connection?.invalidate()
-    switch result {
-    case .success(let value):
-      continuation?.resume(returning: value)
-    case .failure(let error):
-      continuation?.resume(throwing: error)
-    }
-  }
-}
-
-private final class BrewMDMDaemonCatalogueContinuationResolver<Value: Sendable>:
-  @unchecked Sendable
-{
-  private let resolution = BrewMDMDaemonStatusResolution()
-  private let lock = NSLock()
-  private var continuation: CheckedContinuation<Value, Error>?
-  private var connection: NSXPCConnection?
-
-  init(_ continuation: CheckedContinuation<Value, Error>, connection: NSXPCConnection) {
-    self.continuation = continuation
-    self.connection = connection
-  }
-
-  func resume(_ result: Result<Value, BrewMDMDaemonCatalogueClientError>) {
-    guard resolution.claim() else { return }
-    lock.lock()
-    let continuation = continuation
-    let connection = connection
-    self.continuation = nil
-    self.connection = nil
-    lock.unlock()
-    connection?.interruptionHandler = nil
-    connection?.invalidationHandler = nil
-    connection?.invalidate()
-    switch result {
-    case .success(let value):
-      continuation?.resume(returning: value)
-    case .failure(let error):
-      continuation?.resume(throwing: error)
-    }
   }
 }
