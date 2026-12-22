@@ -336,6 +336,16 @@ do
     expect_failure hosted-runner-or-environment "$temporary_root/workflow.yml" "$packager"
 done
 
+# The preflight holds the non-cancelling release concurrency group, so it keeps
+# its job-wide budget. Losing or widening it must fail.
+for mutation in \
+    's/(production-signing-preflight:\n(?:.*\n)*?)    timeout-minutes: 15\n/$1/' \
+    's/(production-signing-preflight:\n(?:.*\n)*?    timeout-minutes: )15\n/${1}360\n/'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure preflight-job-timeout "$temporary_root/workflow.yml" "$packager"
+done
+
 # The tailnet join and the hosts entry are pinned whole and come before the
 # reachability probe. A wider tag, a cached tailscale build, accepting tailnet
 # DNS, a stored key, keeping the tailnet resolver or losing the join must fail.
