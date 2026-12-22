@@ -84,12 +84,16 @@ struct PreauthorisedEnrollmentRecoveryTests {
 
   @Test("a gateway failure on a pre-authorised proof replays the exact proof", arguments: [502, 504])
   func gatewayFailureReplaysPreauthorisedProof(_ status: Int) async throws {
-    let transport = BoundActiveTransport(status: 201, firstProofStatus: status)
-    let pending = try await beginBoundActive(transport)
+    let signingKey = EnrollmentTestSigningKey()
+    let transport = BoundActiveTransport(
+      status: 201, firstProofStatus: status, preparedKey: try await signingKey.publicKeyX963()
+    )
+    let pending = try await beginBoundActive(transport, signingKey: signingKey)
 
     await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
       try await pending.provePreapproval()
     }
+    try #require(await transport.proofBodies.count == 1, "the first proof must reach the server")
     try await pending.provePreapproval()
 
     let proofs = await transport.proofBodies
@@ -97,11 +101,24 @@ struct PreauthorisedEnrollmentRecoveryTests {
     #expect(proofs[0] == proofs[1])
   }
 
+  @Test("a prepared claim for another key ends without sending a proof")
+  func mismatchedPreparedKeyEndsClaim() async throws {
+    let transport = BoundActiveTransport(status: 201)
+    let pending = try await beginBoundActive(transport)
+
+    for _ in 0..<2 {
+      await #expect(throws: EnrollmentTransportError.terminal) {
+        try await pending.provePreapproval()
+      }
+    }
+    #expect(await transport.proofBodies.isEmpty)
+  }
+
   private func beginBoundActive(
-    _ transport: BoundActiveTransport
+    _ transport: BoundActiveTransport, signingKey: EnrollmentTestSigningKey = EnrollmentTestSigningKey()
   ) async throws -> PreauthorisedPendingEnrollmentCapability {
     let client = PreauthorisedDeviceEnrollmentClient(
-      signingKey: EnrollmentTestSigningKey(), authorizer: VectorPreauthorisedAuthorizer(),
+      signingKey: signingKey, authorizer: VectorPreauthorisedAuthorizer(),
       transport: transport, platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
       unixSeconds: { 1_785_753_600 }, idempotencyKey: { "bound-active-operation" },
       transitionRecorder: CapturedTransitionRecorder()
@@ -226,16 +243,25 @@ private actor BoundActiveTransport: EnrollmentHTTPTransport {
   private(set) var proofBodies = [Data]()
   private let prepareStatus: Int
   private let firstProofStatus: Int
-  init(status: Int, prepareStatus: Int = 201, firstProofStatus: Int = 204) {
+  private let preparedKey: Data?
+  /// The prepare vector names a fixed public key. Give `preparedKey` when the device must prove its own key.
+  init(status: Int, prepareStatus: Int = 201, firstProofStatus: Int = 204, preparedKey: Data? = nil) {
     self.status = status
     self.prepareStatus = prepareStatus
     self.firstProofStatus = firstProofStatus
+    self.preparedKey = preparedKey
   }
   func claimCount() -> Int { count }
   func preparePreauthorisedEnrollment(body _: Data, reconcile _: Bool) async throws -> EnrollmentHTTPResponse {
     prepareCount += 1
-    return EnrollmentHTTPResponse(statusCode: prepareStatus, retryAfter: nil,
-      body: try vectorMessage("prepare-created-bound-active"))
+    var body = try vectorMessage("prepare-created-bound-active")
+    if let preparedKey {
+      var prepared = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+      prepared["publicKey"] = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(preparedKey)
+      prepared["keyFingerprint"] = digest(preparedKey)
+      body = try JSONSerialization.data(withJSONObject: prepared, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+    return EnrollmentHTTPResponse(statusCode: prepareStatus, retryAfter: nil, body: body)
   }
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
     let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
