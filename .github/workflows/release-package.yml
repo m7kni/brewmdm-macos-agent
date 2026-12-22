@@ -74,19 +74,15 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # While this repository is private, both jobs run on the owner's own Macs,
-    # label brewmdm-signing and no other. They go back to a fresh GitHub-hosted
-    # Mac (xcode-27) when it becomes public: a public repository must not reach
-    # a private runner. The Mac persists, but each job has a local account of its
-    # own, and the host stops that account's processes and wipes its home,
-    # temporary folders and keychains when the runner ends, however the job ended.
-    # The Mac is already on the tailnet, so the job joins and changes nothing
-    # there. Signing material still comes from OpenBao, not from GitHub.
+    # A fresh GitHub-hosted Mac for every release, discarded afterwards, so no
+    # signing residue outlives the job. It joins the tailnet as a short-lived
+    # node (tag:gha, which reaches only OpenBao on 443) and reads the signing
+    # material from OpenBao as before: custody stays there, not in GitHub.
     # The OpenBao roles bind this repository, main, workflow_dispatch,
-    # runner_environment=self-hosted and environment=release-signing, so a job
-    # outside that environment is rejected at login.
+    # runner_environment=github-hosted and environment=release-signing, so a
+    # job without the owner's approval is rejected at login.
     environment: release-signing
-    runs-on: brewmdm-signing
+    runs-on: xcode-27
     # Apple notarization can remain queued for longer than 45 minutes even
     # after a successful signed upload. Leave enough time for the waiter to
     # receive the terminal result, staple, and upload the protected artifact.
@@ -108,11 +104,23 @@ jobs:
       BREWMDM_ENDPOINT_UPDATE_ROLLBACK_FLOOR: ${{ inputs.rollback_floor }}
       BREWMDM_BUILD_VARIANT: ${{ inputs.build_variant }}
     steps:
-      # The mask and the reachability check come first and hold no signing material.
-      # The OpenBao address is an identifier, not a credential. It is a secret of
-      # the release-signing environment so that GitHub masks it in the log, which
+      # The mask, the join, the route drop and the hosts entry come first, because a
+      # hosted runner has no other way to reach OpenBao. They hold no signing material.
+      # The action always passes a bare --accept-routes, and the client refuses a
+      # flag given twice, so args must not repeat it: the step after it turns routes
+      # off before anything else uses the network. On macOS the
+      # tailscale action points the system resolver at the tailnet resolver
+      # whenever MagicDNS is on, whatever --accept-dns says, and tag:gha may not
+      # reach the tailnet's own nameserver; so the hosts step hands DNS back to
+      # the runner's DHCP default (the image sets no static servers) and names
+      # OpenBao alone, keeping GitHub, Apple notarisation and timestamping
+      # resolvable. No cache: a signing job builds the pinned tailscale itself.
+      # The client id, the audience and the OpenBao address are identifiers, not
+      # credentials. They are secrets of the release-signing environment because
+      # the log of a public repository is public: GitHub masks a secret there, and
       # prints a variable, an input's default or a literal. GitHub masks only the
-      # whole value, so the first step masks the bare host and the tailnet name.
+      # whole value, and on macOS the tailscale action prints the tailnet name, so
+      # the first step masks the bare host and that name before the join.
       - name: Mask the private route
         timeout-minutes: 1
         shell: bash
@@ -127,6 +135,42 @@ jobs:
           openbao_host=${BAO_ADDR#https://}
           echo "::add-mask::$openbao_host"
           echo "::add-mask::${openbao_host#*.}"
+
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
 
       - name: Preflight OpenBao reachability
         # This must stay before checkout, dependency setup and the repository
@@ -167,67 +211,6 @@ jobs:
           esac
           echo "OpenBao reachability preflight passed: runner=${RUNNER_NAME:-unknown} host=$openbao_host http_status=$http_status"
 
-      # A consumer-side deploy-key secret cannot prove that its public half
-      # remains registered on its private target. Mint a short-lived, target-
-      # scoped token before any checkout so an orphaned key fails before this
-      # dispatch reaches the repository gate or spends a rollback floor.
-      - name: Mint deploy-key preflight token
-        id: deploy-key-preflight-token
-        uses: rknightion/.github/.github/actions/broker-token@81621dda098024bcc3b8ef6045fe8117327520ba # v1.58.0
-        with:
-          permission-set: brewmdm-macos-agent-release-deploy-key-preflight
-          bao-addr: ${{ secrets.BAO_ADDR }}
-          join-tailnet: "false"
-
-      - name: Verify private dependency deploy-key registrations
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.deploy-key-preflight-token.outputs.token }}
-        run: |
-          set -euo pipefail
-
-          # The hosted image has gh in /opt/homebrew/bin. A runner without that
-          # prefix on PATH died here with exit 127 (runs 33383255112 and
-          # 33401366895), so both Homebrew prefixes are appended. The guard converts a bare
-          # "command not found" into a named cause. See BMA-0075.
-          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-          command -v gh >/dev/null \
-            || { echo "::error::deploy-key preflight failed: gh not resolvable on PATH; runner=${RUNNER_NAME:-unknown}"; exit 1; }
-
-          test -n "$GH_TOKEN"
-
-          # Request only metadata used to identify each consumer pairing. Do
-          # not retrieve, persist, or print an SSH public-key value.
-          protocol_keys=$(gh api --paginate 'repos/m7kni/brewmdm-protocol/keys?per_page=100' \
-            --jq '.[] | select(.read_only == true) | .title')
-          agent_core_keys=$(gh api --paginate 'repos/m7kni/brewmdm-agent-core/keys?per_page=100' \
-            --jq '.[] | select(.read_only == true) | .title')
-
-          require_pair() {
-            local target=$1 consumer=$2 title=$3 keys=$4
-            if ! printf '%s\n' "$keys" | grep -Fx "$title" >/dev/null; then
-              echo "::error::deploy-key preflight failed: missing read-only registration target=$target consumer=$consumer"
-              exit 1
-            fi
-            echo "deploy-key preflight passed: target=$target consumer=$consumer"
-          }
-
-          require_pair \
-            m7kni/brewmdm-protocol \
-            m7kni/brewmdm-macos-agent \
-            brewmdm-brewmdm-macos-agent-ci-2026-08-29 \
-            "$protocol_keys"
-          require_pair \
-            m7kni/brewmdm-protocol \
-            m7kni/brewmdm-agent-core \
-            brewmdm-brewmdm-agent-core-ci-2026-08-29 \
-            "$protocol_keys"
-          require_pair \
-            m7kni/brewmdm-agent-core \
-            m7kni/brewmdm-macos-agent \
-            brewmdm-brewmdm-macos-agent-ci-2026-08-29 \
-            "$agent_core_keys"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,28 +226,32 @@ jobs:
             *) echo '::error::macOS 27 or later is required for BrewMDM package builds.'; exit 1 ;;
           esac
 
-      # CI runs on these Macs with the Xcode they have selected, which is 27.3. A
-      # release must come from the toolchain that CI checked, so another compiler
-      # stops here. When CI moves to another Xcode, move this version with it.
-      - name: Check the Xcode that CI builds with
+      # CI compiles and tests with Xcode 27.3; the image defaults to 27.1, whose
+      # Swift is older. A release must come from the toolchain that CI checked.
+      # When CI moves to another Xcode, move this path with it.
+      - name: Select the Xcode that CI builds with
         timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail
-          swift_version=$(swift --version)
-          printf '%s\n' "$swift_version"
-          case "$swift_version" in
-            *'(swiftlang-6.4.4.3.6 clang-2100.5.3.3)'*) ;;
-            *) echo '::error::the selected Xcode is not the one that CI builds with'; exit 1 ;;
-          esac
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          export DEVELOPER_DIR="$developer_dir"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
           df -h "$GITHUB_WORKSPACE"
 
       # Before the gate and before OpenBao is read. A runner in the system
       # security session can chain only through intermediates in
       # /Library/Keychains/System.keychain, whatever it imports for itself, and
       # one without the public G2 intermediate there cannot sign (run
-      # 45889848460). These runners are in that session, so a Mac without G2 is
-      # refused here, before it is handed anything.
+      # 45889848460). The hosted image carries G2 there and runs jobs in a
+      # logged-in session, so this passes; it stays to name the cause if not.
       - name: Check the signing host can chain the pinned identities
         timeout-minutes: 1
         shell: bash
@@ -331,7 +318,7 @@ jobs:
           "$actionlint_directory/actionlint" -version
           echo "$actionlint_directory" >> "$GITHUB_PATH"
 
-      # The gate needs SwiftLint. The pinned build does not depend on the host's.
+      # The hosted image has no SwiftLint, and the gate fails without it.
       - name: Install checksum-verified SwiftLint
         timeout-minutes: 3
         shell: bash
@@ -364,10 +351,11 @@ jobs:
 
       - name: Run complete repository gate
         # Bounded well below the job's 150 minutes ON PURPOSE. The gate took about
-        # 14 minutes on these Macs, which CI shares, so it gets 60 minutes;
-        # without a step bound here a hung `swift test` consumes the whole job
-        # budget and GitHub reports the result as `cancelled`, which is
-        # indistinguishable from a human pressing stop. Run 32647213752 burned 5310s that way on 2026-08-23 and produced
+        # 14 minutes on the self-hosted Mac, and a standard hosted Mac has far
+        # fewer cores, so it gets 60 minutes; without a step bound here a
+        # hung `swift test` consumes the whole job budget and GitHub reports the
+        # result as `cancelled`, which is indistinguishable from a human pressing
+        # stop. Run 32647213752 burned 5310s that way on 2026-08-23 and produced
         # no package. A step bound turns that into an honest failure with the
         # step named, and still leaves over an hour for signing and notarisation,
         # which is the part that genuinely needs a long budget because it waits
@@ -387,7 +375,7 @@ jobs:
 
       - name: Read protected signing material from OpenBao
         # Custody lives in OpenBao, not in GitHub. The role pins this
-        # repository, this ref, a self-hosted runner and the release-signing
+        # repository, this ref, a GitHub-hosted runner and the release-signing
         # environment, and issues a token
         # valid for five minutes with three uses. GitHub holds no copy of the
         # Apple signing identity, its passphrase, the provisioning profile, the
@@ -402,7 +390,8 @@ jobs:
         # in the job environment while just check runs repository test
         # code. Minimising that window is worth a slower failure.
         #
-        # join-tailnet is false because the Mac is already on the tailnet.
+        # join-tailnet is false because the job joined the tailnet in its first
+        # step and named OpenBao in the hosts file.
         #
         # A failure here is infrastructure - OpenBao down or sealed, or the
         # tailnet - not the commit.
@@ -490,8 +479,8 @@ jobs:
           # A runner account may outlive this job, so the user keychain search
           # list must be restored afterwards - otherwise a later job inherits a
           # search list pointing at a keychain that cleanup has already deleted.
-          # Restored by the Remove signing material step. (The host also wipes the
-          # job's account after the job; this does not rely on that.)
+          # Restored by the Remove signing material step. (A hosted runner is
+          # discarded after the job; this does not rely on that.)
           security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/previous-keychain-search-list"
           # Include the system keychains, not just the signing keychain. Trust
           # evaluation needs the Apple Root CA anchor, and replacing the search
@@ -672,9 +661,10 @@ jobs:
       contents: read
       id-token: write
     environment: release-signing
-    runs-on: brewmdm-signing
+    runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the mask, checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), the mask, route
+    # drop and hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
       - name: Mask the private route
@@ -691,6 +681,42 @@ jobs:
           openbao_host=${BAO_ADDR#https://}
           echo "::add-mask::$openbao_host"
           echo "::add-mask::${openbao_host#*.}"
+
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
 
       - name: Check out repository for profile check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

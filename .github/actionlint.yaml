@@ -1,9 +1,4 @@
-# CI runs on GitHub-hosted images only. brewmdm-signing is declared for release-package.yml alone and
-# goes when no release job names it. The trusted lint reads this file from main, so the hosted label that
-# release-package.yml returns to is allowed here first.
-self-hosted-runner:
-  labels:
-    - brewmdm-signing
+# CI and release signing run on GitHub-hosted images only, so no self-hosted label is declared.
 
 # actionlint 1.7.12, the version CI installs, predates the GitHub-hosted
 # `ubuntu-26.04` label (upstream rhysd/actionlint#682). Exempt only that one diagnostic,

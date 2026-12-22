@@ -32,7 +32,6 @@ core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@81621dda098024bcc3b8ef6045fe8117327520ba' # v1.58.0
-broker_action='rknightion/.github/.github/actions/broker-token@81621dda098024bcc3b8ef6045fe8117327520ba' # v1.58.0
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
 trigger_count=$(
@@ -125,12 +124,15 @@ preflight_input='      production_signing_preflight:
         default: false'
 test "$(grep -FxA 3 '      production_signing_preflight:' "$workflow")" = "$preflight_input" || fail "$LINENO"
 
-# Both jobs start by masking the private route, and the package job then checks
-# that OpenBao answers. The mask is pinned whole: the OpenBao address is a secret
-# because a log prints a variable and masks a secret, and the host and the tailnet
-# name are masked before anything can print them. The jobs run on the owner's own
-# Macs, which are already on the tailnet, so no step may join it, change its
-# routes or DNS, or edit the hosts file.
+# Both jobs start on a fresh GitHub-hosted Mac by masking the private route,
+# joining the tailnet as a short-lived node, dropping its routes and naming
+# OpenBao in the hosts file. The four steps are pinned whole: the action itself passes --accept-routes, which
+# the client refuses twice, so args leave it out and the next step turns it off;
+# tag:gha reaches only OpenBao on 443; the client id, the audience and the OpenBao
+# address are secrets, because a public log prints a variable and masks a secret;
+# the host and the tailnet name are masked before the join, which prints that name
+# on macOS, and the address as soon as it is known; nothing is cached between jobs, and the resolver goes back to the runner's own so that
+# public names keep resolving. They carry no signing material.
 read_expected <<'EOF'
       - name: Mask the private route
         timeout-minutes: 1
@@ -146,20 +148,58 @@ read_expected <<'EOF'
           openbao_host=${BAO_ADDR#https://}
           echo "::add-mask::$openbao_host"
           echo "::add-mask::${openbao_host#*.}"
+
+      - name: Join the tailnet as a short-lived node
+        timeout-minutes: 10
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
+          tags: tag:gha
+          version: '1.104.4'
+          args: --accept-dns=false --exit-node=
+          use-cache: false
+
+      - name: Drop tailnet routes and DNS
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false --accept-dns=false
+          [ "$(tailscale get accept-routes)" = false ]
+          [ "$(tailscale get accept-dns)" = false ]
+
+      - name: Name OpenBao in the hosts file
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          sudo networksetup -setdnsservers Ethernet empty
+          sudo networksetup -setsearchdomains Ethernet empty
+          openbao_ip=$(tailscale ip -4 openbao)
+          test -n "$openbao_ip"
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
 EOF
-mask_expected=$expected
-package_mask=$(/usr/bin/awk '
+join_expected=$expected
+tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c' # v4.4.0
+test "$(grep -Fc "uses: $tailscale_action # v4.4.0" "$workflow")" -eq 2 || fail "$LINENO"
+package_join=$(/usr/bin/awk '
     /^  package:$/ { job = 1; next }
     job && /^  [^ #]/ { exit }
     job && /^    steps:$/ { in_steps = 1; next }
     in_steps && $0 == "      - name: Preflight OpenBao reachability" { exit }
     in_steps && !/^ *#/ { print }
 ' "$workflow")
-test "$package_mask" = "$mask_expected" || fail "$LINENO"
+test "$package_join" = "$join_expected" || fail "$LINENO"
 test "$(grep -Fxc '      - name: Mask the private route' "$workflow")" -eq 2 || fail "$LINENO"
-if grep -Ev '^ *#' "$workflow" | grep -Eq 'sudo|networksetup|/etc/hosts|tailscale'; then
-    fail "$LINENO"
-fi
+test "$(grep -Fxc '      - name: Join the tailnet as a short-lived node' "$workflow")" -eq 2 || fail "$LINENO"
+test "$(grep -Fxc '      - name: Drop tailnet routes and DNS' "$workflow")" -eq 2 || fail "$LINENO"
+test "$(grep -Fxc '      - name: Name OpenBao in the hosts file' "$workflow")" -eq 2 || fail "$LINENO"
 
 # Pin the whole diagnostic job so it cannot inherit release work, use the
 # ordinary secret reader, acquire another record or upload any data.
@@ -172,12 +212,13 @@ read_expected <<EOF
       contents: read
       id-token: write
     environment: release-signing
-    runs-on: brewmdm-signing
+    runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the mask, checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), the mask, route
+    # drop and hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
-$mask_expected
+$join_expected
 
       - name: Check out repository for profile check
         uses: $checkout_action # v7.0.1
@@ -193,29 +234,28 @@ preflight_expected=$expected
 test "$preflight_job" = "$preflight_expected" || fail "$LINENO"
 test -f "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py" || fail "$LINENO"
 test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"' "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py")" -eq 1 || fail "$LINENO"
-# While this repository is private, both jobs run on exactly the label
-# brewmdm-signing: the owner's own Macs, in a runner group that refuses a public
-# repository. No other label is allowed: not a GitHub-hosted one, not the CI label
-# macos-pool, not a generic self-hosted one. A label pins a string, not which
-# machines answer it, and it once handed the signing material to a lab VM that had
-# joined the pool (BMA-0008), so who may join is the runner fleet's control. When
-# the repository becomes public, both jobs go back to a fresh GitHub-hosted
-# xcode-27 Mac. The OpenBao roles bind runner_environment=self-hosted and
-# environment=release-signing, and move back to github-hosted with the jobs.
-test "$(grep -Fxc '    runs-on: brewmdm-signing' "$workflow")" -eq 2 || fail "$LINENO"
+# GitHub-hosted, never self-hosted. Until 2026-12-21 this job ran on the
+# self-hosted signing pool (label brewmdm-signing), whose machines persist
+# between jobs; a label pins a string, not which machines answer it, and once
+# handed the signing material to a lab VM that had joined the pool (BMA-0008).
+# A public repository must not reach a private or signing runner group at all,
+# so both jobs now run on a fresh GitHub-hosted xcode-27 Mac that is discarded
+# afterwards. The OpenBao roles bind runner_environment=github-hosted and
+# environment=release-signing, which the owner approves on each dispatch.
+test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Fxc '    environment: release-signing' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Ec '^[[:space:]]*environment:' "$workflow")" -eq 2 || fail "$LINENO"
 
-# Reachability must be the first step after the mask, before checkout or any
-# repository work. It is deliberately credential-free: this probe only proves that
-# the runner can reach the fixed OpenBao health endpoint. The name and body are
-# read from the second step, so a compliant block later in the job cannot satisfy
-# them.
+# Reachability must be the first step after the tailnet join, the route drop and
+# the hosts entry, before checkout or any repository work. It is deliberately
+# credential-free: this probe only proves that the runner can reach the
+# fixed OpenBao health endpoint. The name and body are read from the fifth
+# step, so a compliant block later in the job cannot satisfy them.
 first_step_name=$(
     /usr/bin/awk '
         /^    steps:$/ { in_steps = 1; next }
-        in_steps && /^      - name:/ { count += 1; if (count == 2) { print; exit } }
+        in_steps && /^      - name:/ { count += 1; if (count == 5) { print; exit } }
     ' "$workflow"
 )
 test "$first_step_name" = '      - name: Preflight OpenBao reachability' || fail "$LINENO"
@@ -224,9 +264,9 @@ first_step=$(
         /^    steps:$/ { in_steps = 1; next }
         in_steps && /^      - name:/ {
             count += 1
-            if (count == 3) exit
+            if (count == 6) exit
         }
-        in_steps && count == 2 { print }
+        in_steps && count == 5 { print }
     ' "$workflow"
 )
 # The address is the one secret it may read; it is an identifier, not a credential.
@@ -253,32 +293,19 @@ test "$(first_step_count '              echo "::error::OpenBao reachability pref
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 4 || fail "$LINENO"
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail "$LINENO"
-# The deploy-key preflight is the only broker consumer in this release job. Its
-# token is constrained to Administration:read on the two private dependency
-# targets and is consumed before the first checkout.
-test "$(grep -Fc "uses: $broker_action" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '      - name: Mint deploy-key preflight token' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '        id: deploy-key-preflight-token' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          permission-set: brewmdm-macos-agent-release-deploy-key-preflight' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          GH_TOKEN: ${{ steps.deploy-key-preflight-token.outputs.token }}' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '      - name: Verify private dependency deploy-key registrations' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "          protocol_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-protocol/keys?per_page=100' \\" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "          agent_core_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-agent-core/keys?per_page=100' \\" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "            --jq '.[] | select(.read_only == true) | .title')" "$workflow")" -eq 2 || fail "$LINENO"
-test "$(grep -Fxc '            brewmdm-brewmdm-macos-agent-ci-2026-08-29 \' "$workflow")" -eq 2 || fail "$LINENO"
-test "$(grep -Fxc '            brewmdm-brewmdm-agent-core-ci-2026-08-29 \' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '              echo "::error::deploy-key preflight failed: missing read-only registration target=$target consumer=$consumer"' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -n '      - name: Mint deploy-key preflight token' "$workflow" | head -1 | cut -d: -f1)" \
-    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail "$LINENO"
-test "$(grep -n '      - name: Verify private dependency deploy-key registrations' "$workflow" | head -1 | cut -d: -f1)" \
-    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail "$LINENO"
+# The dependencies are public, so the job checks them out without a key and asks
+# the token broker for nothing.
+if grep -Eiq 'broker-token|deploy.?key|ssh-key' "$workflow"; then
+    fail "$LINENO"
+fi
 # Three uses: the shared Apple material, and each variant's release key from its
 # own path. All pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail "$LINENO"
-# Nine pinned actions for packaging. The diagnostic adds one checkout only.
+# Nine pinned actions for packaging. The diagnostic adds one checkout and its
+# own tailnet join only.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fc 'uses:' "$workflow")" -eq 10 || fail "$LINENO"
+test "$(grep -Fc 'uses:' "$workflow")" -eq 11 || fail "$LINENO"
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail "$LINENO"
@@ -288,9 +315,9 @@ test "$(grep -Fxc "          printf '%s  %s\\n' 'aba9ced2dee8d27fecca3dc7feb1a7f
 test "$(grep -Fxc '            "$actionlint_archive" | shasum -a 256 --check' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          echo "$actionlint_directory" >> "$GITHUB_PATH"' "$workflow")" -eq 1 || fail "$LINENO"
 
-# A release must come from the compiler that CI checked, so another one is refused
-# before the first swift build, and the pinned SwiftLint is there before the gate.
-# Both steps are pinned whole, up to the blank line that ends them.
+# The hosted image defaults to an older Xcode than CI and carries no SwiftLint.
+# Both steps are pinned whole, up to the blank line that ends them. Xcode is
+# selected before the first swift call, and SwiftLint is there before the gate.
 step_text() {
     /usr/bin/awk -v name="      - name: $1" '
         $0 == name { on = 1 }
@@ -302,21 +329,25 @@ step_line() {
     grep -nFx "      - name: $1" "$workflow" | cut -d: -f1
 }
 read_expected <<'EOF'
-      - name: Check the Xcode that CI builds with
+      - name: Select the Xcode that CI builds with
         timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail
-          swift_version=$(swift --version)
-          printf '%s\n' "$swift_version"
-          case "$swift_version" in
-            *'(swiftlang-6.4.4.3.6 clang-2100.5.3.3)'*) ;;
-            *) echo '::error::the selected Xcode is not the one that CI builds with'; exit 1 ;;
-          esac
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          export DEVELOPER_DIR="$developer_dir"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
           df -h "$GITHUB_WORKSPACE"
 EOF
 xcode_expected=$expected
-test "$(step_text 'Check the Xcode that CI builds with')" = "$xcode_expected" || fail "$LINENO"
+test "$(step_text 'Select the Xcode that CI builds with')" = "$xcode_expected" || fail "$LINENO"
 read_expected <<'EOF'
       - name: Install checksum-verified SwiftLint
         timeout-minutes: 3
@@ -340,16 +371,16 @@ read_expected <<'EOF'
 EOF
 swiftlint_expected=$expected
 test "$(step_text 'Install checksum-verified SwiftLint')" = "$swiftlint_expected" || fail "$LINENO"
-test "$(grep -Fc 'DEVELOPER_DIR' "$workflow")" -eq 0 || fail "$LINENO"
-test "$(step_line 'Check the Xcode that CI builds with')" -lt \
+test "$(grep -Fc 'DEVELOPER_DIR=' "$workflow")" -eq 2 || fail "$LINENO"
+test "$(step_line 'Select the Xcode that CI builds with')" -lt \
     "$(step_line 'Configure immutable private dependency mirrors')" || fail "$LINENO"
 test "$(step_line 'Install checksum-verified SwiftLint')" -lt \
     "$(step_line 'Run complete repository gate')" || fail "$LINENO"
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail "$LINENO"
-# All three secret reads and the preflight token stay off their own tailnet
-# join path: the Mac is already on the tailnet.
-test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 4 || fail "$LINENO"
+# All three secret reads stay off their own tailnet
+# join path; the job joined once, in its first step.
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 3 || fail "$LINENO"
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 4 || fail "$LINENO"
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail "$LINENO"
@@ -374,19 +405,22 @@ test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPA
 test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 
-# One GitHub secret may appear, and no other: the OpenBao address, an identifier
-# that is a secret only so that the log masks it. Every signing secret stays in
-# OpenBao and must NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
+# Three GitHub secrets may appear, and no others. They are identifiers that are
+# secrets only so that a public log masks them: the OpenBao address and the
+# tailnet client id and audience. Every signing secret stays in OpenBao and must
+# NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
 secret_uses=$(grep -Eo '\$\{\{ secrets\.[A-Z0-9_]+ \}\}' "$workflow" | LC_ALL=C sort | uniq -c \
     | /usr/bin/awk '{ print $1, $3 }')
-test "$secret_uses" = '7 secrets.BAO_ADDR' || fail "$LINENO"
-test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 7 || fail "$LINENO"
+test "$secret_uses" = '8 secrets.BAO_ADDR
+2 secrets.BREWMDM_SIGNING_TS_AUDIENCE
+2 secrets.BREWMDM_SIGNING_TS_CLIENT_ID' || fail "$LINENO"
+test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 12 || fail "$LINENO"
 # A public log prints a variable, an action input's default and a literal in a
 # run block, so none of them may carry the private route.
 if grep -Eq '(^|[^A-Za-z0-9_])vars[^A-Za-z0-9_]|\.ts\.net' "$workflow"; then
     fail "$LINENO"
 fi
-test "$(grep -Fxc '          bao-addr: ${{ secrets.BAO_ADDR }}' "$workflow")" -eq 4 || fail "$LINENO"
+test "$(grep -Fxc '          bao-addr: ${{ secrets.BAO_ADDR }}' "$workflow")" -eq 3 || fail "$LINENO"
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \
