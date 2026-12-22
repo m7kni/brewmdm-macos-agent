@@ -62,6 +62,9 @@ private struct InteractiveClaimResponseFixture: BrewMDMEnrollmentStarting, Enrol
     }
 }
 
+/// Halves each backoff ceiling so tests see a deterministic, visibly jittered wait.
+private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
+
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
     @Test("managed file is retired before dispatch and failures use a new interactive claim",
