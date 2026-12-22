@@ -38,22 +38,24 @@ public struct HomebrewInstallCandidateLicenceEvidenceCollector: Sendable {
     else { throw HomebrewInstallCandidateLicenceEvidenceCollectorError.invalidPlan }
 
     let closureSet = Set(closure.map(\.identity))
+    let listed = await listedDependencies(closure.map(\.identity))
     var depths = [candidate.identity: UInt64(0)]
     var queue = [candidate.identity]
     var closureComplete = true
     while !queue.isEmpty {
       let current = queue.removeFirst()
       let direct: [String]
-      do {
-        direct = try parseDependencies(
-          try await dependencyRunner.dependencies(
-            for: current,
-            observation: .declared
-          ).stdout
-        )
-      } catch {
-        closureComplete = false
-        continue
+      if let found = listed[current] {
+        direct = found
+      } else {
+        do {
+          direct = try HomebrewDependencyOutput.single(
+            try await dependencyRunner.dependencies(for: current, observation: .declared)
+          )
+        } catch {
+          closureComplete = false
+          continue
+        }
       }
       guard let depth = depths[current],
             depth < UInt64(InstallCandidateLicenceLimitsV1.maximumReportedClosureDepth)
@@ -123,18 +125,18 @@ public struct HomebrewInstallCandidateLicenceEvidenceCollector: Sendable {
     return evidence
   }
 
-  private func parseDependencies(_ data: Data) throws -> [String] {
-    guard let text = String(data: data, encoding: .utf8) else {
-      throw HomebrewInstallCandidateLicenceEvidenceCollectorError.commandFailed
+  /// Direct dependencies of as much of the closure as whole commands can list.
+  /// One formula that fails takes its command with it. Leave those formulae out,
+  /// so each is asked for alone and only the bad one leaves the closure incomplete.
+  private func listedDependencies(_ formulae: [String]) async -> [String: [String]] {
+    var listed: [String: [String]] = [:]
+    for batch in HomebrewDependencyOutput.batches(of: formulae) {
+      guard let output = try? await dependencyRunner.dependencies(forEach: batch, observation: .declared),
+            let found = try? HomebrewDependencyOutput.grouped(output)
+      else { continue }
+      listed.merge(found) { current, _ in current }
     }
-    let values = text.split(whereSeparator: \.isNewline).map(String.init)
-    let references = values.map {
-      HomebrewPackageReferenceV1(kind: .formula, identity: $0)
-    }
-    guard try canonicalizeHomebrewPackageReferencesV1(references) == references else {
-      throw HomebrewInstallCandidateLicenceEvidenceCollectorError.commandFailed
-    }
-    return values
+    return listed
   }
 
   private static func timestamp(_ date: Date) -> String {
