@@ -415,7 +415,7 @@ supported uninstall against populated service state. It must include an
 already-open Bash process that has hashed the wrapper before uninstall. No live
 install, upgrade or uninstall result is claimed by this design.
 
-## Design-lane disposition
+## Design summary
 
 - **New privilege path: no.** The package installer already owns fixed
   root-time filesystem reconciliation. Runtime launcher, observer, socket and

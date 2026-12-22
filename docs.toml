@@ -15,6 +15,14 @@ keywords = [
     "Swift",
 ]
 
+# The documentation site is public. The hub publishes only the pages in the
+# navigation below and the files named here.
+publish = [
+    "daemon-privacy-grants.md",
+    "mode-1-integration-kit.md",
+    "network-requirements.md",
+]
+
 # Zensical builds every Markdown file under docs/. These files are retained in
 # the source repository for project work, but are not part of the curated site.
 exclude = [
