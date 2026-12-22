@@ -32,9 +32,47 @@ func candidateLicenceEvidenceUsesReadOnlyBoundaries() async throws {
   #expect(await runner.metadataRequests == [[
     "homebrew/core/app", "homebrew/core/dependency",
   ]])
+  // One command for the whole closure, not one for each formula.
   #expect(await runner.dependencyRequests == [
-    "homebrew/core/app", "homebrew/core/dependency",
+    "homebrew/core/app homebrew/core/dependency",
   ])
+}
+
+@Test("candidate evidence reads core dependencies that Homebrew prints without their tap")
+func candidateLicenceEvidenceReadsShortCoreNames() async throws {
+  let runner = ShortNameCandidateEvidenceRunner(groupedFails: false, brokenFails: false)
+
+  let evidence = try await collectShortNameEvidence(runner)
+
+  #expect(evidence.closureComplete)
+  #expect(evidence.packages.map(\.closureDepth) == [0, 1, 1])
+}
+
+@Test("a failed closure command falls back to each formula, so one bad formula only makes the closure incomplete")
+func candidateLicenceEvidenceKeepsPartialClosure() async throws {
+  let runner = ShortNameCandidateEvidenceRunner(groupedFails: true, brokenFails: true)
+
+  let evidence = try await collectShortNameEvidence(runner)
+
+  #expect(!evidence.closureComplete)
+  #expect(evidence.packages.map(\.package.identity) == [
+    "homebrew/core/app", "homebrew/core/broken", "homebrew/core/dependency",
+  ])
+  #expect(evidence.packages.map(\.closureDepth) == [0, 1, 1])
+}
+
+private func collectShortNameEvidence(
+  _ runner: ShortNameCandidateEvidenceRunner
+) async throws -> InstallCandidateLicenceEvidenceV1 {
+  let closure = ["app", "broken", "dependency"].map {
+    HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/\($0)")
+  }
+  return try await HomebrewInstallCandidateLicenceEvidenceCollector(
+    metadataRunner: runner,
+    dependencyRunner: runner,
+    now: { Date(timeIntervalSince1970: 1_786_499_323) },
+    observationID: { UUID(uuidString: "50000000-0000-4000-8000-000000000001")! }
+  ).collect(candidate: closure[0], closure: closure)
 }
 
 @Test("candidate evidence marks a supplied closure incomplete when direct metadata has another dependency")
@@ -83,6 +121,60 @@ private actor CandidateEvidenceRunner: HomebrewCommandRunning,
       stdout: Data((formula.hasSuffix("/app") ? "homebrew/core/dependency\n" : "").utf8)
     )
   }
+
+  func dependencies(
+    forEach formulae: [String],
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    guard observation == .declared else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    dependencyRequests.append(formulae.joined(separator: " "))
+    return HomebrewCommandOutput(stdout: Data("app: dependency\ndependency: \n".utf8))
+  }
+}
+
+/// Prints names as Homebrew does: a core formula has no tap.
+private struct ShortNameCandidateEvidenceRunner: HomebrewCommandRunning,
+  HomebrewDependencyCommandRunning
+{
+  let groupedFails: Bool
+  let brokenFails: Bool
+
+  func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+    guard case .formulaMetadata(let identities) = command else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    let formulae = identities.map { identity in
+      let name = identity.dropFirst("homebrew/core/".count)
+      return #"{"name":"\#(name)","tap":"homebrew/core","full_name":"\#(identity)","desc":null,"homepage":null,"versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,"outdated":false,"license":"MIT"}"#
+    }
+    return HomebrewCommandOutput(
+      stdout: Data(#"{"formulae":[\#(formulae.joined(separator: ","))],"casks":[]}"#.utf8)
+    )
+  }
+
+  func dependencies(
+    for formula: String,
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    if brokenFails, formula == "homebrew/core/broken" {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    return HomebrewCommandOutput(
+      stdout: Data((formula == "homebrew/core/app" ? "broken\ndependency\n" : "").utf8)
+    )
+  }
+
+  func dependencies(
+    forEach formulae: [String],
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    if groupedFails { throw CandidateEvidenceFixtureError.invalidCommand }
+    return HomebrewCommandOutput(
+      stdout: Data("app: broken dependency\nbroken: \ndependency: \n".utf8)
+    )
+  }
 }
 
 private actor OutsideClosureCandidateEvidenceRunner: HomebrewCommandRunning,
@@ -104,6 +196,16 @@ private actor OutsideClosureCandidateEvidenceRunner: HomebrewCommandRunning,
       throw CandidateEvidenceFixtureError.invalidCommand
     }
     return HomebrewCommandOutput(stdout: Data("homebrew/core/unplanned\n".utf8))
+  }
+
+  func dependencies(
+    forEach formulae: [String],
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    guard formulae == ["homebrew/core/app"], observation == .declared else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    return HomebrewCommandOutput(stdout: Data("app: unplanned\n".utf8))
   }
 }
 
