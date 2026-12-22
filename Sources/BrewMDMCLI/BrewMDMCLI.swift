@@ -1,4 +1,5 @@
 import BrewMDMBuild
+import BrewMDMShellProbe
 import BrewMDMXPC
 import Darwin
 import Foundation

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import BrewMDMCLI
+@testable import BrewMDMShellProbe
 @testable import BrewMDMXPC
 
 /// macos-agent #666: Homebrew's standard shell setup can put the native
