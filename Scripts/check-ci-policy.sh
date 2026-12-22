@@ -116,42 +116,35 @@ fi
 # All other workflows pick their existing assertions by the file's first line.
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
-forbidden_pattern='brewmdm-signing|macos-26-(arm64|intel)|runs-on:[[:space:]]*(ubuntu-|windows-|macos-([0-9]|latest))|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
+forbidden_pattern='brewmdm-signing|macos-pool|ci-fleet-|macos-26-(arm64|intel)|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
 revision='7f0642708a1e306bb7ff789448a36340e0367fc6'
 core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
 
-# Every job picks its runner with one fixed expression: the private label while this repository is
-# private, the named GitHub-hosted image once it is public (or when the value is missing). A job may
-# use no other value; the assertions below also pin which of the three each job uses.
-small_runner="\${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}"
-medium_runner="\${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}"
-mac_runner="\${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}"
+# Every job names a GitHub-hosted image, never a private runner. The assertions below also pin which
+# of the two images each job uses.
 fixed_runners() {
-  if grep -F 'runs-on' "$workflow" | grep -Fxv -e "    runs-on: $small_runner" -e "      runs-on: $small_runner" \
-    -e "    runs-on: $medium_runner" -e "    runs-on: $mac_runner" >/dev/null; then fail; fi
+  if grep -F 'runs-on' "$workflow" | grep -Fxv -e '    runs-on: ubuntu-24.04' -e '      runs-on: ubuntu-24.04' \
+    -e '    runs-on: xcode-27' >/dev/null; then fail; fi
 }
 # The dependencies are public, so these workflows hold no repository secret and no SSH key.
 no_secrets() {
   if grep -E 'secrets\.|secrets\[|secrets:|ssh-key|ssh-strict' "$workflow" >/dev/null; then fail; fi
 }
-# The hosted Mac image defaults to an older Xcode than the private Macs, and its runner has neither a
-# stable name nor files left by an earlier job. $1 is the number of Mac jobs in the file.
+# The hosted Mac image defaults to an older Xcode. $1 is the number of Mac jobs in the file.
 hosted_mac_steps() {
-  test "$(grep -A 1 -Fx '      - name: Select Xcode 27.3 on the hosted image' "$workflow" |
-    grep -Fxc "        if: runner.environment == 'github-hosted'")" -eq "$1" || fail
+  test "$(grep -Fxc '      - name: Select Xcode 27.3' "$workflow")" -eq "$1" || fail
   test "$(grep -Fxc '          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer' "$workflow")" -eq "$1" || fail
   test "$(grep -Fxc '          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"' "$workflow")" -eq "$1" || fail
   test "$(grep -Fc 'DEVELOPER_DIR=' "$workflow")" -eq "$1" || fail
-  test "$(grep -A 1 -Fx '      - name: Reclaim named runner disk and preflight capacity' "$workflow" |
-    grep -Fxc "        if: runner.environment != 'github-hosted'")" -eq "$1" || fail
-  test "$(grep -Fc 'runner.environment' "$workflow")" -eq "$(($1 * 2))" || fail
+  if grep -F 'runner.environment' "$workflow" >/dev/null; then fail; fi
   # A hosted runner is discarded after its job, so its scratch sits in the job's temporary folder.
-  hosted_scratch=$(sed -n '/github-hosted; then$/,/^          fi$/p' "$workflow")
-  expected_hosted_scratch='          if test "${RUNNER_ENVIRONMENT:-}" = github-hosted; then
-            printf '\''path=%s\n'\'' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi'
-  test "$hosted_scratch" = "$expected_hosted_scratch" || fail
+  scratch_section=$(sed -n '/^      - name: Resolve SwiftPM scratch path$/,/^$/p' "$workflow")
+  expected_scratch_section='      - name: Resolve SwiftPM scratch path
+        id: swiftpm-scratch
+        shell: bash
+        run: printf '\''path=%s\n'\'' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"'
+  test "$scratch_section" = "$expected_scratch_section" || fail
+  if grep -E 'RUNNER_NAME|ZOOMIES_CACHE_DIR|brewmdm-swiftpm|reclaim-disk' "$workflow" >/dev/null; then fail; fi
 }
 
 case "$(sed -n 1p "$workflow")" in
@@ -167,7 +160,7 @@ case "$(sed -n 1p "$workflow")" in
     fixed_runners
     no_secrets
     hosted_mac_steps 1
-    test "$(grep -Fxc "    runs-on: $mac_runner" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' "$workflow")" -eq 1 || fail
@@ -178,7 +171,6 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
-    test "$(grep -Fxc '        run: just reclaim-disk' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "          ref: $revision" "$workflow")" -eq 1 || fail
@@ -193,11 +185,6 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"" "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"" "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'trusted-main' "$workflow")" -eq 0 || fail
-    test "$(grep -Fxc '          trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '          if test -n "${ZOOMIES_CACHE_DIR:-}"; then' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '            cache_root=$ZOOMIES_CACHE_DIR' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '            cache_root=$HOME' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '              --scratch-path "$SWIFTPM_SCRATCH_PATH" \' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '              --disable-dependency-cache \' "$workflow")" -eq 1 || fail
     # A repeated proof is bounded, and one failed run fails the job.
@@ -210,9 +197,6 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '            vectors_dir="$RUNNER_TEMP/protocol-vectors"' "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'swift test executed 0 tests' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*(BREWMDM_BUILD_VARIANT|INPUT_REF|INPUT_REPEAT|INPUT_RUN_PATTERN|INPUT_VARIANT|ref|RUN_PATTERN|RUN_REPEAT|timeout-minutes): \$\{\{ inputs\.' "$workflow")" -eq "$(grep -Fc '${{ inputs.' "$workflow")" || fail
-    reclaim_line=$(grep -nF '        run: just reclaim-disk' "$workflow" | head -n 1 | cut -d: -f1)
-    protocol_line=$(grep -nF '      - name: Check out protocol dependency' "$workflow" | head -n 1 | cut -d: -f1)
-    test -n "$reclaim_line" && test -n "$protocol_line" && test "$reclaim_line" -lt "$protocol_line" || fail
     if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
     echo 'private dependency CI policy passed'
     exit 0
@@ -244,15 +228,15 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
     test "$(grep -Fxc '    needs: [ac-evidence, backlog-freeze, pr-metadata]' "$workflow")" -eq 1 || fail
     test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    if: always()')" -eq 1 || fail
-    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc "    runs-on: $small_runner")" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
     test "$(sed -n '/^  pr-metadata-success:/,$p' "$workflow" | grep -Fxc '    permissions: {}')" -eq 1 || fail
-    test "$(sed -n '/^  backlog-freeze:/,/^  pr-metadata:/p' "$workflow" | grep -Fxc "    runs-on: $small_runner")" -eq 1 || fail
-    test "$(grep -Fxc "    runs-on: $small_runner" "$workflow")" -eq 2 || fail
+    test "$(sed -n '/^  backlog-freeze:/,/^  pr-metadata:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: ubuntu-24.04' "$workflow")" -eq 2 || fail
     fixed_runners
     no_secrets
-    # The two reusables take the same expression through their runs-on input.
-    test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc "      runs-on: $small_runner")" -eq 1 || fail
-    test "$(sed -n '/^  pr-metadata:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc "      runs-on: $small_runner")" -eq 1 || fail
+    # The two reusables name their image through their runs-on input.
+    test "$(sed -n '/^  ac-evidence:/,/^  backlog-freeze:/p' "$workflow" | grep -Fxc '      runs-on: ubuntu-24.04')" -eq 1 || fail
+    test "$(sed -n '/^  pr-metadata:/,/^  pr-metadata-success:/p' "$workflow" | grep -Fxc '      runs-on: ubuntu-24.04')" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 4 || fail
     test "$(grep -Fxc '          EVIDENCE: ${{ needs.ac-evidence.result }}' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          FREEZE: ${{ needs.backlog-freeze.result }}' "$workflow")" -eq 1 || fail
@@ -273,7 +257,7 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
     test "$(grep -Fxc '    name: Trusted workflow lint' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^    runs-on:' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc "    runs-on: $small_runner" "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '    runs-on: ubuntu-24.04' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 1 || fail
     test "$(grep -Ecx '        uses: zizmorcore/zizmor-action@[0-9a-f]{40} # v[0-9.]+' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          bash "$RUNNER_TEMP/collect-workflow-policy"' "$workflow")" -eq 1 || fail
@@ -287,9 +271,6 @@ case "$(sed -n 1p "$workflow")" in
   *) fail ;;
 esac
 
-swiftpm_scratch_path='          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/${{ matrix.variant }}/$manifest_hash"'
-swiftpm_scratch_log='          printf '\''swiftpm_scratch cache_slot=%s scratch_path_preexisted=%s scratch_path_entry_count=%s scratch_path_disk_size_kib=%s zoomies_cache_dir_used=%s\n'\'' "$cache_slot" "$scratch_path_preexisted" "$scratch_path_entry_count" "$scratch_path_disk_size_kib" "$zoomies_cache_dir_used"'
-reclaim_disk_step='        run: just reclaim-disk'
 package_skeleton=${2:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/Packaging/test-package-skeleton.sh}
 justfile=${3:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/justfile}
 test -f "$package_skeleton" || fail
@@ -362,29 +343,26 @@ policy_section=$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow")
 recipe_has "$policy_section" '      docs-only: ${{ steps.paths.outputs.docs-only }}'
 recipe_has "$policy_section" '      - name: Classify pull request paths for docs-only skipping'
 test "$(grep -Fxc "    if: \${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}" "$workflow")" -eq 4 || fail
-test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc "    runs-on: $small_runner")" -eq 1 || fail
+test "$(sed -n '/^  ci-success:/,/^  actionlint:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(grep -Fxc '    name: Swift tests (${{ matrix.variant }})' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      fail-fast: false' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        variant: [production, test]' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '      BREWMDM_BUILD_VARIANT: ${{ matrix.variant }}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "    runs-on: $mac_runner" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          macos_version=$(/usr/bin/sw_vers -productVersion)' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 3 || fail
 test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 3 || fail
-test "$(grep -Fc 'arc-arm64' "$workflow")" -eq 0 || fail
-test "$(grep -Fxc "    runs-on: $small_runner" "$workflow")" -eq 2 || fail
-test "$(grep -Fxc "    runs-on: $medium_runner" "$workflow")" -eq 3 || fail
+test "$(grep -Fxc '    runs-on: ubuntu-24.04' "$workflow")" -eq 5 || fail
 test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 8 || fail
 fixed_runners
 no_secrets
 hosted_mac_steps 3
-test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc "    runs-on: $small_runner")" -eq 1 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc "    runs-on: $medium_runner")" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
 recipe_has "$policy_recipe" '    Scripts/check-ci-policy.test.sh'
-recipe_has "$policy_recipe" '    Scripts/reclaim-ci-disk.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-release-workflow-policy.test.sh'
 recipe_has "$policy_recipe" '    Scripts/signing-trust.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-containment-composition.test.sh'
@@ -423,10 +401,9 @@ test "$(grep -Fxc 'check: fmt-check lint lint-workflows policy policy-macos inst
 test "$(grep -Fxc "variant-check variant=env('BREWMDM_BUILD_VARIANT', 'production'): build" "$justfile")" -eq 1 || fail
 test "$(grep -Fxc "    Scripts/check-build-variant-consistency.sh Package.swift .build/release/brewmdmd '{{ variant }}'" "$justfile")" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    name: Linux-neutral Swift build')" -eq 1 || fail
-# The private fleet shares the host's Docker daemon, so linux-neutral streams the workspace into the
-# pinned Swift image instead of running as a container: job. It runs on an x64 runner, so the image
-# is pinned to its linux/amd64 manifest.
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc "    runs-on: $medium_runner")" -eq 1 || fail
+# linux-neutral streams the workspace into the pinned Swift image instead of running as a container:
+# job. It runs on an x64 runner, so the image is pinned to its linux/amd64 manifest.
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
 # Pulls stay on the pinned official Swift image digest from Docker Hub.
@@ -438,10 +415,10 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^            (if )?Scripts/build-linux-neutral\.sh')" -eq 3 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            printf '\''"'\''"'\''\nimport Darwin\n'\''"'\''"'\'' >> "$source_path"')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            restore_source')" -eq 1 || fail
-test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc "    runs-on: $mac_runner")" -eq 1 || fail
-test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc "    runs-on: $medium_runner")" -eq 1 || fail
-test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc "    runs-on: $mac_runner")" -eq 1 || fail
-test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc "    runs-on: $mac_runner")" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
+test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
+test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
@@ -507,59 +484,6 @@ test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirr
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-agent-core')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '      - name: Resolve stable SwiftPM scratch path' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '      - name: Reclaim named runner disk and preflight capacity' "$workflow")" -eq 3 || fail
-test "$(grep -Fxc "$reclaim_disk_step" "$workflow")" -eq 3 || fail
-test "$(grep -Fxc '        id: swiftpm-scratch' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          cache_slot=${RUNNER_NAME%-*}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            "$cache_slot"-[0-9]*|zoomies-*) ;;' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          test -n "${HOME:-}"' "$workflow")" -eq 1 || fail
-# The scratch root is the persistent folder the runner provides when it sets one, the account home
-# otherwise. A job that stops honouring the variable starts cold on every runner that wipes its home.
-swiftpm_scratch_section=$(sed -n '/^      - name: Resolve stable SwiftPM scratch path/,/^      - name: Record toolchain and platform/p' "$workflow")
-scratch_has() {
-  test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fxc -- "$1")" -eq 1 || fail
-}
-scratch_has '          if test -n "${ZOOMIES_CACHE_DIR:-}"; then'
-scratch_has '            cache_root=$ZOOMIES_CACHE_DIR'
-scratch_has '            zoomies_cache_dir_used=true'
-scratch_has '            cache_root=$HOME'
-scratch_has '            zoomies_cache_dir_used=false'
-test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Ec '^ +(cache_root|zoomies_cache_dir_used)=')" -eq 4 || fail
-# A pull request gets a namespace of its own per pull request, never main's and never one shared
-# with another pull request. The number arrives through the environment and must be digits; no
-# event text is interpolated into the script, and the one expression in the step is that variable.
-scratch_has '        env:'
-scratch_has '          PR_NUMBER: ${{ github.event.pull_request.number }}'
-test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fc '${{ github.event')" -eq 1 || fail
-scratch_has '            pull_request:*)'
-scratch_has '              case "${PR_NUMBER:-}" in'
-scratch_has "                ''|*[!0-9]*) exit 1 ;;"
-scratch_has '              trust_namespace="isolated-pr-$PR_NUMBER"'
-test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Ec '^ +trust_namespace=')" -eq 3 || fail
-test "$(printf '%s\n' "$swiftpm_scratch_section" | grep -Fxc '            *)')" -eq 1 || fail
-# A case takes the first arm that matches, so the order is part of the policy: main, then pull
-# requests, then every other event. A catch-all moved up would hand main's namespace to all of them.
-main_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            push:refs/heads/main|workflow_dispatch:refs/heads/main)' | cut -d: -f1)
-pull_request_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            pull_request:*)' | cut -d: -f1)
-default_arm_line=$(printf '%s\n' "$swiftpm_scratch_section" | grep -nFx '            *)' | cut -d: -f1)
-test -n "$main_arm_line" && test -n "$pull_request_arm_line" && test -n "$default_arm_line" || fail
-test "$main_arm_line" -lt "$pull_request_arm_line" && test "$pull_request_arm_line" -lt "$default_arm_line" || fail
-test "$(grep -Fxc '            push:refs/heads/main|workflow_dispatch:refs/heads/main)' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '              trust_namespace=trusted-main' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '              trust_namespace="isolated-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "          manifest_hash=\$(/usr/bin/shasum -a 256 Package.swift Package.resolved | /usr/bin/shasum -a 256 | /usr/bin/awk '{print \$1}')" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "$swiftpm_scratch_path" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          if test -e "$scratch_path"; then' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_preexisted=true' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_entry_count=$(/usr/bin/find "$scratch_path" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d '\'' '\'')' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_disk_size_kib=$(/usr/bin/du -sk "$scratch_path" | /usr/bin/awk '\''{print $1}'\'')' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_preexisted=false' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_entry_count=0' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '            scratch_path_disk_size_kib=0' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc "$swiftpm_scratch_log" "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          mkdir -p "$scratch_path"' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          printf '\''path=%s\n'\'' "$scratch_path" >> "$GITHUB_OUTPUT"' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
@@ -630,22 +554,6 @@ test -n "$gate_line" && test -n "$variant_line" && test "$gate_line" -lt "$varia
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail
-
-assert_reclaim_before() {
-  section_start=$1
-  section_end=$2
-  later_marker=$3
-  section=$(sed -n "/^  ${section_start}:/,${section_end}p" "$workflow")
-  reclaim_line=$(printf '%s\n' "$section" | grep -nF "$reclaim_disk_step" | head -n 1 | cut -d: -f1)
-  later_line=$(printf '%s\n' "$section" | grep -nF "$later_marker" | head -n 1 | cut -d: -f1)
-  test -n "$reclaim_line" || fail
-  test -n "$later_line" || fail
-  test "$reclaim_line" -lt "$later_line" || fail
-}
-
-assert_reclaim_before installer '/^  installer-uninstall:/' '      - name: Enforce SwiftLint baseline'
-assert_reclaim_before packaging '/^  swift-test:/' '      - name: Check out protocol dependency'
-assert_reclaim_before swift-test '$' '      - name: Check out protocol dependency'
 
 if grep -F 'go install ' "$workflow" >/dev/null; then fail; fi
 if grep -Eq "$forbidden_pattern" "$workflow"; then fail; fi
