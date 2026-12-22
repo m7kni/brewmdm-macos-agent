@@ -195,6 +195,7 @@ let package = Package(
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
                 "ScriptPolicyConvergence.swift",
+                "ManagedTapTrustConvergence.swift",
             ],
             swiftSettings: variantSwiftSettings
         ),
@@ -243,6 +244,7 @@ let package = Package(
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
                 "ScriptPolicyConvergence.swift",
+                "ManagedTapTrustConvergence.swift",
             ],
             sources: ["main.swift"]
         ),
@@ -286,6 +288,7 @@ let package = Package(
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
                 "ScriptPolicyConvergence.swift",
+                "ManagedTapTrustConvergence.swift",
                 "main.swift",
             ],
             sources: ["BrewMDMInstallLifecycleMain.swift"]

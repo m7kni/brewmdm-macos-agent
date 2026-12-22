@@ -18,7 +18,7 @@ struct DeviceSessionClientTests {
     let transport = SessionTestTransport(
       challenge: { body in
         #expect(body == candidate)
-        let decoded = try ReaderCandidateCodecV9.decode(body)
+        let decoded = try ReaderCandidateCodecV10.decode(body)
         #expect(decoded.readerCapabilities == expectedReaderCapabilities)
         return AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
       },
@@ -96,9 +96,63 @@ struct DeviceSessionClientTests {
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(object["readerCapabilities"] as? [String] == expectedReaderCapabilities)
     #expect(Set(object.keys) == ["deviceId", "keyId", "readerCapabilities", "schemaId"])
-    #expect(object["schemaId"] as? String == "urn:brewmdm:protocol:reader-capability-candidate:v9", "missing v9 script reader challenge")
-    let decoded = try ReaderCandidateCodecV9.decode(body)
+    #expect(object["schemaId"] as? String == "urn:brewmdm:protocol:reader-capability-candidate:v10", "missing v10 tap trust reader challenge")
+    let decoded = try ReaderCandidateCodecV10.decode(body)
     #expect(decoded.readerCapabilities == expectedReaderCapabilities)
+  }
+
+  @Test(
+    "a server that cannot take the tap trust reader is offered the script reader once",
+    arguments: [
+      ReaderRefusal(statusCode: 409, body: #"{"cause":"c","error":"reader-pair-required","retryable":false}"#),
+      ReaderRefusal(statusCode: 400, body: #"{"error":"invalid-request"}"#),
+    ]
+  )
+  func fallsBackToScriptReader(_ refusal: ReaderRefusal) async throws {
+    let fallback = scriptReaderCandidateBytes()
+    let challenge = try challengeResponse(bodyDigest: digest(fallback))
+    let session = try issuedResponse(credentialBytes: Data(32...63))
+    let sent = SentChallengeBodies()
+    let transport = SessionTestTransport(
+      challenge: { body in
+        sent.record(body)
+        return body == fallback
+          ? AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: challenge)
+          : AgentHTTPResponse(statusCode: refusal.statusCode, retryAfter: nil, body: Data(refusal.body.utf8))
+      },
+      session: { _, _ in AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: session) }
+    )
+
+    let credential = try await makeClient(transport: transport).acquireSession()
+
+    #expect(credential.withUnsafeBytes { Data($0) } == Data(32...63))
+    #expect(sent.bodies == [exactCandidateBytes(), fallback], "the v10 reader must be offered before v9")
+    #expect(transport.requestCounts() == [2, 1])
+  }
+
+  @Test(
+    "only the pair refusal moves a 409 to the script reader",
+    arguments: [
+      #"{"error":"device-authentication-conflict"}"#, #"{"error":["reader-pair-required"]}"#,
+      "reader-pair-required", "",
+    ]
+  )
+  func otherConflictsStayTerminal(_ body: String) async throws {
+    let sent = SentChallengeBodies()
+    let transport = SessionTestTransport(
+      challenge: {
+        sent.record($0)
+        return AgentHTTPResponse(statusCode: 409, retryAfter: nil, body: Data(body.utf8))
+      },
+      session: { _, _ in
+        Issue.record("session request followed a refused challenge")
+        throw AgentHTTPTransportError.invalidRequest
+      }
+    )
+    await #expect(throws: DeviceSessionAcquisitionError.terminal) {
+      _ = try await makeClient(transport: transport).acquireSession()
+    }
+    #expect(sent.bodies == [exactCandidateBytes()])
   }
 
   @Test(
@@ -517,12 +571,29 @@ private let trustedDeviceId = "123e4567-e89b-42d3-a456-426614174002"
 private let trustedKeyId = "123e4567-e89b-42d3-a456-426614174003"
 private let challengeId = "123e4567-e89b-42d3-a456-426614174001"
 
+struct ReaderRefusal: CustomTestStringConvertible, Sendable {
+  let statusCode: Int
+  let body: String
+  var testDescription: String { String(statusCode) }
+}
+
 private let expectedReaderCapabilities = [
-  "local-homebrew-writes-reader/v1", "managed-scripts-reader/v3", "upgrade-safety-reader/v1",
-  "version-ceilings-enforcement/v1", "version-locking-visibility/v1",
+  "local-homebrew-writes-reader/v1", "managed-scripts-reader/v3", "managed-tap-trust-reader/v3",
+  "upgrade-safety-reader/v1", "version-ceilings-enforcement/v1", "version-locking-projection-reader/v1",
+  "version-locking-visibility/v1",
 ]
 
 private func exactCandidateBytes() -> Data {
+  let fixture =
+    #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","#
+    + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","managed-tap-trust-reader/v3","#
+    + #""upgrade-safety-reader/v1","version-ceilings-enforcement/v1","version-locking-projection-reader/v1","#
+    + #""version-locking-visibility/v1"],"#
+    + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v10"}"#
+  return Data(fixture.utf8)
+}
+
+private func scriptReaderCandidateBytes() -> Data {
   let fixture =
     #"{"deviceId":"123e4567-e89b-42d3-a456-426614174002","keyId":"123e4567-e89b-42d3-a456-426614174003","#
     + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","upgrade-safety-reader/v1","#
@@ -823,7 +894,7 @@ private actor OverlappingChallengeAuthority: AgentHTTPTransport {
   }
 
   func challenge(body: Data) async throws -> AgentHTTPResponse {
-    let candidate = try ReaderCandidateCodecV9.decode(body)
+    let candidate = try ReaderCandidateCodecV10.decode(body)
     guard candidate.deviceId == trustedDeviceId,
       candidate.keyId == trustedKeyId,
       candidate.readerCapabilities == expectedReaderCapabilities

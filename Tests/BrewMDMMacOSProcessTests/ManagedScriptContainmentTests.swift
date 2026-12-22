@@ -52,6 +52,24 @@ struct ManagedScriptContainmentTests {
         }
     }
 
+    @Test("a script in a v12 policy runs once, and another signer's v12 policy runs nothing")
+    func combinedPolicyRunsItsScripts() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, combined: true)
+        let unrelated = try ManagedScriptOnlineFixture.response(
+            key: P256.Signing.PrivateKey(), issued: start, revision: 14, recurring: false, combined: true
+        )
+        await #expect(throws: EffectivePolicyProtocolError.invalidSignature) {
+            try await fixture.online(unrelated, now: { start }).runAndDeliver { _ in Issue.record("untrusted signer") }
+        }
+        #expect(await fixture.runner.ran.isEmpty)
+        let sent = Evidence()
+        try await fixture.online(original, now: { start }).runAndDeliver { await sent.append($0) }
+        #expect(await fixture.runner.ran == ["10000000-0000-4000-8000-000000000001"])
+        #expect(await sent.values.count == 1)
+    }
+
     @Test("an accepted online attribute assignment runs, reports through the result route and recurs from its start")
     func onlineAttributeAssignment() async throws {
         let fixture = try await Fixture(scripts: [])
@@ -961,73 +979,6 @@ private func adminScript(_ identity: String, context: ManagedScriptExecutionCont
     )
 }
 
-private struct ScriptPolicyFixture: Sendable {
-    let state: VerifiedPolicyState
-    let authority: PolicyBootstrapAuthority
-    let envelope: EffectivePolicyEnvelopeV2
-}
-
-private func managedScriptPolicy(
-    privateKey: P256.Signing.PrivateKey, revision: UInt64
-) throws -> ScriptPolicyFixture {
-    let openRules = EffectivePolicyRulesV2(admission: .open, allowed: [], required: [], prohibited: [])
-    let payload = EffectivePolicyPayloadV2(
-        formulae: openRules, casks: openRules, forbiddenLicences: nil, allowedTaps: nil
-    )
-    let payloadBytes = try EffectivePolicyProtocolV2.canonicalPayloadBytes(payload)
-    let publicKey = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(privateKey.publicKey.x963Representation)
-    let pinnedTrust = PolicyPinnedTrustV2(
-        instanceId: "20000000-0000-4000-8000-000000000002",
-        deviceId: "30000000-0000-4000-8000-000000000003",
-        policyKeyEpoch: 7,
-        policyRootPublicKey: publicKey,
-        policyRootFingerprint: try EffectivePolicyProtocolV2.keyFingerprint(publicKey)
-    )
-    var envelope = EffectivePolicyEnvelopeV2(
-        instanceId: pinnedTrust.instanceId,
-        deviceId: pinnedTrust.deviceId,
-        baselineRevision: 11,
-        effectiveRevision: revision,
-        signingKeyEpoch: pinnedTrust.policyKeyEpoch,
-        issuedAt: 1_800_000_000 + revision,
-        payload: payload,
-        canonicalPayloadSha256: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
-            Data(SHA256.hash(data: payloadBytes))
-        ),
-        canonicalPayloadLength: UInt64(payloadBytes.count),
-        signatures: [
-            EffectivePolicySignatureV2(
-                epoch: pinnedTrust.policyKeyEpoch,
-                signature: try normalisedSignature(privateKey.signature(for: Data()))
-            ),
-        ]
-    )
-    envelope.signatures[0].signature = try normalisedSignature(
-        privateKey.signature(for: EffectivePolicyProtocolV2.buildSignedBytes(envelope))
-    )
-    let state = try VerifiedPolicyStateCodec.makeLastKnownGood(pinnedTrust: pinnedTrust, envelope: envelope)
-    return ScriptPolicyFixture(
-        state: state,
-        authority: PolicyBootstrapAuthority(
-            instanceId: pinnedTrust.instanceId,
-            deviceId: pinnedTrust.deviceId,
-            activeDeviceKeyFingerprint: EffectivePolicyProtocolV2.encodeCanonicalBase64URL(
-                Data(repeating: 0x44, count: EffectivePolicyV2Generated.payloadDigestBytes)
-            ),
-            deviceAuthorityVersion: 1,
-            canonicalOrigin: "https://control.brewmdm.example",
-            expectedPolicyKeyEpoch: pinnedTrust.policyKeyEpoch
-        ),
-        envelope: envelope
-    )
-}
-
-private func normalisedSignature(_ signature: P256.Signing.ECDSASignature) throws -> String {
-    try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
-        EffectivePolicyProtocolV2.encodeCanonicalBase64URL(signature.rawRepresentation)
-    )
-}
-
 private enum Publication: Sendable {
     case beforeReservation, afterReservation, differentDigest
 }
@@ -1059,9 +1010,11 @@ private actor FixturePolicyStore: PolicyTrustStore {
         )
     }
 
-    func publishOnline(issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false) async throws -> Data {
+    func publishOnline(
+        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false
+    ) async throws -> Data {
         let bytes = try ManagedScriptOnlineFixture.response(
-            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute
+            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined
         )
         let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
         let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)

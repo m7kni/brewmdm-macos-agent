@@ -6,11 +6,12 @@ import BrewMDMReportingTransport
 import Foundation
 
 struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefreshing {
-    let refreshOnline: @Sendable (DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?)
+    let refreshOnline: @Sendable (DeviceSessionCredential?) async throws -> (acceptance: PolicyTrustAcceptance, original: Data?)
     let policyProvider: any HomebrewPolicyEnforcementContextProviding
     let scripts: ScriptPolicyConvergence
     let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
     let logger: any BrewMDMEndpointLogging
+    var tapTrust: ManagedTapTrustConvergence?
 
     func refresh() async {
         // Failed evidence delivery must not block ordinary enforcement or authorise cached work.
@@ -22,7 +23,10 @@ struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergence
             }
             logger.record(.init(component: .daemon, event: .policyConverged))
         }
-        if let ready, let original = online.originalV11 {
+        // Also for an unchanged policy: a tap's remote may have changed, or an
+        // earlier attempt or report may still be waiting.
+        await tapTrust?.converge()
+        if let ready, let original = online.original {
             try? await scripts.run(original: original, ready: ready)
         }
     }

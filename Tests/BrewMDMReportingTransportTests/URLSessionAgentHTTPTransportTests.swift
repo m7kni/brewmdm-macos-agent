@@ -98,9 +98,10 @@ struct URLSessionAgentHTTPTransportTests {
     )
     let candidateJSON =
       #"{"deviceId":"\#(deviceID)","keyId":"\#(keyID)","#
-      + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","upgrade-safety-reader/v1","#
-      + #""version-ceilings-enforcement/v1","version-locking-visibility/v1"],"#
-      + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v9"}"#
+      + #""readerCapabilities":["local-homebrew-writes-reader/v1","managed-scripts-reader/v3","managed-tap-trust-reader/v3","#
+      + #""upgrade-safety-reader/v1","version-ceilings-enforcement/v1","version-locking-projection-reader/v1","#
+      + #""version-locking-visibility/v1"],"#
+      + #""schemaId":"urn:brewmdm:protocol:reader-capability-candidate:v10"}"#
     let candidate = Data(candidateJSON.utf8)
     // Bind the synthetic challenge to the exact candidate bytes.
     let validChallenge = try JSONSerialization.data(withJSONObject: [

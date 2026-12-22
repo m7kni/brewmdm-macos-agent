@@ -22,8 +22,10 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
   package let protocolVersion: UInt8
   package let versionLockAssignment: VersionLockAssignmentV1?
   package let v9Envelope: EffectivePolicyEnvelopeV9?
-  package let originalV11: Data?
+  /// The exact bytes received for a v11 or v12 policy, the versions that carry scripts.
+  package let originalBytes: Data?
   let v11Payload: EffectivePolicyPayloadV11?
+  let v12Payload: EffectivePolicyPayloadV12?
 
   private static let knownV2PayloadKeys: Set<String> = [
     "schemaRevision", "formulae", "casks", "forbiddenLicences",
@@ -42,8 +44,9 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     protocolVersion = 2
     versionLockAssignment = nil
     v9Envelope = nil
-    originalV11 = nil
+    originalBytes = nil
     v11Payload = nil
+    v12Payload = nil
   }
 
   package static func decode(_ data: Data) throws -> Self {
@@ -55,6 +58,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
           let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { throw TolerantEffectivePolicyEnvelopeError.invalidEnvelope }
     switch root["schemaId"] as? String {
+    case CombinedPolicyV12.policySchemaId:
+      return try decodeV12(data)
     case ScriptAuthorityV3.policySchemaId:
       return try decodeV11(data)
     case effectivePolicySchemaIdV9:
@@ -161,8 +166,40 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
       envelope: projected, canonicalPayloadBytes: try EffectivePolicyProtocolV11.canonicalPayload(value.payload),
       authenticatedEnvelopeBytes: authenticatedBytes(signedBytes: signed, signatures: value.signatures),
       signedBytes: signed, protocolVersion: UInt8(value.protocolVersion),
-      versionLockAssignment: terms.versionLockAssignment, originalV11: data, v11Payload: value.payload
+      versionLockAssignment: terms.versionLockAssignment, originalBytes: data, v11Payload: value.payload
     )
+  }
+
+  private static func decodeV12(_ data: Data) throws -> Self {
+    let set = CombinedPolicyV12.readerSet
+    let value = try EffectivePolicyProtocolV12.decode(data, capabilities: set)
+    let terms = try projectV12(value.payload)
+    let projected = EffectivePolicyEnvelopeV2(
+      instanceId: value.instanceId, deviceId: value.deviceId, baselineRevision: value.baselineRevision,
+      effectiveRevision: value.effectiveRevision, signingKeyEpoch: value.signingKeyEpoch, issuedAt: value.issuedAt,
+      payload: terms.payload, canonicalPayloadSha256: value.canonicalPayloadSha256,
+      canonicalPayloadLength: value.canonicalPayloadLength, signatures: value.signatures
+    )
+    let signed = try EffectivePolicyProtocolV12.signingInput(value, capabilities: set)
+    return Self(
+      envelope: projected, canonicalPayloadBytes: try EffectivePolicyProtocolV12.canonicalPayload(value.payload),
+      authenticatedEnvelopeBytes: authenticatedBytes(signedBytes: signed, signatures: value.signatures),
+      signedBytes: signed, protocolVersion: UInt8(value.protocolVersion),
+      versionLockAssignment: terms.versionLockAssignment, originalBytes: data, v12Payload: value.payload
+    )
+  }
+
+  private static func projectV12(_ value: EffectivePolicyPayloadV12) throws -> KnownPayloadProjection {
+    let inherited = EffectivePolicyPayloadV9(
+      formulae: value.formulae, casks: value.casks, forbiddenLicences: value.forbiddenLicences,
+      forbiddenPackages: value.forbiddenPackages, allowedTaps: value.allowedTaps,
+      administratorContact: value.administratorContact, upgradeSafety: value.upgradeSafety,
+      versionLockAssignment: value.versionLockAssignment, versionCeilings: value.versionCeilings,
+      localHomebrewWrites: value.localHomebrewWrites
+    )
+    var terms = try projectV9(inherited, capabilities: Set(CombinedPolicyV12.readerSet))
+    terms.tapTrust = value.tapTrust
+    return terms
   }
 
   private static func projectV11(_ value: EffectivePolicyPayloadV11) throws -> KnownPayloadProjection {
@@ -256,7 +293,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     protocolVersion: UInt8,
     versionLockAssignment: VersionLockAssignmentV1?,
     v9Envelope: EffectivePolicyEnvelopeV9? = nil,
-    originalV11: Data? = nil, v11Payload: EffectivePolicyPayloadV11? = nil
+    originalBytes: Data? = nil, v11Payload: EffectivePolicyPayloadV11? = nil,
+    v12Payload: EffectivePolicyPayloadV12? = nil
   ) {
     self.envelope = envelope
     self.canonicalPayloadBytes = canonicalPayloadBytes
@@ -265,8 +303,9 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     self.protocolVersion = protocolVersion
     self.versionLockAssignment = versionLockAssignment
     self.v9Envelope = v9Envelope
-    self.originalV11 = originalV11
+    self.originalBytes = originalBytes
     self.v11Payload = v11Payload
+    self.v12Payload = v12Payload
   }
 
   package static func projectKnownPayload(from canonicalBytes: Data) throws
@@ -280,6 +319,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
     package let versionLockAssignment: VersionLockAssignmentV1?
     package let localHomebrewWrites: LocalHomebrewWritesV1?
     package let versionCeilings: [VersionCeilingV1]?
+    /// Present, possibly empty, only for a v12 policy.
+    package var tapTrust: [TapTrustEntryV1]?
   }
 
   package static func projectKnownPayload(
@@ -321,6 +362,8 @@ package struct TolerantEffectivePolicyEnvelope: Sendable {
         ),
         versionLockAssignment: payload.versionLockAssignment, localHomebrewWrites: nil, versionCeilings: nil
       )
+    case UInt8(CombinedPolicyV12.protocolVersion):
+      return try projectV12(EffectivePolicyProtocolV12.decodeCanonicalPayload(canonicalBytes))
     case UInt8(ScriptAuthorityV3.protocolVersion):
       return try projectV11(EffectivePolicyProtocolV11.decodeCanonicalPayload(canonicalBytes))
     case UInt8(effectivePolicyProtocolVersionV9):

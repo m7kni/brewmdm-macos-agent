@@ -402,9 +402,29 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                     gate: invocationGate, coordinator: coordinator, now: Self.unixSeconds
                 ),
                 upgradeSafetyDrainer: upgradeSafetyCoordinator,
-                logger: logger
+                logger: logger,
+                tapTrust: Self.makeTapTrustConvergence(
+                    custodian: custodian, policyProvider: policyProvider, gate: invocationGate
+                )
             ),
             upgradeSafetyDrainer: upgradeSafetyCoordinator
+        )
+    }
+
+    private static func makeTapTrustConvergence(
+        custodian: BrewMDMEnrollmentCustodian, policyProvider: HomebrewRemotePolicyProvider,
+        gate: any HomebrewContainmentInvocationGating
+    ) -> ManagedTapTrustConvergence {
+        let reconciler = ManagedTapTrustReconciler(gate: gate)
+        return ManagedTapTrustConvergence(
+            accepted: { try await policyProvider.acceptedPolicy() },
+            reconcile: { await reconciler.reconcile($0) },
+            deliver: { report in
+                let transport = try URLSessionAgentHTTPTransport(baseOrigin: await custodian.reportingOrigin())
+                await TapTrustReporter(sessionAcquirer: custodian, transport: transport).deliver(report)
+            },
+            discard: { TapTrustReporter.discard() },
+            now: Self.unixSeconds
         )
     }
 
@@ -1010,6 +1030,16 @@ private struct HomebrewRemotePolicyProvider:
         let binding = try checkedBinding(verifyingWith: publicKey)
         return try await PolicyTrustManager(store: store).enforcementContext(
             authority: try binding.policyBootstrapAuthority()
+        )
+    }
+
+    func acceptedPolicy() async throws -> ManagedTapTrustConvergence.Accepted {
+        let binding = try checkedBinding(verifyingWith: try await devicePublicKey())
+        return .init(
+            enrolment: D8EnrolmentBinding(binding),
+            policy: try await PolicyTrustManager(store: store).acceptedPolicy(
+                authority: try binding.policyBootstrapAuthority()
+            )
         )
     }
 

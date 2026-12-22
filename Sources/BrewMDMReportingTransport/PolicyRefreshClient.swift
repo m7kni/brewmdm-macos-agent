@@ -47,7 +47,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
   /// Only the current network response may supply script authority, never the cache.
   package func refreshOnline(
     authority: PolicyBootstrapAuthority, scriptSession: DeviceSessionCredential? = nil
-  ) async throws -> (acceptance: PolicyTrustAcceptance, originalV11: Data?) {
+  ) async throws -> (acceptance: PolicyTrustAcceptance, original: Data?) {
     let manager = PolicyTrustManager(store: store)
     let bootstrapRequirement: PolicyTrustBootstrapRequirement
     do {
@@ -119,7 +119,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       await recordVersionLockReceipt(envelope, outcome: .applied, reason: nil)
       // A replacement bearer can refresh regular policy, but its response
       // cannot inherit readiness from a previous session.
-      return (acceptance, credential === scriptSession ? envelope.originalV11 : nil)
+      return (acceptance, credential === scriptSession ? envelope.originalBytes : nil)
     } catch {
       let refreshError = Self.mapManagerError(error)
       switch refreshError {

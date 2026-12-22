@@ -321,14 +321,12 @@ package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
 
     package func scripts(in policy: PolicyEnforcementContext) throws -> [ManagedScript] {
         try checkBinding()
-        let verified = try EffectivePolicyProtocolV11.authenticate(
-            original, capabilities: ScriptAuthorityV3.readerSet, pinned: policy.pinnedTrust, now: now()
-        )
+        let verified = try authenticate(pinned: policy.pinnedTrust)
         guard policy.instanceId == instanceID, policy.deviceId == deviceID,
               verified.identity.effectiveRevision == policy.effectiveRevision,
               verified.identity.authenticatedEnvelopeDigest == policy.authenticatedEnvelopeDigest
         else { throw ManagedScriptPolicyError.invalidEntry }
-        return try (verified.envelope.payload.managedScripts ?? []).map { entry in
+        return try verified.scripts.map { entry in
             let purpose = try Self.purpose(of: entry)
             // The protocol codec already holds each entry to its purpose. Check
             // the pinned manifest again here, so no bound comes from elsewhere.
@@ -349,9 +347,37 @@ package struct ManagedScriptOnlineAuthority: ManagedScriptAuthorityReading {
                     timeoutMilliseconds: entry.runLimits.timeoutMilliseconds, outputBytesPerStream: output
                 ), body: entry.body
             )
-            script.window = verified.envelope.issuedAt..<entry.expiresAt
+            script.window = verified.issuedAt..<entry.expiresAt
             return script
         }
+    }
+
+    private struct Verified {
+        let identity: PolicyIdentityV1
+        let issuedAt: UInt64
+        let scripts: [ManagedScriptV3]
+    }
+
+    /// v11 and v12 carry the same signed script entries. The schema only picks
+    /// the codec; each codec refuses the other version's bytes.
+    private func authenticate(pinned: PolicyPinnedTrustV2) throws -> Verified {
+        let root = try? JSONSerialization.jsonObject(with: original) as? [String: Any]
+        if root?["schemaId"] as? String == CombinedPolicyV12.policySchemaId {
+            let value = try EffectivePolicyProtocolV12.authenticate(
+                original, capabilities: CombinedPolicyV12.readerSet, pinned: pinned, now: now()
+            )
+            return Verified(
+                identity: value.identity, issuedAt: value.envelope.issuedAt,
+                scripts: value.envelope.payload.managedScripts ?? []
+            )
+        }
+        let value = try EffectivePolicyProtocolV11.authenticate(
+            original, capabilities: ScriptAuthorityV3.readerSet, pinned: pinned, now: now()
+        )
+        return Verified(
+            identity: value.identity, issuedAt: value.envelope.issuedAt,
+            scripts: value.envelope.payload.managedScripts ?? []
+        )
     }
 
     /// An attribute assignment collects a value and an administrator entry runs

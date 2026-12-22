@@ -94,6 +94,10 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm/.brew-configuration.v1.json.tmp	file	store	home
 /private/var/db/brewmdm/homebrew-mirror-assignment.v1.json	file	store	home
 /private/var/db/brewmdm/.homebrew-mirror-assignment.v1.json.tmp	file	store	home
+/private/var/db/brewmdm/managed-tap-trust.v1.json	file	store	home
+/private/var/db/brewmdm/.managed-tap-trust.v1.json.tmp	file	store	home
+/private/var/db/brewmdm/tap-trust-report.v1.json	file	store	home
+/private/var/db/brewmdm/.tap-trust-report.v1.json.tmp	file	store	home
 /private/var/db/brewmdm/upgrade-safety-deferrals.v1.json	file	store	home
 /private/var/db/brewmdm/.upgrade-safety-deferrals.v1.json.tmp	file	store	home
 /private/var/db/brewmdm/managed-script-runs.v1.json	file	store	home
@@ -117,6 +121,9 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm/package-homes	directory	store	home
 /private/var/db/brewmdm/tap-homes	directory	store	home
 /private/var/db/brewmdm/homebrew-mirror	directory	store	home
+/private/var/db/brewmdm/homebrew-trust	directory	store	home
+/private/var/db/brewmdm/homebrew-trust/homebrew/trust.json	file	store	home
+/private/var/db/brewmdm/homebrew-trust/homebrew/trust.json.lock	file	store	home
 /private/etc/brewmdm/enrollment.v1.json	file	external	never
 /private/var/db/brewmdm-bootstrap	directory	external	never
 /private/var/db/ConfigurationProfiles/Settings/.profilesAreInstalled	file	external	never

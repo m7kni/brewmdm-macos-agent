@@ -268,7 +268,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
 
         // A legacy projection cannot withdraw a newer reader's terms.
         if let floor = current.lastKnownGood?.protocolVersion,
-           floor >= UInt8(effectivePolicyProtocolVersionV9), candidateLastKnownGood.protocolVersion < floor {
+           floor >= UInt8(effectivePolicyProtocolVersionV9), candidateLastKnownGood.protocolVersion < floor,
+           !Self.withdrawsTapTrust(from: floor, to: candidateLastKnownGood.protocolVersion) {
           throw PolicyTrustManagerError.rollback
         }
 
@@ -281,6 +282,27 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       }
     } catch {
       throw Self.mapStoreError(error, fallback: .bundleRejected)
+    }
+  }
+
+  /// The control plane signs v11 for a session without a confirmed enrolment
+  /// pair, so a Mac can move from v12 back to v11. The revisions above are
+  /// already monotonic, v11 carries every other v12 term, and what it leaves out
+  /// is the managed tap list, which this withdraws.
+  private static func withdrawsTapTrust(from floor: UInt8, to version: UInt8) -> Bool {
+    floor == UInt8(CombinedPolicyV12.protocolVersion) && version == UInt8(ScriptAuthorityV3.protocolVersion)
+  }
+
+  /// The accepted policy itself, under the same authority check as enforcement.
+  package func acceptedPolicy(
+    authority: PolicyBootstrapAuthority
+  ) async throws -> VerifiedPolicyLastKnownGood {
+    do {
+      return try await store.transaction { record in
+        return .noChange(try Self.enforcementAuthority(record, authority: authority).1)
+      }
+    } catch {
+      throw Self.mapStoreError(error, fallback: .stateUnavailable)
     }
   }
 
