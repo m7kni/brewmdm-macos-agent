@@ -129,104 +129,6 @@ package enum ManagedScriptPolicyError: Error, Equatable, Sendable {
     case invalidEntry
 }
 
-/// The strict reader of the signed `managedScripts` list (managed script entry
-/// v2, in effective policy v6). It never repairs, reorders, defaults or expands
-/// anything: one entry outside the closed schema or the manifest refuses the
-/// whole list, so no entry of a refused policy gains authority.
-package enum ManagedScriptPolicyEntries {
-    private static let entryKeys: Set<String> = [
-        "scriptId", "scriptRevision", "purpose", "interpreter", "executionContext", "body", "schedule",
-        "runLimits",
-    ]
-
-    /// Decodes the list as it appears in the verified canonical payload.
-    package static func decode(_ value: Any, limits: ManagedScriptManifestLimits) throws -> [ManagedScript] {
-        guard let entries = value as? [Any], !entries.isEmpty else { throw ManagedScriptPolicyError.invalidEntry }
-        let scripts = try entries.map { try entry($0, limits: limits) }
-        let ascending = zip(scripts, scripts.dropFirst()).allSatisfy { earlier, later in
-            Data(earlier.identity.utf8).lexicographicallyPrecedes(Data(later.identity.utf8))
-        }
-        let adminCount = scripts.filter { $0.purpose == .admin }.count
-        guard ascending,
-              adminCount <= limits.admin.maximumScripts,
-              scripts.count - adminCount <= limits.attribute.maximumScripts
-        else { throw ManagedScriptPolicyError.invalidEntry }
-        return scripts
-    }
-
-    private static func entry(_ value: Any, limits: ManagedScriptManifestLimits) throws -> ManagedScript {
-        guard let object = value as? [String: Any] else { throw ManagedScriptPolicyError.invalidEntry }
-        let entryPurpose = try purpose(of: object)
-        let bounds = limits.limits(for: entryPurpose)
-        let expectedKeys = entryPurpose == .admin ? entryKeys : entryKeys.union(["attribute"])
-        guard Set(object.keys) == expectedKeys,
-              let identity = object["scriptId"] as? String, ManagedScriptJSON.isCanonicalUUID(identity),
-              let revision = ManagedScriptJSON.unsigned(object["scriptRevision"]), revision > 0,
-              let interpreter = (object["interpreter"] as? String).flatMap(ManagedScriptInterpreter.init(rawValue:)),
-              let context = (object["executionContext"] as? String)
-                  .flatMap(ManagedScriptExecutionContext.init(rawValue:)),
-              context.isAllowed(for: entryPurpose),
-              let body = object["body"] as? String,
-              !body.utf8.contains(0), bounds.bodyBytes.contains(body.utf8.count)
-        else { throw ManagedScriptPolicyError.invalidEntry }
-        let entrySchedule = try schedule(object["schedule"], bounds: bounds)
-        let entryLimits = try runLimits(object["runLimits"], bounds: bounds)
-        return ManagedScript(
-            identity: identity,
-            revision: revision,
-            purpose: entryPurpose,
-            interpreter: interpreter,
-            executionContext: context,
-            schedule: entrySchedule,
-            runLimits: entryLimits,
-            body: body
-        )
-    }
-
-    private static func purpose(of object: [String: Any]) throws -> ManagedScriptPurpose {
-        switch object["purpose"] as? String ?? "" {
-        case "admin":
-            return .admin
-        case "attribute":
-            guard let attribute = object["attribute"] as? [String: Any],
-                  Set(attribute.keys) == ["definitionId", "valueType"],
-                  let definitionId = attribute["definitionId"] as? String,
-                  ManagedScriptJSON.isCanonicalUUID(definitionId),
-                  let valueType = (attribute["valueType"] as? String).flatMap(CustomAttributeValueTypeV1.init(rawValue:))
-            else { throw ManagedScriptPolicyError.invalidEntry }
-            return .attribute(ManagedScriptAttributeBinding(definitionId: definitionId, valueType: valueType))
-        default:
-            throw ManagedScriptPolicyError.invalidEntry
-        }
-    }
-
-    private static func schedule(_ value: Any?, bounds: ManagedScriptPurposeLimits) throws -> ManagedScriptSchedule {
-        guard let object = value as? [String: Any] else { throw ManagedScriptPolicyError.invalidEntry }
-        switch object["kind"] as? String ?? "" {
-        case "once" where Set(object.keys) == ["kind"]:
-            return .once
-        case "recurring" where Set(object.keys) == ["kind", "intervalSeconds"]:
-            guard let seconds = ManagedScriptJSON.unsigned(object["intervalSeconds"]),
-                  bounds.intervalSeconds.contains(seconds)
-            else { throw ManagedScriptPolicyError.invalidEntry }
-            return .every(seconds: seconds)
-        default:
-            throw ManagedScriptPolicyError.invalidEntry
-        }
-    }
-
-    private static func runLimits(_ value: Any?, bounds: ManagedScriptPurposeLimits) throws -> ManagedScriptRunLimits {
-        guard let object = value as? [String: Any],
-              Set(object.keys) == ["timeoutMilliseconds", "outputBytesPerStream"],
-              let timeout = ManagedScriptJSON.unsigned(object["timeoutMilliseconds"]),
-              bounds.timeoutMilliseconds.contains(timeout),
-              let output = ManagedScriptJSON.unsigned(object["outputBytesPerStream"]).flatMap({ Int(exactly: $0) }),
-              bounds.outputBytesPerStream.contains(output)
-        else { throw ManagedScriptPolicyError.invalidEntry }
-        return ManagedScriptRunLimits(timeoutMilliseconds: timeout, outputBytesPerStream: output)
-    }
-}
-
 enum ManagedScriptJSON {
     /// A JSON integer from zero to the protocol's largest safe integer. A
     /// boolean, a fraction or a negative number is not one.
@@ -238,9 +140,5 @@ enum ManagedScriptJSON {
               number.doubleValue.rounded(.towardZero) == number.doubleValue
         else { return nil }
         return number.uint64Value
-    }
-
-    static func isCanonicalUUID(_ value: String) -> Bool {
-        UUID(uuidString: value)?.uuidString.lowercased() == value
     }
 }

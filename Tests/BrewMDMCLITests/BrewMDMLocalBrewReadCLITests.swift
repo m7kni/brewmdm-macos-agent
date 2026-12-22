@@ -40,7 +40,7 @@ struct BrewMDMLocalBrewReadCLITests {
     }
 
     @Test("reads that cannot be answered give managed guidance", arguments: [
-        ["doctor"], ["dr"], ["home", "fixture-tool"], ["cat", "fixture-tool"], ["bundle"], ["exec", "fixture-tool"],
+        ["doctor"], ["dr"], ["home", "fixture-tool"], ["cat", "fixture-tool"], ["bundle", "dump"], ["exec", "fixture-tool"],
         ["info", "/tmp/evil.rb"], ["outdated", "--fetch-HEAD"],
     ])
     func refusals(_ arguments: [String]) async {
