@@ -63,6 +63,25 @@ struct ManagedTapTrustTests {
         #expect(try mac.trusted().isEmpty)
     }
 
+    // Homebrew reads acme/homebrew-vault and acme/vault as one tap, and keeps it
+    // in this folder for either name. The policy signs only the short name.
+    @Test("a signed short name covers the tap Homebrew installed under either name")
+    func findsTapUnderEitherName() async throws {
+        let mac = try TrustMac()
+        let git = mac.taps + "/acme/homebrew-vault/.git"
+        try FileManager.default.createDirectory(atPath: git, withIntermediateDirectories: true)
+        func setRemote(_ remote: String) throws {
+            try Data("[remote \"origin\"]\n\turl = \(remote)\n".utf8).write(to: URL(filePath: git + "/config"))
+        }
+
+        try setRemote("https://git.example.com/other/vault.git")
+        #expect(await mac.reconcile([Self.vault]) == .verified([]))
+
+        try setRemote(Self.vault.remote)
+        #expect(await mac.reconcile([Self.vault]) == .verified(["acme/vault"]))
+        #expect(mac.launchReferences([Self.vault]) == [Self.vaultReference])
+    }
+
     @Test("a remote that names a different tap is withheld")
     func withholdsMismatchedIdentity() async throws {
         let mac = try TrustMac()
