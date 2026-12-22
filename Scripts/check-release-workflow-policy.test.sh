@@ -39,14 +39,35 @@ expect_failure() {
         exit 1
     fi
     test ! -s "$temporary_root/$name.stdout"
-    test "$(cat "$temporary_root/$name.stderr")" = 'restricted release workflow policy failed'
+    # The message names the line of the rule that refused the workflow.
+    if ! grep -Eqx 'restricted release workflow policy failed: Scripts/check-release-workflow-policy\.sh line [1-9][0-9]*' \
+        "$temporary_root/$name.stderr" || test "$(wc -l <"$temporary_root/$name.stderr")" -ne 1; then
+        echo "release workflow policy did not name the rule that refused $name" >&2
+        exit 1
+    fi
 }
+
+# The tailscale action always passes a bare --accept-routes, and the client
+# refuses a flag given twice, so repeating it in args fails every join (run
+# 50982780446). The step after the join turns routes off instead.
+if grep -Eq '^ +args:.*--accept-routes' "$workflow"; then
+    echo 'release workflow repeats --accept-routes, which the tailscale action already passes' >&2
+    exit 1
+fi
+
+# macOS sh is bash 3.2, which drops a backslash and the newline after it while it
+# reads a command substitution, even inside a quoted here-document. Expected text
+# with a continued line then never matches there, though it does on Linux.
+if grep -nE '\$\([^)]*<<' "$checker" >&2; then
+    echo 'release workflow policy reads a here-document inside $(...), which macOS sh alters' >&2
+    exit 1
+fi
 
 "$checker" "$workflow" "$packager" "$preinstall"
 
 # Execute the workflow's reachability step as Bash sees it, before any checkout
-# is available. It is the third step: the two before it join the tailnet and
-# name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
+# is available. It is the fourth step: the three before it join the tailnet, drop
+# its routes and name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
 # no other workflow code. Model GitHub's default success gate with a marker in
 # place of all downstream signing work; cleanup can still run on GitHub.
 # Reject step metadata that would invalidate that model.
@@ -90,14 +111,15 @@ extract_release_preflight() {
     exit_now { next }
     package_job && /^    steps:$/ { steps = 1; next }
     !steps { next }
-    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 3 && run) print substr($0, 11); next }
+    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 4 && run) print substr($0, 11); next }
     { block = 0 }
     /^ *#/ { cur = cur $0 "\n"; next }
     /^      - name: [A-Za-z]/ {
         flush(); step++; run = 0; mapping = 0
         if (step == 1 && $0 != "      - name: Join the tailnet as a short-lived node") bad = 1
-        if (step == 2 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
-        if (step == 3 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
+        if (step == 2 && $0 != "      - name: Drop tailnet routes and DNS") bad = 1
+        if (step == 3 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
+        if (step == 4 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
         cur = $0 "\n"; next
     }
     /^        (env|with):$/ { mapping = 1; cur = cur $0 "\n"; next }
@@ -117,12 +139,12 @@ extract_release_preflight() {
                      $0 != "        if: inputs.build_variant == " q "test" q) bad = 1
         }
         if ($0 ~ /^        shell:/ && $0 != "        shell: bash") bad = 1
-        if (step == 3 && $0 == "        shell: bash") bash_shell = 1
+        if (step == 4 && $0 == "        shell: bash") bash_shell = 1
         cur = cur $0 "\n"; next
     }
     /^        run: [^|>!&*"]/ && substr($0, 14, 1) != q {
         mapping = 0
-        if (step == 3) bad = 1
+        if (step == 4) bad = 1
         cur = cur $0 "\n"; next
     }
     /^        run: \|$/ {
@@ -131,7 +153,7 @@ extract_release_preflight() {
     }
     /^$/ { cur = cur $0 "\n"; next }
     { bad = 1 }
-    END { flush(); if (bad || !bash_shell || !run || step < 4 || cleanups != 1) exit 1 }
+    END { flush(); if (bad || !bash_shell || !run || step < 5 || cleanups != 1) exit 1 }
 ' "$1"
 }
 scan() { extract_release_preflight "$1" "$temporary_root/scan-cleanup.out"; }
@@ -346,9 +368,11 @@ do
     expect_failure preflight-job-timeout "$temporary_root/workflow.yml" "$packager"
 done
 
-# The tailnet join and the hosts entry are pinned whole and come before the
-# reachability probe. A wider tag, a cached tailscale build, accepting tailnet
-# DNS, a stored key, keeping the tailnet resolver or losing the join must fail.
+# The tailnet join, the route drop and the hosts entry are pinned whole and come
+# before the reachability probe. A wider tag, a cached tailscale build, accepting
+# tailnet DNS, a stored key, keeping the tailnet resolver or losing the join must
+# fail. So must repeating the action's own flag, keeping the tailnet's routes, or
+# dropping them after the hosts entry, in either job.
 for mutation in \
     's/tags: tag:gha/tags: tag:gha,tag:ci-runner/' \
     's/use-cache: false/use-cache: true/' \
@@ -356,11 +380,33 @@ for mutation in \
     's/(audience: .*\n)/$1          authkey: \$\{\{ secrets.TS_AUTHKEY \}\}\n/' \
     's/^          sudo networksetup -setdnsservers Ethernet empty\n//m' \
     's/BREWMDM_SIGNING_TS_CLIENT_ID/BREWMDM_DEPLOY_TS_CLIENT_ID/' \
+    's/args: --accept-dns=false/args: --accept-routes=false --accept-dns=false/' \
+    's/(production-signing-preflight:\n.*?args: )--accept-dns=false/$1--accept-routes=false --accept-dns=false/s' \
+    's/^          sudo tailscale set --accept-routes=false --accept-dns=false\n//m' \
+    's/(production-signing-preflight:\n.*?)          sudo tailscale set --accept-routes=false --accept-dns=false\n/$1/s' \
+    's/^          \[ "\$\(tailscale get accept-routes\)" = false \]\n//m' \
+    's{(      - name: Drop tailnet routes and DNS\n.*?)(      - name: Name OpenBao in the hosts file\n.*?)(?=      - name: Preflight OpenBao reachability)}{$2$1}s' \
     's{      - name: Join the tailnet as a short-lived node\n.*?(?=      - name: Name OpenBao in the hosts file)}{}s' \
     's{(      - name: Join the tailnet as a short-lived node\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Mint deploy-key preflight token)}{$2$1}s'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
     expect_failure tailnet-join-not-pinned "$temporary_root/workflow.yml" "$packager"
+done
+
+# The hosted image defaults to an older Xcode than CI and has no SwiftLint.
+# Losing either step, drifting to the image default, skipping the checksum or
+# selecting Xcode after its first use must fail.
+for mutation in \
+    's/Xcode_27\.3\.app/Xcode.app/' \
+    's/^          echo "DEVELOPER_DIR=.*\n//m' \
+    's{      - name: Select the Xcode that CI builds with\n.*?\n\n}{}s' \
+    's{(      - name: Select the Xcode that CI builds with\n.*?\n\n)(.*?)(?=      - name: Run complete repository gate)}{$2$1}s' \
+    's{      - name: Install checksum-verified SwiftLint\n.*?\n\n}{}s' \
+    's/c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0/0000000000000000000000000000000000000000000000000000000000000000/' \
+    's/("\$swiftlint_archive" \| shasum -a 256 --check)/$1 || true/'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure hosted-toolchain "$temporary_root/workflow.yml" "$packager"
 done
 
 # The signing-slot reachability probe must remain the first step after the

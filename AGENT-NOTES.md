@@ -57,8 +57,9 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   sorts above every prerelease build of that version); `rollback_floor` is operator-owned and every
   dispatched value is appended to that doc's ledger. Since 2026-12-21 both jobs run on a fresh GitHub-hosted
   `xcode-27` Mac behind the `release-signing` environment, which the owner approves on each
-  dispatch; the job joins the tailnet as a short-lived `tag:gha` node and names OpenBao in
-  `/etc/hosts`. A `curl (7)` to the secret store from a release job is a tailnet join or federated
+  dispatch; the job joins the tailnet as a short-lived `tag:gha` node, drops its routes and names
+  OpenBao in `/etc/hosts`. The image defaults to an older Xcode than CI and has no SwiftLint, so the
+  job selects CI's Xcode and installs a pinned SwiftLint: move both when the CI Mac moves. A `curl (7)` to the secret store from a release job is a tailnet join or federated
   identity failure until proven otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles bind `workflow_ref` to
   `release-package.yml@refs/heads/main`. A release makes eleven baseline calls to Apple's timestamp
   server and signs only after the full repository gate, so read the actual error before blaming the
