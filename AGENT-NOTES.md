@@ -52,33 +52,34 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   an installed prefix need `ATTR_VOL_UUID`. A reinstall creates a second active endpoint row.
 - Release: `release-package.yml` is `workflow_dispatch` gated on the actor and declares eight required
   inputs (`version`, `minimum_agent_version`, `maximum_agent_version`, `minimum_macos_version`,
-  `maximum_macos_version`, `channel`, `rollback_floor`, `build_variant`); an empty dispatch returns 422
-  and creates no run. Seven are derivable from `docs/endpoint-update-release.md` (a bare `X.Y.Z` floor
-  sorts above every prerelease build of that version); `rollback_floor` is operator-owned and every
-  dispatched value is appended to that doc's ledger. Since 2026-12-21 both jobs run on a fresh GitHub-hosted
-  `xcode-27` Mac behind the `release-signing` environment, which the owner approves on each
-  dispatch; the job joins the tailnet as a short-lived `tag:gha` node, drops its routes and names
-  OpenBao in `/etc/hosts`. The image defaults to an older Xcode than CI and has no SwiftLint, so the
-  job selects CI's Xcode and installs a pinned SwiftLint: move both when the CI Mac moves. A `curl (7)` to the secret store from a release job is a tailnet join or federated
-  identity failure until proven otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles bind `workflow_ref` to
-  `release-package.yml@refs/heads/main`. A release makes eleven baseline calls to Apple's timestamp
-  server and signs only after the full repository gate, so read the actual error before blaming the
-  code. `Permission denied (publickey)` on a private-dependency checkout is an orphaned deploy key:
-  read `gh api repos/m7kni/<repo>/keys` on the target, not the consumer.
-- Signing host (history, the self-hosted pool before 2026-12-21; a hosted runner is a logged-in
-  session): a job-user runner is started by a root LaunchDaemon, so its jobs are in the system
-  security session. There the keychain search list comes from the system domain
-  (`list-keychains -d user` changes nothing that is read), and `find-identity` evaluates in process
-  over that list (`SecIdentitySearchCreateWithPolicy`, `SecurityTool/macOS/identity_find.m`,
-  Security-61901.80.25), so the G2 intermediate a job imports into its own keychain is not in
-  the list it searches and `find-identity -v` says 0 valid identities. The system `trustd` is not
-  claimed to be involved. The host needs the public G2 intermediate in
-  `/Library/Keychains/System.keychain`, as the earlier signing hosts had:
-  `sudo security import Packaging/apple-developer-id-g2-ca.pem -k /Library/Keychains/System.keychain`
-  (no trust setting; undo with `sudo security delete-certificate -Z <its SHA-1>
-  /Library/Keychains/System.keychain`). `Scripts/signing-trust.sh preflight` refuses a host without it
-  before OpenBao is read, and `report` prints the cause after an import. A throwaway VM whose runner
-  starts in a logged-in session does not need it.
+  `maximum_macos_version`, `channel`, `rollback_floor`, `build_variant`); an empty dispatch returns
+  422 and creates no run. Seven are derivable from `docs/endpoint-update-release.md` (a bare `X.Y.Z`
+  floor sorts above every prerelease build of that version); `rollback_floor` is operator-owned and
+  every dispatched value is appended to that doc's ledger. While this repository is private, both jobs
+  run on the owner's Macs, label `brewmdm-signing`, in the `release-signing` environment; the Mac is
+  already on the tailnet, so the job must not join it or touch its DNS, routes or hosts file. From
+  2026-12-21 to 2026-12-22 they ran on a GitHub-hosted `xcode-27` Mac, and they go back to one when
+  the repository becomes public: revert that change, and set `runner_environment` on the four OpenBao
+  roles to `github-hosted` with it. The job refuses a compiler other than CI's: move the pinned
+  version when the CI Macs move. A `curl (7)` to the secret store from a release job is the Mac's own
+  tailnet connection until proven otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles
+  bind `workflow_ref` to `release-package.yml@refs/heads/main`. A release makes eleven baseline calls
+  to Apple's timestamp server and signs only after the full repository gate, so read the actual error
+  before blaming the code. `Permission denied (publickey)` on a private-dependency checkout is an
+  orphaned deploy key: read `gh api repos/m7kni/<repo>/keys` on the target, not the consumer.
+- Signing host (a hosted runner is a logged-in session and does not need this): a job-user runner is
+  started by a root LaunchDaemon, so its jobs are in the system security session. There the keychain
+  search list comes from the system domain (`list-keychains -d user` changes nothing that is read),
+  and `find-identity` evaluates in process over that list (`SecIdentitySearchCreateWithPolicy`,
+  `SecurityTool/macOS/identity_find.m`, Security-61901.80.25), so the G2 intermediate a job imports
+  into its own keychain is not in the list it searches and `find-identity -v` says 0 valid identities.
+  The system `trustd` is not claimed to be involved. The host needs the public G2 intermediate in
+  `/Library/Keychains/System.keychain`, as the earlier signing hosts had: `sudo security import
+  Packaging/apple-developer-id-g2-ca.pem -k /Library/Keychains/System.keychain` (no trust setting;
+  undo with `sudo security delete-certificate -Z <its SHA-1> /Library/Keychains/System.keychain`).
+  `Scripts/signing-trust.sh preflight` refuses a host without it before OpenBao is read, and `report`
+  prints the cause after an import. A throwaway VM whose runner starts in a logged-in session does not
+  need it.
 - Tests: a double more permissive than its production counterpart passes by construction, and a
   fixture assembled from the fields your code reads never represents a third party's real response.
   Byte equality of two fixtures is not agreement between decoders. Count occurrences with `-o`/`-io`,
