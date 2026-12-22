@@ -112,7 +112,7 @@ enum BrewMDMBrewfile {
   }
 
   private static func shape(of code: String) -> Shape {
-    let bare = withoutStrings(code)
+    let bare = withoutClosedWordLists(withoutStrings(code))
     if continuesBeyondLine(bare) { return .unknown }
     // These four also follow a statement as a condition, which opens nothing.
     let conditionals = count(
@@ -133,10 +133,19 @@ enum BrewMDMBrewfile {
     return opens == ends && !bare.hasPrefix("end") && matches(bare, "\\bend$") ? .plain : .unknown
   }
 
+  /// `%w[a b]` and the like, closed and holding only plain words, cannot reach
+  /// a later line. Any other percent literal is left for `continuesBeyondLine`.
+  private static func withoutClosedWordLists(_ bare: String) -> String {
+    let words = "[\\w\\s.@/+:\\-]*"
+    return bare.replacingOccurrences(
+      of: "%[wWiIqQ]?(\\[\(words)\\]|\\(\(words)\\)|\\{\(words)\\})", with: "[]", options: .regularExpression
+    )
+  }
+
   /// A literal that may run onto later lines would have its contents read as
-  /// entries. A heredoc, a percent literal, an unfinished string, backtick or
-  /// regular expression and a continuation backslash all count, as does any
-  /// line that only looks like one.
+  /// entries. A heredoc, any percent literal not removed above, an unfinished
+  /// string, backtick or regular expression and a continuation backslash all
+  /// count, as does any line that only looks like one.
   private static func continuesBeyondLine(_ bare: String) -> Bool {
     let rest = bare.replacingOccurrences(of: "\"\"", with: "")
     return rest.contains("<<") || rest.contains("%") || rest.contains("\"") || rest.contains("'") || rest.hasSuffix("\\")
