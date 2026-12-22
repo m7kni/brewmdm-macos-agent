@@ -12,6 +12,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
   private let platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
+  /// Sent on a claim that carries an enrolment token, never on an interactive one.
+  let macIdentity: EnrollmentMacIdentity?
 
   /// `approvalOrigin` is the locally configured browser origin for the claim's
   /// verification URI. Without one the API origin is used. Every request goes to
@@ -20,6 +22,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     origin: EnrollmentOrigin,
     approvalOrigin: EnrollmentApprovalOrigin? = nil,
     signingKey: any DeviceIdentitySigningKey,
+    macIdentity: EnrollmentMacIdentity? = nil,
     unixSeconds: @escaping @Sendable () -> UInt64,
     idempotencyKey: @escaping @Sendable () throws -> String
   ) {
@@ -27,6 +30,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       origin: origin,
       approvalOrigin: approvalOrigin,
       signingKey: signingKey,
+      macIdentity: macIdentity,
       transport: URLSessionEnrollmentHTTPTransport(origin: origin),
       platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
       unixSeconds: unixSeconds,
@@ -38,6 +42,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     origin: EnrollmentOrigin,
     approvalOrigin: EnrollmentApprovalOrigin? = nil,
     signingKey: any DeviceIdentitySigningKey,
+    macIdentity: EnrollmentMacIdentity? = nil,
     transport: any EnrollmentHTTPTransport,
     platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
     unixSeconds: @escaping @Sendable () -> UInt64,
@@ -50,6 +55,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     self.platformPrefixValidator = platformPrefixValidator
     self.unixSeconds = unixSeconds
     self.idempotencyKey = idempotencyKey
+    self.macIdentity = macIdentity
   }
 
   public func begin(
@@ -165,7 +171,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     let claim = try await PreauthorisedDeviceEnrollmentClient.initiateClaim(
       transport: transport, unixSeconds: unixSeconds,
       capability: token, publicKey: publicKey,
-      proposal: (proposedDeviceName, proposedPlacement)
+      proposal: EnrollmentClaimProposal(
+        deviceName: proposedDeviceName, placement: proposedPlacement, macIdentity: macIdentity)
     )
     let state = EnrollmentCapabilityState(
       claim: claim,

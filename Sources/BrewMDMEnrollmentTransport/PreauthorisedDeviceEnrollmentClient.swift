@@ -122,10 +122,12 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
   private let transitionRecorder: any PreauthorisedEnrollmentTransitionRecording
+  private let macIdentity: EnrollmentMacIdentity?
 
   public init(
     origin: EnrollmentOrigin,
     signingKey: any DeviceIdentitySigningKey,
+    macIdentity: EnrollmentMacIdentity? = nil,
     authorizer: any PreauthorisedEnrollmentRequestAuthorizing,
     unixSeconds: @escaping @Sendable () -> UInt64,
     idempotencyKey: @escaping @Sendable () throws -> String,
@@ -133,6 +135,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
   ) {
     self.init(
       signingKey: signingKey,
+      macIdentity: macIdentity,
       authorizer: authorizer,
       transport: URLSessionEnrollmentHTTPTransport(origin: origin),
       platformPrefixValidator: ProductionMacOSEnrollmentPlatformPrefixValidator(),
@@ -144,6 +147,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
 
   init(
     signingKey: any DeviceIdentitySigningKey,
+    macIdentity: EnrollmentMacIdentity? = nil,
     authorizer: any PreauthorisedEnrollmentRequestAuthorizing,
     transport: any EnrollmentHTTPTransport,
     platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
@@ -158,6 +162,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     self.unixSeconds = unixSeconds
     self.idempotencyKey = idempotencyKey
     self.transitionRecorder = transitionRecorder
+    self.macIdentity = macIdentity
   }
 
   public func begin(
@@ -265,7 +270,8 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
         claim = try await Self.initiateClaim(
           transport: transport, unixSeconds: unixSeconds,
           capability: capability, publicKey: publicKey,
-          proposal: (proposedDeviceName, proposedPlacement)
+          proposal: EnrollmentClaimProposal(
+            deviceName: proposedDeviceName, placement: proposedPlacement, macIdentity: macIdentity)
         )
         preapproved = false
       case "reserved-live":
@@ -276,7 +282,9 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
           created,
           expectedPublicKey: publicKey,
           expectedDeviceName: proposedDeviceName,
-          expectedPlacement: proposedPlacement
+          expectedPlacement: proposedPlacement,
+          macIdentity: macIdentity,
+          replayed: true
         )
         guard try DeviceAuthenticationProtocolV2.isFresh(
           claim.preapprovalEnvelope!,
@@ -392,15 +400,17 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
   // single-use callers prepare a coordinate before reaching this point.
   static func initiateClaim(
     transport: any EnrollmentHTTPTransport, unixSeconds: @Sendable () -> UInt64,
-    capability: Data, publicKey: String, proposal: (name: String, placement: String?)
+    capability: Data, publicKey: String, proposal: EnrollmentClaimProposal
   ) async throws -> EnrollmentTrustedClaim {
-    let (deviceName, placement) = proposal
-    let body = try JSONSerialization.data(withJSONObject: [
+    var initiation: [String: Any] = [
       "messageType": "preauthorized-claim-initiation", "protocolVersion": 2,
       "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue,
-      "proposedDeviceName": deviceName, "publicKey": publicKey,
+      "proposedDeviceName": proposal.deviceName, "publicKey": publicKey,
       "preAuthorization": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(capability),
-    ], options: [.sortedKeys, .withoutEscapingSlashes])
+    ]
+    for (name, value) in proposal.macIdentity?.claimMembers ?? [:] { initiation[name] = value }
+    let body = try JSONSerialization.data(
+      withJSONObject: initiation, options: [.sortedKeys, .withoutEscapingSlashes])
     _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     let response = try await transport.createClaim(body: body)
     if response.statusCode == 403 || response.isTemporarilyUnavailable {
@@ -411,7 +421,8 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     let value = try PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body)
     let claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
       value, expectedPublicKey: publicKey,
-      expectedDeviceName: deviceName, expectedPlacement: placement
+      expectedDeviceName: proposal.deviceName, expectedPlacement: proposal.placement,
+      macIdentity: proposal.macIdentity, replayed: response.statusCode == 200
     )
     guard let envelope = claim.preapprovalEnvelope,
       try DeviceAuthenticationProtocolV2.isFresh(envelope, serverUnixSeconds: unixSeconds()),
