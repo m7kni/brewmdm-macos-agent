@@ -417,8 +417,7 @@ for mutation in \
     's{(      - name: Mask the private route\n.*?)(      - name: Join the tailnet as a short-lived node\n.*?)(?=      - name: Drop tailnet)}{$2$1}s' \
     's{(production-signing-preflight:\n.*?)      - name: Mask the private route\n.*?(?=      - name: Join the tailnet)}{$1}s' \
     's/^          echo "::add-mask::\$openbao_ip"\n//m' \
-    's/bao-secret\@[0-9a-f]{40}/bao-secret\@06d6727487515cd6628e01696af6f886f1421e04/' \
-    's/broker-token\@[0-9a-f]{40}/broker-token\@372c8826a51ed14dd372725bb7fbe61ccb594250/'
+    's/bao-secret\@[0-9a-f]{40}/bao-secret\@06d6727487515cd6628e01696af6f886f1421e04/'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
     expect_failure private-route-in-public-log "$temporary_root/workflow.yml" "$packager"
@@ -470,7 +469,7 @@ for mutation in \
     's/^          \[ "\$\(tailscale get accept-routes\)" = false \]\n//m' \
     's{(      - name: Drop tailnet routes and DNS\n.*?)(      - name: Name OpenBao in the hosts file\n.*?)(?=      - name: Preflight OpenBao reachability)}{$2$1}s' \
     's{      - name: Join the tailnet as a short-lived node\n.*?(?=      - name: Name OpenBao in the hosts file)}{}s' \
-    's{(      - name: Join the tailnet as a short-lived node\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Mint deploy-key preflight token)}{$2$1}s'
+    's{(      - name: Join the tailnet as a short-lived node\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Check out repository)}{$2$1}s'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
     expect_failure tailnet-join-not-pinned "$temporary_root/workflow.yml" "$packager"
@@ -559,25 +558,12 @@ perl -0pi -e \
     "$temporary_root/workflow.yml"
 expect_failure extra-action "$temporary_root/workflow.yml" "$packager"
 
-# The target-side deploy-key check is only useful before a private checkout.
-# A later validation would again allow an orphaned key to burn the dispatch.
+# The dependencies are public. A broker step for their old keys must not return.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's{(      - name: Mint deploy-key preflight token\n.*?)(?=      - name: Check out repository)}{}ms' \
+    's/^      - name: Check out repository$/      - name: Mint deploy-key preflight token\n        run: true\n\n      - name: Check out repository/m' \
     "$temporary_root/workflow.yml"
-expect_failure missing-deploy-key-preflight-token "$temporary_root/workflow.yml" "$packager"
-
-cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e \
-    's{(      - name: Verify private dependency deploy-key registrations\n.*?)(?=      - name: Check out repository)}{}ms' \
-    "$temporary_root/workflow.yml"
-expect_failure missing-deploy-key-preflight-check "$temporary_root/workflow.yml" "$packager"
-
-cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e \
-    's{(      - name: Verify private dependency deploy-key registrations\n.*?)(      - name: Check out repository\n.*?)(?=      - name: Check out private protocol dependency)}{$2$1}ms' \
-    "$temporary_root/workflow.yml"
-expect_failure late-deploy-key-preflight-check "$temporary_root/workflow.yml" "$packager"
+expect_failure deploy-key-preflight-returns "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \

@@ -63,8 +63,7 @@ The Linux-neutral Swift source boundary lives in agent-core (its `Scripts/linux-
   identity failure until proven otherwise. The OpenBao JWT mount is `gha/`, not `jwt/`; the roles bind `workflow_ref` to
   `release-package.yml@refs/heads/main`. A release makes eleven baseline calls to Apple's timestamp
   server and signs only after the full repository gate, so read the actual error before blaming the
-  code. `Permission denied (publickey)` on a private-dependency checkout is an orphaned deploy key:
-  read `gh api repos/m7kni/<repo>/keys` on the target, not the consumer.
+  code. The dependencies are public and are checked out without a key.
 - Signing host (history, the self-hosted pool before 2026-12-21; a hosted runner is a logged-in
   session): a job-user runner is started by a root LaunchDaemon, so its jobs are in the system
   security session. There the keychain search list comes from the system domain

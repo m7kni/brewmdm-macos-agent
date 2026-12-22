@@ -32,7 +32,6 @@ core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@d77e9ced8e497ff64e7bdcf095d76fbab1ca97be' # v1.56.0
-broker_action='rknightion/.github/.github/actions/broker-token@d77e9ced8e497ff64e7bdcf095d76fbab1ca97be' # v1.56.0
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
 trigger_count=$(
@@ -294,33 +293,19 @@ test "$(first_step_count '              echo "::error::OpenBao reachability pref
 
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 4 || fail "$LINENO"
 test "$(grep -Fc "uses: $upload_action" "$workflow")" -eq 1 || fail "$LINENO"
-# The deploy-key preflight is the only broker consumer in this release job. Its
-# token is constrained to Administration:read on the two private dependency
-# targets and is consumed before the first checkout.
-test "$(grep -Fc "uses: $broker_action" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '      - name: Mint deploy-key preflight token' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '        id: deploy-key-preflight-token' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          permission-set: brewmdm-macos-agent-release-deploy-key-preflight' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          GH_TOKEN: ${{ steps.deploy-key-preflight-token.outputs.token }}' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '      - name: Verify private dependency deploy-key registrations' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "          protocol_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-protocol/keys?per_page=100' \\" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "          agent_core_keys=\$(gh api --paginate 'repos/m7kni/brewmdm-agent-core/keys?per_page=100' \\" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc "            --jq '.[] | select(.read_only == true) | .title')" "$workflow")" -eq 2 || fail "$LINENO"
-test "$(grep -Fxc '            brewmdm-brewmdm-macos-agent-ci-2026-08-29 \' "$workflow")" -eq 2 || fail "$LINENO"
-test "$(grep -Fxc '            brewmdm-brewmdm-agent-core-ci-2026-08-29 \' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '              echo "::error::deploy-key preflight failed: missing read-only registration target=$target consumer=$consumer"' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -n '      - name: Mint deploy-key preflight token' "$workflow" | head -1 | cut -d: -f1)" \
-    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail "$LINENO"
-test "$(grep -n '      - name: Verify private dependency deploy-key registrations' "$workflow" | head -1 | cut -d: -f1)" \
-    -lt "$(grep -n '      - name: Check out repository' "$workflow" | head -1 | cut -d: -f1)" || fail "$LINENO"
+# The dependencies are public, so the job checks them out without a key and asks
+# the token broker for nothing.
+if grep -Eiq 'broker-token|deploy.?key|ssh-key' "$workflow"; then
+    fail "$LINENO"
+fi
 # Three uses: the shared Apple material, and each variant's release key from its
 # own path. All pinned to the same reviewed action SHA.
 test "$(grep -Fc "uses: $bao_action" "$workflow")" -eq 3 || fail "$LINENO"
-# Ten pinned actions for packaging. The diagnostic adds one checkout and its
+# Nine pinned actions for packaging. The diagnostic adds one checkout and its
 # own tailnet join only.
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fc 'uses:' "$workflow")" -eq 12 || fail "$LINENO"
+test "$(grep -Fc 'uses:' "$workflow")" -eq 11 || fail "$LINENO"
 test "$(grep -Fxc '      - name: Install checksum-verified actionlint' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "          actionlint_version='1.7.12'" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          actionlint_archive="$RUNNER_TEMP/actionlint_${actionlint_version}_darwin_arm64.tar.gz"' "$workflow")" -eq 1 || fail "$LINENO"
@@ -393,9 +378,9 @@ test "$(step_line 'Install checksum-verified SwiftLint')" -lt \
     "$(step_line 'Run complete repository gate')" || fail "$LINENO"
 test "$(grep -Fxc '          role: brewmdm-macos-agent' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          path: brewmdm/macos-agent' "$workflow")" -eq 1 || fail "$LINENO"
-# All three secret reads and the preflight token stay off their own tailnet
+# All three secret reads stay off their own tailnet
 # join path; the job joined once, in its first step.
-test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 4 || fail "$LINENO"
+test "$(grep -Fxc '          join-tailnet: "false"' "$workflow")" -eq 3 || fail "$LINENO"
 test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 4 || fail "$LINENO"
 test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc '          repository: m7kni/brewmdm-agent-core' "$workflow")" -eq 1 || fail "$LINENO"
@@ -426,16 +411,16 @@ test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WO
 # NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
 secret_uses=$(grep -Eo '\$\{\{ secrets\.[A-Z0-9_]+ \}\}' "$workflow" | LC_ALL=C sort | uniq -c \
     | /usr/bin/awk '{ print $1, $3 }')
-test "$secret_uses" = '9 secrets.BAO_ADDR
+test "$secret_uses" = '8 secrets.BAO_ADDR
 2 secrets.BREWMDM_SIGNING_TS_AUDIENCE
 2 secrets.BREWMDM_SIGNING_TS_CLIENT_ID' || fail "$LINENO"
-test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 13 || fail "$LINENO"
+test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 12 || fail "$LINENO"
 # A public log prints a variable, an action input's default and a literal in a
 # run block, so none of them may carry the private route.
 if grep -Eq '(^|[^A-Za-z0-9_])vars[^A-Za-z0-9_]|\.ts\.net' "$workflow"; then
     fail "$LINENO"
 fi
-test "$(grep -Fxc '          bao-addr: ${{ secrets.BAO_ADDR }}' "$workflow")" -eq 4 || fail "$LINENO"
+test "$(grep -Fxc '          bao-addr: ${{ secrets.BAO_ADDR }}' "$workflow")" -eq 3 || fail "$LINENO"
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \
