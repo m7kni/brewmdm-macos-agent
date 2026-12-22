@@ -28,6 +28,8 @@ struct HomebrewMirrorBoundaryRunnerTests {
         _ = try await runner.run(.outdated)
         _ = try await runner.collectGreedyOutdated()
         _ = try await runner.dependencies(for: "homebrew/core/wget", observation: .installed)
+        _ = try await runner.dependencies(forEach: ["homebrew/core/git", "homebrew/core/wget"], observation: .declared)
+        _ = try await runner.dependencies(forEach: ["homebrew/core/git", "homebrew/core/wget"], observation: .installed)
         // Prediction and launch-time re-prediction are the same fixed query.
         _ = try? await MacOSHomebrewDependencyPlanPredictor(runner: runner).predict(
             operation: .install, target: HomebrewPackageReferenceV1(kind: .formula, identity: "homebrew/core/wget")
@@ -35,8 +37,12 @@ struct HomebrewMirrorBoundaryRunnerTests {
 
         let scope = root.path + "/" + boundary.scope
         let environments = await executor.environments
-        #expect(await executor.arguments.count == 6)
-        #expect(environments.count == 6)
+        #expect(await executor.arguments.count == 8)
+        #expect(environments.count == 8)
+        let options = ["deps", "--for-each", "--direct", "--full-name", "--formula"]
+        let names = ["homebrew/core/git", "homebrew/core/wget"]
+        #expect(await executor.arguments.contains(options + names))
+        #expect(await executor.arguments.contains(options + ["--installed"] + names))
         for environment in environments {
             #expect(environment["HOMEBREW_API_DOMAIN"] == MirrorBoundaryFixture.apiBaseURL)
             #expect(environment["HOMEBREW_ARTIFACT_DOMAIN"] == MirrorBoundaryFixture.artifactBaseURL)
@@ -53,6 +59,23 @@ struct HomebrewMirrorBoundaryRunnerTests {
         #expect(status.st_mode & 0o777 == 0o700)
         let socketStatus = lstat(boundary.deniedEgressSocketPath(scopeDirectory: scope), &status)
         #expect(socketStatus != 0)
+    }
+
+    @Test("a grouped dependency run with no name or an invalid name launches nothing", arguments: [
+        [], ["homebrew/core/wget", "--eval-all"], ["homebrew/core/wget", "wget"],
+    ])
+    func groupedDependencyRunValidatesEveryName(formulae: [String]) async throws {
+        let root = try BoundaryRoot()
+        defer { root.remove() }
+        let executor = BoundaryRecordingExecutor()
+        let runner = root.runner(
+            executor: executor, store: MirrorBoundaryMemoryStore(assignment: try MirrorBoundaryFixture.assignment())
+        )
+
+        await #expect(throws: HomebrewMutationProcessError.invalidTarget) {
+            _ = try await runner.dependencies(forEach: formulae, observation: .installed)
+        }
+        #expect(await executor.arguments.isEmpty)
     }
 
     @Test("without a retained assignment the runner adds nothing")

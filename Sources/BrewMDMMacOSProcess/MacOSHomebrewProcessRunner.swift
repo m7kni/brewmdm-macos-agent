@@ -245,10 +245,21 @@ struct HomebrewProcessSpecification: Sendable {
     }
 
     init(dependencyObservationFor formula: String, installedOnly: Bool) throws {
-        let target = HomebrewPackageReferenceV1(kind: .formula, identity: formula)
-        try Self.validate(target)
-        arguments = ["deps", "--direct", "--full-name", "--formula"]
-            + (installedOnly ? ["--installed"] : []) + [formula]
+        try self.init(dependencyObservationOf: [formula], options: [], installedOnly: installedOnly)
+    }
+
+    init(dependencyObservationForEach formulae: [String], installedOnly: Bool) throws {
+        try self.init(dependencyObservationOf: formulae, options: ["--for-each"], installedOnly: installedOnly)
+    }
+
+    private init(dependencyObservationOf formulae: [String], options: [String], installedOnly: Bool) throws {
+        // Without a name, `--installed` would list every installed formula.
+        guard !formulae.isEmpty else { throw HomebrewMutationProcessError.invalidTarget }
+        for formula in formulae {
+            try Self.validate(HomebrewPackageReferenceV1(kind: .formula, identity: formula))
+        }
+        arguments = ["deps"] + options + ["--direct", "--full-name", "--formula"]
+            + (installedOnly ? ["--installed"] : []) + formulae
         let readBoundary = HomebrewProcessSpecification(command: .inventory)
         stdoutLimit = readBoundary.stdoutLimit
         stderrLimit = readBoundary.stderrLimit
@@ -1330,6 +1341,15 @@ public struct MacOSHomebrewProcessRunner: HomebrewLocalUpdateRunning, HomebrewCo
     ) async throws -> HomebrewCommandOutput {
         let stdout = try await execute(specification: HomebrewProcessSpecification(
             dependencyObservationFor: formula, installedOnly: observation == .installed
+        ))
+        return HomebrewCommandOutput(stdout: stdout)
+    }
+
+    public func dependencies(
+        forEach formulae: [String], observation: HomebrewDependencyObservation
+    ) async throws -> HomebrewCommandOutput {
+        let stdout = try await execute(specification: HomebrewProcessSpecification(
+            dependencyObservationForEach: formulae, installedOnly: observation == .installed
         ))
         return HomebrewCommandOutput(stdout: stdout)
     }
