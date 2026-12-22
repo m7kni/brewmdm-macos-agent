@@ -11,6 +11,7 @@ import Foundation
 public enum BrewMDMLocalBrewPlan: Equatable, Sendable {
   case forward([BrewMDMLocalHomebrewRequest])
   case read(BrewMDMLocalHomebrewRead)
+  case bundle(BrewMDMBrewBundleOptions)
   case refuse(String)
 }
 
@@ -21,7 +22,7 @@ public enum BrewMDMLocalBrewCommand {
 
   private static let unavailableSubcommands: Set<String> = [
     "reinstall", "tap", "untap", "cleanup", "autoremove", "link", "ln", "unlink", "pin", "unpin",
-    "migrate", "postinstall", "post_install", "fetch", "update-reset", "services", "bundle", "exec", "x",
+    "migrate", "postinstall", "post_install", "fetch", "update-reset", "services", "exec", "x",
     "version-install", "update-if-needed", "log", "source", "cat", "livecheck", "lc",
   ]
   private static let readAliases = ["-S": "search", "abv": "info", "ls": "list"]
@@ -44,6 +45,12 @@ public enum BrewMDMLocalBrewCommand {
       return planInstall(flags: flags, operands: operands)
     case "uninstall", "uninstal", "remove", "rm":
       return planUninstall(verb: verb, flags: flags, operands: operands)
+    case "bundle":
+      guard let options = BrewMDMBrewBundleOptions(rest) else {
+        return .refuse(managedPrefix + " Only \"brew bundle\" to install from a Brewfile is available here,"
+          + " with --file, --global, --upgrade or --no-upgrade.\n")
+      }
+      return .bundle(options)
     case "doctor", "dr":
       return .refuse(managedPrefix + " Homebrew's own checks do not apply to it. Run \"brewmdm doctor\" to check this Mac.\n")
     case "home", "homepage":
@@ -189,12 +196,19 @@ public enum BrewMDMLocalBrewCommand {
 /// Runs each forwarded request in order and stops at the first one that does
 /// not succeed, as native Homebrew stops a multi-package command on error.
 public struct BrewMDMLocalBrewCLI: Sendable {
-  private let client: any BrewMDMDaemonLocalHomebrewRequesting
+  let client: any BrewMDMDaemonLocalHomebrewRequesting
   private let isTerminal: Bool
+  /// The user's environment, read only for `brew bundle`'s own variables.
+  let environment: [String: String]
 
-  public init(client: any BrewMDMDaemonLocalHomebrewRequesting, isTerminal: Bool = false) {
+  public init(
+    client: any BrewMDMDaemonLocalHomebrewRequesting,
+    isTerminal: Bool = false,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) {
     self.client = client
     self.isTerminal = isTerminal
+    self.environment = environment
   }
 
   public func run(arguments: [String]) async -> BrewMDMEnrollmentStatusCLIResult {
@@ -204,6 +218,8 @@ public struct BrewMDMLocalBrewCLI: Sendable {
       return BrewMDMEnrollmentStatusCLIResult(standardOutput: message, exitStatus: EXIT_FAILURE)
     case .read(let read):
       return await answer(isTerminal ? BrewMDMLocalBrewCommand.forTerminal(read) : read)
+    case .bundle(let options):
+      return await bundle(options)
     case .forward(let forwarded):
       requests = forwarded
     }

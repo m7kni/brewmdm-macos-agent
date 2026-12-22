@@ -90,10 +90,10 @@ clock moved forwards cannot record a start more than a day ahead.
 
 The agent keeps one pending result at a time and resends the exact bytes with
 the same run ID until the server returns a receipt. When the server refuses the
-record itself as invalid or conflicting, for example a late result after the
-policy moved on, the agent drops it rather than resend it for ever. The recorded
-start stays, so the run does not repeat. A session, availability or transport
-failure keeps the record pending.
+record itself as invalid or conflicting, for example a result that arrives
+after its signed entry expired, the agent drops it rather than resend it for
+ever. The recorded start stays, so the run does not repeat. A session,
+availability or transport failure keeps the record pending.
 
 ## Observation replay and revocation
 
@@ -159,8 +159,8 @@ only through `ScriptPolicyAdmission`:
   head, and reads each entry for its signed purpose. One entry outside the
   closed schema, the context rules or the limits manifest refuses the whole
   list. `ManagedScriptManifestLimits` reads every bound from the protocol's
-  limits manifest and has no defaults. `ManagedScriptPolicyEntries` is the
-  older v6 reader and no shipped path uses it.
+  limits manifest and has no defaults. There is no reader for the older v6
+  entries, which carry no expiry.
 - The runner holds each run to the signed timeout, to the millisecond, and to
   the signed per-stream output bound, never looser than its own limits.
 - `ManagedScriptResultRecordV1` encodes bounded evidence. A complete successful
