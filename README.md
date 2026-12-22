@@ -14,32 +14,12 @@ Native Swift device agent for [BrewMDM](https://brewmdm.app), the open-source, s
 
 The agent splits authority across cooperating processes so no single binary holds both signing keys and Homebrew execution rights:
 
-```mermaid
-flowchart LR
-    cp["BrewMDM control plane (HTTPS)"]
-    daemon["brewmdmd (non-root brewmdm)"]
-    contain["brewmdm-containment (non-root brewmdm)"]
-    roothelper["brewmdm-root-helper (root, signing only)"]
-    lifecycle["Apply and install lifecycle (root)"]
-    ui["brewmdm-cli and BrewMDM app (user)"]
-    brew["/opt/homebrew/bin/brew"]
-    keychain["System keychain (P-256 device key)"]
-
-    daemon <-->|"Enrolment, inventory, policy and offers"| cp
-    daemon -->|"Policy-admitted operations"| contain
-    contain -->|"Bounded native commands"| brew
-    daemon -->|"Read-only inventory"| brew
-    daemon <-->|"Signed-peer XPC (sign only)"| roothelper
-    contain <-->|"Signed-peer XPC (sign only)"| roothelper
-    roothelper --- keychain
-    ui <-->|"Signed-peer XPC (status and catalogue requests)"| daemon
-    lifecycle -.->|"Install, uninstall and verified self-update"| daemon
-```
+![BrewMDM macOS agent process architecture. The non-root daemon, brewmdmd, exchanges enrolment, inventory, policy and offers with the control plane over HTTPS. It runs Homebrew to read inventory and to carry out policy-admitted remote operations. It starts the non-root brewmdm-containment process for local Homebrew requests, and that process can ask the daemon to refresh policy. Containment also runs on a schedule. It runs its own bounded Homebrew commands, and exchanges policy and containment reports with the control plane. Both processes ask brewmdm-root-helper to sign over signed-peer XPC. The root helper only signs, and it alone is linked to the P-256 device key in the System keychain. The command-line tool and the app send status, catalogue and local Homebrew requests to the daemon over signed-peer XPC. The root lifecycle installs, uninstalls and updates the daemon.](docs/assets/diagrams/process-architecture.svg)
 
 | Process | Privilege context | Responsibility |
 | --- | --- | --- |
-| `brewmdmd` | Non-root (`brewmdm`) | Enrols the device, holds its session in memory, collects Homebrew inventory, evaluates signed policy, runs read-only remote commands and reports results. |
-| `brewmdm-containment` | Non-root (`brewmdm`) | Executes bounded, policy-admitted Homebrew operations (formula install, upgrade and uninstall; cask uninstall; and policy-admitted outdated cask upgrades). |
+| `brewmdmd` | Non-root (`brewmdm`) | Enrols the device, holds its session in memory, collects Homebrew inventory, evaluates signed policy, runs policy-admitted remote Homebrew operations through its containment coordinator (including upgrades of outdated casks) and read-only commands, and reports results. |
+| `brewmdm-containment` | Non-root (`brewmdm`) | Executes bounded, policy-admitted Homebrew operations for local requests and scheduled runs (formula install, upgrade and uninstall, and cask uninstall). |
 | `brewmdm-root-helper` | Root | Holds the device key in `System.keychain` and signs over signed-peer XPC. Performs no command execution and no Homebrew mutation. |
 | Apply and install lifecycle | Root | Runs installer, uninstaller and self-update application against compiled-in trust roots. |
 | `brewmdm-cli` and `BrewMDM` app | Local user | Read local device status over signed-peer XPC; the companion can forward self-service catalogue requests to the daemon and executes nothing itself. |

@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="754" viewBox="0 0 500 754" role="img" aria-labelledby="title description">
+<!-- Generated from source/ by brewmdm-docs scripts/render_diagram.py; do not edit.
+     Embedded font: subset of Space Grotesk, (c) 2020 The Space Grotesk Project
+     Authors, SIL Open Font License 1.1, https://openfontlicense.org -->
+<title id="title">BrewMDM macOS agent process architecture</title>
+<desc id="description">The non-root daemon, brewmdmd, exchanges enrolment, inventory, policy and offers with the control plane over HTTPS. It runs Homebrew to read inventory and to carry out policy-admitted remote operations. It starts the non-root brewmdm-containment process for local Homebrew requests, and that process can ask the daemon to refresh policy. Containment also runs on a schedule. It runs its own bounded Homebrew commands, and exchanges policy and containment reports with the control plane. Both processes ask brewmdm-root-helper to sign over signed-peer XPC. The root helper only signs, and it alone is linked to the P-256 device key in the System keychain. The command-line tool and the app send status, catalogue and local Homebrew requests to the daemon over signed-peer XPC. The root lifecycle installs, uninstalls and updates the daemon.</desc>
+<style>@font-face{font-family:"Space Grotesk";font-weight:400 600;src:url(data:font/woff2;base64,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) format("woff2")}
+svg{--ground:#f2f7f7;--rule:#d0e2e2;--card:#fff;--ink:#102e2e;--soft:#405d5d;--line:#667f79;
+--main:#00645c;--teal:#003f40;--on:#fff;--onsoft:#d6efeb;--mint:#d3f3ec;--amber:#fff0d6;--amberline:#b4792b}
+@media (prefers-color-scheme:dark){svg{--ground:#07191c;--rule:#25484b;--card:#1b3439;--ink:#f6fcf3;
+--soft:#b4cdc8;--line:#7b9993;--main:#65e6cb;--teal:#8cebd2;--on:#003532;--onsoft:#003532;
+--mint:#143d3d;--amber:#462f16;--amberline:#ffbf47}}
+text{font-family:"Space Grotesk",system-ui,sans-serif;fill:var(--ink);text-anchor:middle}
+.t{font-size:15px;font-weight:600}.s{font-size:13px;font-weight:600}.d{font-size:13px;fill:var(--soft)}.l{font-size:13px}
+.f{font-size:13px;font-weight:600;text-anchor:start;fill:var(--soft)}
+.ground{fill:var(--ground);stroke:var(--rule)}
+.frame{fill:none;stroke:var(--line);stroke-width:1.5}
+.box{fill:var(--card);stroke:var(--line);stroke-width:1.25}
+.accent .box{fill:var(--mint);stroke:var(--main)}.core .box{fill:var(--teal);stroke:var(--teal)}
+.core .t,.core .s{fill:var(--on)}.core .d{fill:var(--onsoft)}
+.trust .box{fill:var(--amber);stroke:var(--amberline)}
+.store .box{stroke:var(--main);stroke-width:2.5}
+.start{fill:var(--ink)}.life{stroke:var(--line);stroke-dasharray:3 5}
+.e{fill:none;stroke:var(--line);stroke-width:1.75}.e.main{stroke:var(--main);stroke-width:2.5}
+.e.trust{stroke:var(--amberline)}.e.dashed{stroke-dasharray:6 5}
+.h{fill:none;stroke:var(--ground);stroke-width:7}
+.m{fill:var(--line)}.m.main{fill:var(--main)}.m.trust{fill:var(--amberline)}
+.mask{fill:var(--ground)}
+</style>
+<defs>
+<marker id="plain" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m plain" d="M0 0 10 5 0 10z"/></marker>
+<marker id="main" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m main" d="M0 0 10 5 0 10z"/></marker>
+<marker id="trust" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m trust" d="M0 0 10 5 0 10z"/></marker>
+<marker id="dashed" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m dashed" d="M0 0 10 5 0 10z"/></marker>
+</defs>
+<rect class="ground" x=".5" y=".5" width="499" height="753" rx="16"/>
+<path class="h" d="M128 82L127.988 180"/>
+<path class="e plain" d="M128 82L127.988 180" marker-end="url(#plain)" marker-start="url(#plain)"/>
+<path class="h" d="M372 82L372.012 180"/>
+<path class="e dashed" d="M372 82L372.012 180" marker-end="url(#dashed)"/>
+<path class="h" d="M69.9792 234L69.97 370"/>
+<path class="e plain" d="M69.9792 234L69.97 370" marker-end="url(#plain)" marker-start="url(#plain)"/>
+<path class="h" d="M137.994 234L137.994 680"/>
+<path class="e plain" d="M137.994 234L137.994 680" marker-end="url(#plain)" marker-start="url(#plain)"/>
+<path class="h" d="M233.999 234L234 370"/>
+<path class="e main" d="M233.999 234L234 370" marker-end="url(#main)"/>
+<path class="h" d="M416.994 234L417.001 370"/>
+<path class="e trust" d="M416.994 234L417.001 370" marker-end="url(#trust)" marker-start="url(#trust)"/>
+<path class="h" d="M386.004 454L386 474"/>
+<path class="e plain" d="M386.004 454L386 474"/>
+<path class="h" d="M69.9792 680L69.97 540"/>
+<path class="e plain" d="M69.9792 680L69.97 540" marker-end="url(#plain)" marker-start="url(#plain)"/>
+<path class="h" d="M233.999 680L234 540"/>
+<path class="e main" d="M233.999 680L234 540" marker-end="url(#main)"/>
+<path class="h" d="M469.999 680L469.994 454"/>
+<path class="e trust" d="M469.999 680L469.994 454" marker-end="url(#trust)" marker-start="url(#trust)"/>
+<g class="accent">
+<rect class="box" x="14" y="20" width="228" height="62" rx="12"/>
+<text class="t" x="128" y="48">Command-line tool and app</text>
+<text class="d" x="128" y="64">brewmdm-cli, BrewMDM</text>
+</g>
+<g class="trust">
+<rect class="box" x="258" y="20" width="228" height="62" rx="12"/>
+<text class="t" x="372" y="48">Apply and install lifecycle</text>
+<text class="d" x="372" y="64">root</text>
+</g>
+<g class="core">
+<rect class="box" x="14" y="180" width="472" height="54" rx="12"/>
+<text class="t" x="250" y="204">brewmdmd</text>
+<text class="d" x="250" y="220">non-root brewmdm</text>
+</g>
+<g class="plain">
+<rect class="box" x="14" y="370" width="116" height="170" rx="12"/>
+<text class="t" x="72" y="443">BrewMDM</text>
+<text class="t" x="72" y="461">control plane</text>
+<text class="d" x="72" y="477">over HTTPS</text>
+</g>
+<g class="plain">
+<rect class="box" x="146" y="370" width="176" height="170" rx="12"/>
+<text class="t" x="234" y="452">Homebrew</text>
+<text class="d" x="234" y="468">/opt/homebrew/bin/brew</text>
+</g>
+<g class="trust">
+<rect class="box" x="330" y="370" width="156" height="84" rx="12"/>
+<text class="t" x="408" y="401">Root helper</text>
+<text class="d" x="408" y="417">brewmdm-root-helper</text>
+<text class="d" x="408" y="433">(signing only)</text>
+</g>
+<g class="store">
+<rect class="box" x="330" y="474" width="112" height="78" rx="12"/>
+<text class="t" x="386" y="493">System</text>
+<text class="t" x="386" y="511">keychain</text>
+<text class="d" x="386" y="527">P-256 device</text>
+<text class="d" x="386" y="543">key</text>
+</g>
+<g class="core">
+<rect class="box" x="14" y="680" width="472" height="54" rx="12"/>
+<text class="t" x="250" y="704">brewmdm-containment</text>
+<text class="d" x="250" y="720">non-root brewmdm</text>
+</g>
+<rect class="mask" x="44.5" y="104" width="167.0" height="52" rx="4"/>
+<text class="l" x="128" y="118">Status, catalogue and</text>
+<text class="l" x="128" y="134">local Homebrew requests</text>
+<text class="l" x="128" y="150">(signed-peer XPC)</text>
+<rect class="mask" x="278.8" y="112" width="186.3" height="36" rx="4"/>
+<text class="l" x="372" y="126">Install, uninstall and verified</text>
+<text class="l" x="372" y="142">self-update</text>
+<rect class="mask" x="12.6" y="296" width="114.7" height="52" rx="4"/>
+<text class="l" x="70" y="310">Enrolment,</text>
+<text class="l" x="70" y="326">inventory, policy</text>
+<text class="l" x="70" y="342">and offers</text>
+<rect class="mask" x="85.7" y="244" width="104.7" height="36" rx="4"/>
+<text class="l" x="138" y="258">Local requests,</text>
+<text class="l" x="138" y="274">policy refresh</text>
+<rect class="mask" x="171.5" y="300" width="125.1" height="52" rx="4"/>
+<text class="l" x="234" y="314">Inventory,</text>
+<text class="l" x="234" y="330">policy-admitted</text>
+<text class="l" x="234" y="346">remote operations</text>
+<rect class="mask" x="355.7" y="308" width="122.6" height="36" rx="4"/>
+<text class="l" x="417" y="322">Sign only</text>
+<text class="l" x="417" y="338">(signed-peer XPC)</text>
+<rect class="mask" x="27.5" y="584" width="89.1" height="52" rx="4"/>
+<text class="l" x="72" y="598">Policy and</text>
+<text class="l" x="72" y="614">containment</text>
+<text class="l" x="72" y="630">reports</text>
+<rect class="mask" x="195.7" y="584" width="76.5" height="52" rx="4"/>
+<text class="l" x="234" y="598">Local and</text>
+<text class="l" x="234" y="614">scheduled</text>
+<text class="l" x="234" y="630">operations</text>
+<rect class="mask" x="362.7" y="592" width="122.6" height="36" rx="4"/>
+<text class="l" x="424" y="606">Sign only</text>
+<text class="l" x="424" y="622">(signed-peer XPC)</text>
+</svg>
