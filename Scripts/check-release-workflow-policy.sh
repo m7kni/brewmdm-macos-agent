@@ -360,8 +360,8 @@ test "$(grep -Fxc "          path: .private-dependencies/protocol-$protocol_revi
 test "$(grep -Fxc "          path: .private-dependencies/agent-core-$core_revision" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "            '$protocol_revision'" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "            '$core_revision'" "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail "$LINENO"
-test "$(grep -Fxc '          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}' "$workflow")" -eq 1 || fail "$LINENO"
+# Both dependencies are public, so their checkouts hold no key.
+if grep -Eq 'ssh-key|ssh-strict' "$workflow"; then fail "$LINENO"; fi
 protocol_mirror="file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision"
 for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
   test "$(grep -Fxc "            --original '$origin' \\" "$workflow")" -eq 1 || fail "$LINENO"
@@ -374,18 +374,13 @@ test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPA
 test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 
-# Two kinds of GitHub secret may appear, and no others. The two scoped read-only
-# dependency deploy keys: actions/checkout needs them before any step could fetch
-# them, and ci.yml holds the same keys, so duplicating them into OpenBao would put
-# one credential in two stores. And one identifier that is a secret only so that
-# the log masks it: the OpenBao address. Every signing secret stays in OpenBao and
-# must NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
+# One GitHub secret may appear, and no other: the OpenBao address, an identifier
+# that is a secret only so that the log masks it. Every signing secret stays in
+# OpenBao and must NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
 secret_uses=$(grep -Eo '\$\{\{ secrets\.[A-Z0-9_]+ \}\}' "$workflow" | LC_ALL=C sort | uniq -c \
     | /usr/bin/awk '{ print $1, $3 }')
-test "$secret_uses" = '7 secrets.BAO_ADDR
-1 secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY
-1 secrets.BREWMDM_PROTOCOL_DEPLOY_KEY' || fail "$LINENO"
-test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 9 || fail "$LINENO"
+test "$secret_uses" = '7 secrets.BAO_ADDR' || fail "$LINENO"
+test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 7 || fail "$LINENO"
 # A public log prints a variable, an action input's default and a literal in a
 # run block, so none of them may carry the private route.
 if grep -Eq '(^|[^A-Za-z0-9_])vars[^A-Za-z0-9_]|\.ts\.net' "$workflow"; then

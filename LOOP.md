@@ -31,7 +31,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   provisioning profile and notary key. Each variant's endpoint-update release key has its own role and
   path (`brewmdm-macos-agent-update-test`, `brewmdm-macos-agent-production`), read only by a build of
   that variant. A loop never reads, mints or copies any of it; releases are dispatched by Rob. Reference credentials
-  by path only, and mask by key name, never by matching inside a value.
+  by path only, and mask by key name, never by matching inside a value. CI holds none: the protocol and
+  agent-core dependencies are public.
 
 ## Traps
 
@@ -90,6 +91,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 ## Mutexes
 
 - Builds, tests and full-repo lints run in hosted CI only; local load is not a mutex.
+- Every CI job picks its runner with the one expression in `.github/hosted-ci.md`; never add another label.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
   The signing pool (the Zoomies runners on the signing Mac, label `brewmdm-signing`) takes one release at a time.
 - One GUI session at a time on the enrolled Mac.

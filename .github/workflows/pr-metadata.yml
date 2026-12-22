@@ -21,8 +21,8 @@ concurrency:
 
 jobs:
   # Every pull request closes issues with an evidence row per acceptance
-  # criterion, or says "Task: none, <reason>" (private repository, no outside
-  # contributors). Renovate's prFooter supplies that line on dependency PRs.
+  # criterion, references an issue or says "Task: none, <reason>".
+  # Renovate's prFooter supplies that line on dependency PRs.
   # The job id stays ac-evidence: the tracker reads the check run named
   # "ac-evidence / Acceptance evidence".
   ac-evidence:
@@ -33,15 +33,14 @@ jobs:
     uses: rknightion/.github/.github/workflows/ac-evidence.yml@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
     with:
       enforce-all-prs: true
-      runs-on: ci-fleet-x64-small
-      harden: false
+      runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
 
   # The Backlog.md board is frozen history since the move to GitHub issues.
   # A pull request may delete files under backlog/ (or move them out of it),
   # never add or change one there. Reads the file list from the API, so no pull
   # request code is checked out.
   backlog-freeze:
-    runs-on: ci-fleet-x64-small
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -72,8 +71,7 @@ jobs:
       pull-requests: read
     uses: rknightion/.github/.github/workflows/pr-metadata.yml@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
     with:
-      runs-on: ci-fleet-x64-small
-      harden: false
+      runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
       check-backlog: false
       check-acceptance: false
       check-privacy: true
@@ -88,7 +86,7 @@ jobs:
     name: pr-metadata-success
     needs: [ac-evidence, backlog-freeze, pr-metadata]
     if: always()
-    runs-on: ci-fleet-x64-small
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:

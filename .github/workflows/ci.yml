@@ -29,7 +29,7 @@ jobs:
     # pr-metadata.yml, which owns the pull request metadata checks.
     if: always()
     needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]
-    runs-on: ci-fleet-x64-small
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Fail if any required job did not pass
@@ -72,7 +72,7 @@ jobs:
 
   actionlint:
     name: Workflow lint
-    runs-on: ci-fleet-x64-small
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -80,22 +80,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Assert runner-provided task tools
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.60.0'
+
+      # The hosted image has no actionlint, so take the pinned release and check its digest.
+      - name: Install checksum-verified actionlint
         shell: bash
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
-          just_path="$(command -v just)"
-          if [ "${just_path}" != /usr/local/bin/just ]; then
-            echo "::error::just on PATH is ${just_path}; expected the job image's /usr/local/bin/just. m7kni/ci-fleet image/Dockerfile (JUST_VERSION) is its only pin."
-            exit 1
-          fi
-          just_have="$(just --version)"
-          actionlint_have="$(actionlint -version | head -1)"
-          if [ "${actionlint_have}" != "v1.7.12" ]; then
-            echo "::error::runner image carries actionlint ${actionlint_have}; expected v1.7.12. Update m7kni/ci-fleet image/Dockerfile (ACTIONLINT_VERSION) or this assertion together."
-            exit 1
-          fi
-          echo "${just_have}; actionlint ${actionlint_have}"
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint-bin" actionlint
+          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
 
       - name: Lint GitHub Actions workflows
         shell: bash
@@ -103,7 +108,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: ci-fleet-x64-medium
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       docs-only: ${{ steps.paths.outputs.docs-only }}
@@ -116,12 +121,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Assert runner-provided just
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(command -v just)" = /usr/local/bin/just
-          just --version
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.60.0'
 
       - name: Verify formatting
         run: just fmt-check
@@ -185,12 +188,11 @@ jobs:
     name: Linux-neutral Swift build
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    # The fleet's x64 pool (m7kni/ci-fleet). Nothing here needs arm64: the pinned Swift image is the
-    # linux/amd64 manifest of swift 6.4.0, the same release the job built on arm64 before. The
+    # An x64 runner: the pinned Swift image is the linux/amd64 manifest of swift 6.4.0. The private
     # fleet's runners share the host's Docker daemon, so this is not a `container:` job (the daemon
     # would mount the runner's paths from the host): the workspace streams into the pinned Swift
     # image over stdin and the build runs there.
-    runs-on: ci-fleet-x64-medium
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
@@ -200,26 +202,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out private protocol dependency
+      - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
           ref: 7f0642708a1e306bb7ff789448a36340e0367fc6
           fetch-depth: 0
           path: .private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
-          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
-      - name: Check out private agent-core dependency
+      - name: Check out agent-core dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
           ref: 6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
           fetch-depth: 0
           path: .private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
-          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
       - name: Verify the dependency pins
@@ -277,30 +275,22 @@ jobs:
             trap - EXIT
             Scripts/build-linux-neutral.sh'
 
-  # DO NOT merge this job into `packaging` to reclaim a pool slot. Proposed twice and
-  # rejected on 2026-08-18 (BMA-0035, closed). `packaging` carries the private dependency
-  # deploy keys; the `installer` job below carries no secret at all. Merging would hand those keys to two
-  # scripts that have no need of it, and check-ci-policy.sh counts this file's secret
-  # references (expecting the explicitly declared set) to stop precisely that drift.
+  # DO NOT merge this job into the packaging job to reclaim a slot: proposed twice and rejected on
+  # 2026-08-18 (BMA-0035, closed).
   #
-  # NOTE FOR ANYONE EDITING COMMENTS HERE: check-ci-policy.sh and its mutation suite
-  # are plain substring/line matchers over this file, so a comment that merely NAMES a
-  # pinned token breaks the gate. Spelling out the secret-reference literal pushed the
-  # count from 2 to 3; naming the deploy-key variable made the suite's
-  # first-occurrence-only substitution hit the comment instead of the real reference,
-  # so `changed-secret-authority` stopped failing as designed. Describe tokens, do not
-  # quote them.
+  # Moving it to a Linux runner does NOT work: Installer/test-service-bootstrap.sh passes on Linux
+  # (it substitutes fake launchctl/id/stat), but Scripts/check-package-policy.sh calls
+  # /usr/bin/plutil to read Package.resolved, which is macOS-only. Splitting the pair saves no slot.
   #
-  # Moving it to a Linux runner instead does NOT work, and that was measured (on the ARC
-  # arm64 pool) rather than assumed: Installer/test-service-bootstrap.sh passes on Linux (it substitutes fake
-  # launchctl/id/stat), but Scripts/check-package-policy.sh calls /usr/bin/plutil to
-  # read Package.resolved, which is macOS-only. Splitting the pair saves no slot.
+  # NOTE FOR ANYONE EDITING COMMENTS HERE: check-ci-policy.sh and its mutation suite are plain
+  # substring/line matchers over this file, so a comment that merely NAMES a pinned token can break
+  # the gate. Describe tokens, do not quote them.
   installer:
     name: Installer service-bootstrap check
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: macos-pool
-    timeout-minutes: 5
+    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -325,9 +315,38 @@ jobs:
         with:
           just-version: '1.60.0'
 
+      # The hosted image defaults to an older Xcode; the private Macs already select this one.
+      - name: Select Xcode 27.3 on the hosted image
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+
+      # A hosted runner starts clean, so there is nothing to reclaim.
       - name: Reclaim named runner disk and preflight capacity
+        if: runner.environment != 'github-hosted'
         shell: bash
         run: just reclaim-disk
+
+      # The hosted image has no SwiftLint; the same pinned build runs on every Mac.
+      - name: Install checksum-verified SwiftLint
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftlint_archive="$RUNNER_TEMP/portable_swiftlint.zip"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            --output "$swiftlint_archive" \
+            "https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip"
+          printf '%s  %s\n' 'c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0' \
+            "$swiftlint_archive" | shasum -a 256 --check
+          unzip -q "$swiftlint_archive" swiftlint -d "$RUNNER_TEMP/swiftlint"
+          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
 
       - name: Enforce SwiftLint baseline
         shell: bash
@@ -341,7 +360,7 @@ jobs:
 
   installer-uninstall:
     name: Installer uninstall check
-    runs-on: ci-fleet-x64-medium
+    runs-on: ${{ github.event.repository.private && 'ci-fleet-x64-medium' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -349,12 +368,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Assert runner-provided just
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(command -v just)" = /usr/local/bin/just
-          just --version
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.60.0'
 
       - name: Run portable installer check
         run: just uninstall-check
@@ -363,7 +380,7 @@ jobs:
     name: Packaging checks
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: macos-pool
+    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -386,30 +403,41 @@ jobs:
         with:
           just-version: '1.60.0'
 
+      # The hosted image defaults to an older Xcode; the private Macs already select this one.
+      - name: Select Xcode 27.3 on the hosted image
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+
+      # A hosted runner starts clean, so there is nothing to reclaim.
       - name: Reclaim named runner disk and preflight capacity
+        if: runner.environment != 'github-hosted'
         shell: bash
         run: just reclaim-disk
 
-      - name: Check out private protocol dependency
+      - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
           ref: 7f0642708a1e306bb7ff789448a36340e0367fc6
           fetch-depth: 0
           path: .private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
-          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
-      - name: Check out private agent-core dependency
+      - name: Check out agent-core dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
           ref: 6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
           fetch-depth: 0
           path: .private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
-          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
@@ -450,7 +478,7 @@ jobs:
     name: Swift tests (${{ matrix.variant }})
     needs: policy
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
-    runs-on: macos-pool
+    runs-on: ${{ github.event.repository.private && 'macos-pool' || 'xcode-27' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -479,30 +507,41 @@ jobs:
         with:
           just-version: '1.60.0'
 
+      # The hosted image defaults to an older Xcode; the private Macs already select this one.
+      - name: Select Xcode 27.3 on the hosted image
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          developer_dir=/Applications/Xcode_27.3.app/Contents/Developer
+          if [ ! -d "$developer_dir" ]; then
+            echo "::error::the runner image has no $developer_dir"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+
+      # A hosted runner starts clean, so there is nothing to reclaim.
       - name: Reclaim named runner disk and preflight capacity
+        if: runner.environment != 'github-hosted'
         shell: bash
         run: just reclaim-disk
 
-      - name: Check out private protocol dependency
+      - name: Check out protocol dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
           ref: 7f0642708a1e306bb7ff789448a36340e0367fc6
           fetch-depth: 0
           path: .private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
-          ssh-key: ${{ secrets.BREWMDM_PROTOCOL_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
-      - name: Check out private agent-core dependency
+      - name: Check out agent-core dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
           ref: 6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
           fetch-depth: 0
           path: .private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c
-          ssh-key: ${{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY }}
-          ssh-strict: true
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
@@ -528,6 +567,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # A hosted runner is discarded after its job, so nothing is kept for a later one.
+          if test "${RUNNER_ENVIRONMENT:-}" = github-hosted; then
+            printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           cache_slot=${RUNNER_NAME%-*}
           case "$cache_slot" in
             ''|*[!A-Za-z0-9._-]*) exit 1 ;;

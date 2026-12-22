@@ -373,9 +373,14 @@ perl -0pi -e \
 expect_failure changed-core-revision "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/BREWMDM_AGENT_CORE_DEPLOY_KEY/BREWMDM_PROTOCOL_DEPLOY_KEY/' \
+perl -0pi -e 's/(          repository: m7kni\/brewmdm-agent-core\n)/$1          ssh-key: \$\{\{ secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY \}\}\n/' \
     "$temporary_root/workflow.yml"
-expect_failure reused-protocol-key-for-core "$temporary_root/workflow.yml" "$packager"
+expect_failure dependency-key-returns "$temporary_root/workflow.yml" "$packager"
+
+cp "$workflow" "$temporary_root/workflow.yml"
+perl -0pi -e 's/(          repository: m7kni\/brewmdm-protocol\n)/$1          ssh-strict: true\n/' \
+    "$temporary_root/workflow.yml"
+expect_failure dependency-ssh-returns "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/          fetch-depth: 0\n//' "$temporary_root/workflow.yml"
