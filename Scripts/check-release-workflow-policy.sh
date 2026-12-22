@@ -31,7 +31,7 @@ protocol_revision='7f0642708a1e306bb7ff789448a36340e0367fc6'
 core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
-bao_action='rknightion/.github/.github/actions/bao-secret@06d6727487515cd6628e01696af6f886f1421e04'
+bao_action='rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e' # v1.54.1
 broker_action='rknightion/.github/.github/actions/broker-token@571c0bfab1c6e088a482cfcaa6d4a36737136b8e' # v1.54.1
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
 
@@ -125,20 +125,37 @@ preflight_input='      production_signing_preflight:
         default: false'
 test "$(grep -FxA 3 '      production_signing_preflight:' "$workflow")" = "$preflight_input" || fail "$LINENO"
 
-# Both jobs start on a fresh GitHub-hosted Mac by joining the tailnet as a
-# short-lived node, dropping its routes and naming OpenBao in the hosts file. The
-# three steps are pinned whole: the action itself passes --accept-routes, which
-# the client refuses twice, so args leave it out and the next step turns it off; tag:gha reaches only OpenBao on 443, the client id and audience
-# exist only as variables of the approval-gated environment, nothing is cached
-# between jobs, and the resolver goes back to the runner's own so that public
-# names keep resolving. They carry no signing material.
+# Both jobs start on a fresh GitHub-hosted Mac by masking the private route,
+# joining the tailnet as a short-lived node, dropping its routes and naming
+# OpenBao in the hosts file. The four steps are pinned whole: the action itself passes --accept-routes, which
+# the client refuses twice, so args leave it out and the next step turns it off;
+# tag:gha reaches only OpenBao on 443; the client id, the audience and the OpenBao
+# address are secrets, because a public log prints a variable and masks a secret;
+# the host and the tailnet name are masked before the join, which prints that name
+# on macOS, and the address as soon as it is known; nothing is cached between jobs, and the resolver goes back to the runner's own so that
+# public names keep resolving. They carry no signing material.
 read_expected <<'EOF'
+      - name: Mask the private route
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BAO_ADDR" =~ ^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+            echo '::error::the release-signing secret BAO_ADDR is missing or is not https://host'
+            exit 1
+          fi
+          openbao_host=${BAO_ADDR#https://}
+          echo "::add-mask::$openbao_host"
+          echo "::add-mask::${openbao_host#*.}"
+
       - name: Join the tailnet as a short-lived node
         timeout-minutes: 10
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.BREWMDM_SIGNING_TS_CLIENT_ID }}
-          audience: ${{ vars.BREWMDM_SIGNING_TS_AUDIENCE }}
+          oauth-client-id: ${{ secrets.BREWMDM_SIGNING_TS_CLIENT_ID }}
+          audience: ${{ secrets.BREWMDM_SIGNING_TS_AUDIENCE }}
           tags: tag:gha
           version: '1.104.4'
           args: --accept-dns=false --exit-node=
@@ -156,13 +173,16 @@ read_expected <<'EOF'
       - name: Name OpenBao in the hosts file
         timeout-minutes: 1
         shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         run: |
           set -euo pipefail
           sudo networksetup -setdnsservers Ethernet empty
           sudo networksetup -setsearchdomains Ethernet empty
           openbao_ip=$(tailscale ip -4 openbao)
           test -n "$openbao_ip"
-          printf '%s openbao.saga-turtle.ts.net\n' "$openbao_ip" | sudo tee -a /etc/hosts >/dev/null
+          echo "::add-mask::$openbao_ip"
+          printf '%s %s\n' "$openbao_ip" "${BAO_ADDR#https://}" | sudo tee -a /etc/hosts >/dev/null
           sudo dscacheutil -flushcache
           sudo killall -HUP mDNSResponder
 EOF
@@ -177,6 +197,7 @@ package_join=$(/usr/bin/awk '
     in_steps && !/^ *#/ { print }
 ' "$workflow")
 test "$package_join" = "$join_expected" || fail "$LINENO"
+test "$(grep -Fxc '      - name: Mask the private route' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Fxc '      - name: Join the tailnet as a short-lived node' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Fxc '      - name: Drop tailnet routes and DNS' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Fxc '      - name: Name OpenBao in the hosts file' "$workflow")" -eq 2 || fail "$LINENO"
@@ -194,8 +215,8 @@ read_expected <<EOF
     environment: release-signing
     runs-on: xcode-27
     # This job holds the non-cancelling release concurrency group, so it has a
-    # budget for the whole job: the tailnet join (10 minutes), route drop and
-    # hosts entry (1 minute each) step limits, then checkout and the profile check.
+    # budget for the whole job: the tailnet join (10 minutes), the mask, route
+    # drop and hosts entry (1 minute each) step limits, then checkout and the profile check.
     timeout-minutes: 15
     steps:
 $join_expected
@@ -230,12 +251,12 @@ test "$(grep -Ec '^[[:space:]]*environment:' "$workflow")" -eq 2 || fail "$LINEN
 # Reachability must be the first step after the tailnet join, the route drop and
 # the hosts entry, before checkout or any repository work. It is deliberately
 # credential-free: this probe only proves that the runner can reach the
-# fixed OpenBao health endpoint. The name and body are read from the fourth
+# fixed OpenBao health endpoint. The name and body are read from the fifth
 # step, so a compliant block later in the job cannot satisfy them.
 first_step_name=$(
     /usr/bin/awk '
         /^    steps:$/ { in_steps = 1; next }
-        in_steps && /^      - name:/ { count += 1; if (count == 4) { print; exit } }
+        in_steps && /^      - name:/ { count += 1; if (count == 5) { print; exit } }
     ' "$workflow"
 )
 test "$first_step_name" = '      - name: Preflight OpenBao reachability' || fail "$LINENO"
@@ -244,12 +265,14 @@ first_step=$(
         /^    steps:$/ { in_steps = 1; next }
         in_steps && /^      - name:/ {
             count += 1
-            if (count == 5) exit
+            if (count == 6) exit
         }
-        in_steps && count == 4 { print }
+        in_steps && count == 5 { print }
     ' "$workflow"
 )
-if printf '%s\n' "$first_step" | grep -Eq 'BREWMDM_|\$\{\{[[:space:]]*secrets\.'; then
+# The address is the one secret it may read; it is an identifier, not a credential.
+if printf '%s\n' "$first_step" | grep -Fxv '          BAO_ADDR: ${{ secrets.BAO_ADDR }}' \
+    | grep -Eq 'BREWMDM_|\$\{\{[[:space:]]*secrets\.'; then
     fail "$LINENO"
 fi
 first_step_count() {
@@ -257,7 +280,8 @@ first_step_count() {
 }
 test "$(grep -Fxc '      - name: Preflight OpenBao reachability' "$workflow")" -eq 1 || fail "$LINENO"
 test "$(first_step_count '        timeout-minutes: 1')" -eq 1 || fail "$LINENO"
-test "$(first_step_count '          openbao_host="openbao.saga-turtle.ts.net"')" -eq 1 || fail "$LINENO"
+test "$(first_step_count '          BAO_ADDR: ${{ secrets.BAO_ADDR }}')" -eq 1 || fail "$LINENO"
+test "$(first_step_count '          openbao_host=${BAO_ADDR#https://}')" -eq 1 || fail "$LINENO"
 test "$(first_step_count '          openbao_url="https://$openbao_host/v1/sys/health"')" -eq 1 || fail "$LINENO"
 test "$(first_step_count '          http_status=$(curl \')" -eq 1 || fail "$LINENO"
 test "$(first_step_count '            --connect-timeout 5 \')" -eq 1 || fail "$LINENO"
@@ -396,12 +420,27 @@ test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_LIMITS=\"\$GITHUB_WORKSPA
 test "$(grep -Fxc "          BREWMDM_CONTAINMENT_RUNTIME_LIMITS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/homebrew-containment-runtime-limits.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$protocol_revision/schema/endpoint-update-trust-roots.v1.json\" \\" "$workflow")" -eq 1 || fail "$LINENO"
 
-# Exactly TWO repository secrets may appear, and they must be the two scoped
-# read-only dependency deploy keys: actions/checkout needs them before any step
-# could fetch them, and ci.yml holds the same keys, so duplicating them into
-# OpenBao would put one credential in two stores. Every other secret moved to OpenBao and must NOT come back --
-# a reintroduced `${{ secrets.X }}` fails here.
-test "$(grep -Fo '${{ secrets.' "$workflow" | wc -l | tr -d ' ')" -eq 2 || fail "$LINENO"
+# Two kinds of GitHub secret may appear, and no others. The two scoped read-only
+# dependency deploy keys: actions/checkout needs them before any step could fetch
+# them, and ci.yml holds the same keys, so duplicating them into OpenBao would put
+# one credential in two stores. And three identifiers that are secrets only so
+# that a public log masks them: the OpenBao address and the tailnet client id and
+# audience. Every signing secret stays in OpenBao and must NOT come back -- a
+# reintroduced `${{ secrets.X }}` fails here.
+secret_uses=$(grep -Eo '\$\{\{ secrets\.[A-Z0-9_]+ \}\}' "$workflow" | LC_ALL=C sort | uniq -c \
+    | /usr/bin/awk '{ print $1, $3 }')
+test "$secret_uses" = '9 secrets.BAO_ADDR
+1 secrets.BREWMDM_AGENT_CORE_DEPLOY_KEY
+1 secrets.BREWMDM_PROTOCOL_DEPLOY_KEY
+2 secrets.BREWMDM_SIGNING_TS_AUDIENCE
+2 secrets.BREWMDM_SIGNING_TS_CLIENT_ID' || fail "$LINENO"
+test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 15 || fail "$LINENO"
+# A public log prints a variable, an action input's default and a literal in a
+# run block, so none of them may carry the private route.
+if grep -Eq '(^|[^A-Za-z0-9_])vars[^A-Za-z0-9_]|\.ts\.net' "$workflow"; then
+    fail "$LINENO"
+fi
+test "$(grep -Fxc '          bao-addr: ${{ secrets.BAO_ADDR }}' "$workflow")" -eq 4 || fail "$LINENO"
 for secret in \
     BREWMDM_SIGNING_CERTIFICATES_P12_BASE64 \
     BREWMDM_SIGNING_CERTIFICATES_PASSWORD \
