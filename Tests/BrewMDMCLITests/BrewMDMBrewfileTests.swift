@@ -64,6 +64,8 @@ struct BrewMDMBrewfileTests {
         "text = <<eos\nbrew \"fixture-disabled\"\neos",
         "text = <<\"eos\"\nbrew \"fixture-disabled\"\neos",
         "text = %q|\nbrew \"fixture-disabled\"\n|",
+        "text = %w|a b\nbrew \"fixture-disabled\"\n|",
+        "text = %w[a b].first + %q|\nbrew \"fixture-disabled\"\n|",
         "text = \"don't\nbrew 'fixture-disabled'\n\"",
         "text = `\nbrew \"fixture-disabled\"\n`",
         "text = /\nbrew \"fixture-disabled\"\n/",
@@ -72,6 +74,16 @@ struct BrewMDMBrewfileTests {
     func multilineLiteralsStopTheRead(_ brewfile: String) {
         let items = BrewMDMBrewfile.parse(brewfile)
         #expect(items == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
+    }
+
+    @Test("a word list closed on its own line does not stop the read", arguments: [
+        "%w[a b].each do |name|\n  brew name\nend",
+        "%w(a/b c-d).each do |name|\n  brew name\nend",
+        "%i{if end}.each do |name|\n  brew name\nend",
+    ])
+    func closedWordListsAreFollowed(_ block: String) {
+        let items = BrewMDMBrewfile.parse(block + "\nbrew \"fixture-after\"")
+        #expect(items == [.entry(.init(type: "brew", name: "fixture-after", options: []))])
     }
 
     @Test("hash-rocket option keys are read like the short form")
