@@ -66,8 +66,7 @@ fi
 "$checker" "$workflow" "$packager" "$preinstall"
 
 # Execute the workflow's reachability step as Bash sees it, before any checkout
-# is available. It is the fifth step: the four before it mask the route, join the
-# tailnet, drop its routes and name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
+# is available. It is the second step: the one before it masks the route. Run
 # no other workflow code. Model GitHub's default success gate with a marker in
 # place of all downstream signing work; cleanup can still run on GitHub.
 # Reject step metadata that would invalidate that model.
@@ -111,16 +110,13 @@ extract_release_preflight() {
     exit_now { next }
     package_job && /^    steps:$/ { steps = 1; next }
     !steps { next }
-    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 5 && run) print substr($0, 11); next }
+    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 2 && run) print substr($0, 11); next }
     { block = 0 }
     /^ *#/ { cur = cur $0 "\n"; next }
     /^      - name: [A-Za-z]/ {
         flush(); step++; run = 0; mapping = 0
         if (step == 1 && $0 != "      - name: Mask the private route") bad = 1
-        if (step == 2 && $0 != "      - name: Join the tailnet as a short-lived node") bad = 1
-        if (step == 3 && $0 != "      - name: Drop tailnet routes and DNS") bad = 1
-        if (step == 4 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
-        if (step == 5 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
+        if (step == 2 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
         cur = $0 "\n"; next
     }
     /^        (env|with):$/ { mapping = 1; cur = cur $0 "\n"; next }
@@ -140,12 +136,12 @@ extract_release_preflight() {
                      $0 != "        if: inputs.build_variant == " q "test" q) bad = 1
         }
         if ($0 ~ /^        shell:/ && $0 != "        shell: bash") bad = 1
-        if (step == 5 && $0 == "        shell: bash") bash_shell = 1
+        if (step == 2 && $0 == "        shell: bash") bash_shell = 1
         cur = cur $0 "\n"; next
     }
     /^        run: [^|>!&*"]/ && substr($0, 14, 1) != q {
         mapping = 0
-        if (step == 5) bad = 1
+        if (step == 2) bad = 1
         cur = cur $0 "\n"; next
     }
     /^        run: \|$/ {
@@ -154,7 +150,7 @@ extract_release_preflight() {
     }
     /^$/ { cur = cur $0 "\n"; next }
     { bad = 1 }
-    END { flush(); if (bad || !bash_shell || !run || step < 6 || cleanups != 1) exit 1 }
+    END { flush(); if (bad || !bash_shell || !run || step < 3 || cleanups != 1) exit 1 }
 ' "$1"
 }
 scan() { extract_release_preflight "$1" "$temporary_root/scan-cleanup.out"; }
@@ -272,22 +268,16 @@ if [ "$preflight_status" -ne 1 ] || [ "$(cat "$temporary_root/probed-host")" != 
 fi
 printf '%s\n' 'release preflight: failed within 60s, named synthetic-signing-slot and the probed host, and did not start downstream signing'
 
-# Run the mask and hosts steps of each job with inert commands. A public log must
-# show the OpenBao host, the tailnet name and the resolved address only as mask
-# commands. The first two come before the join, because the tailscale action
-# prints the tailnet name on macOS. A missing or odd address must stop the job.
-mkdir "$temporary_root/hosts-bin"
-cat >"$temporary_root/hosts-bin/sudo" <<'EOF'
+# Run the mask step of each job and the compiler check with inert commands. The
+# log must show the OpenBao host and the tailnet name only as mask commands, and a
+# missing or odd address must stop the job.
+mkdir "$temporary_root/step-bin"
+cat >"$temporary_root/step-bin/swift" <<'EOF'
 #!/bin/sh
-if [ "$1" = tee ]; then
-    while read -r line; do printf '%s\n' "$line" >> "$HOME/hosts-entry"; done
-fi
+while read -r line; do printf '%s\n' "$line"; done < "$HOME/swift-version"
 EOF
-cat >"$temporary_root/hosts-bin/tailscale" <<'EOF'
-#!/bin/sh
-printf '192.0.2.10\n'
-EOF
-chmod +x "$temporary_root/hosts-bin/sudo" "$temporary_root/hosts-bin/tailscale"
+printf '#!/bin/sh\n' >"$temporary_root/step-bin/df"
+chmod +x "$temporary_root/step-bin/swift" "$temporary_root/step-bin/df"
 run_step() {
     /usr/bin/awk -v job="  $1:" -v name="      - name: $2" '
         $0 == job { on = 1; next }
@@ -298,7 +288,7 @@ run_step() {
         run { print substr($0, 11) }
     ' "$workflow" >"$temporary_root/step.bash"
     test -s "$temporary_root/step.bash" || return 2
-    env -i HOME="$temporary_root" PATH="$temporary_root/hosts-bin" BAO_ADDR="$3" \
+    env -i HOME="$temporary_root" PATH="$temporary_root/step-bin" GITHUB_WORKSPACE=/ BAO_ADDR="$3" \
         "$preflight_shell" --noprofile --norc -e -o pipefail "$temporary_root/step.bash" \
         </dev/null >"$temporary_root/step.log" 2>&1
 }
@@ -316,15 +306,23 @@ for job in package production-signing-preflight; do
             exit 1
         fi
     done
-    rm -f -- "$temporary_root/hosts-entry"
-    if ! run_step "$job" 'Name OpenBao in the hosts file' https://openbao.example.test ||
-        [ "$(cat "$temporary_root/step.log")" != '::add-mask::192.0.2.10' ] ||
-        [ "$(cat "$temporary_root/hosts-entry")" != '192.0.2.10 openbao.example.test' ]; then
-        echo "release job $job does not mask the OpenBao address or name the host" >&2
+done
+printf '%s\n' 'release private route: masked first, and a missing address is refused'
+compiler_check='Check the Xcode that CI builds with'
+printf 'Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)\nTarget: fixture\n' >"$temporary_root/swift-version"
+if ! run_step package "$compiler_check" ''; then
+    echo 'release compiler check refused the compiler that CI uses' >&2
+    exit 1
+fi
+for compiler in '' 'Apple Swift version 6.4.4 (swiftlang-6.4.4.3.7 clang-2100.5.3.3)'; do
+    printf '%s\n' "$compiler" >"$temporary_root/swift-version"
+    if run_step package "$compiler_check" '' ||
+        ! grep -Fq '::error::the selected Xcode is not the one that CI builds with' "$temporary_root/step.log"; then
+        echo 'release compiler check accepted another compiler' >&2
         exit 1
     fi
 done
-printf '%s\n' 'release private route: masked before the join, and a missing address is refused'
+printf '%s\n' 'release compiler: the one that CI uses, and no other'
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
@@ -401,17 +399,13 @@ expect_failure reintroduced-repository-secret "$temporary_root/workflow.yml" "$p
 # private route back into one of them, dropping a mask, or going back to an
 # action that prints the route must fail.
 for mutation in \
-    's/secrets\.BREWMDM_SIGNING_TS_CLIENT_ID/vars.BREWMDM_SIGNING_TS_CLIENT_ID/' \
-    's/secrets\.BREWMDM_SIGNING_TS_AUDIENCE/vars.BREWMDM_SIGNING_TS_AUDIENCE/' \
-    's/(production-signing-preflight:\n.*?)secrets\.BREWMDM_SIGNING_TS_CLIENT_ID/$1vars.BREWMDM_SIGNING_TS_CLIENT_ID/s' \
     's/secrets\.BAO_ADDR/vars.BAO_ADDR/' \
     's/bao-addr: .*/bao-addr: https:\/\/openbao.example.test/' \
     's/^          bao-addr: .*\n//m' \
     's/^          echo "::add-mask::\$openbao_host"\n//m' \
     's/^          echo "::add-mask::\$\{openbao_host#\*\.\}"\n//m' \
-    's{(      - name: Mask the private route\n.*?)(      - name: Join the tailnet as a short-lived node\n.*?)(?=      - name: Drop tailnet)}{$2$1}s' \
-    's{(production-signing-preflight:\n.*?)      - name: Mask the private route\n.*?(?=      - name: Join the tailnet)}{$1}s' \
-    's/^          echo "::add-mask::\$openbao_ip"\n//m' \
+    's{(      - name: Mask the private route\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Mint deploy-key)}{$2$1}s' \
+    's{(production-signing-preflight:\n.*?)      - name: Mask the private route\n.*?(?=      - name: Check out repository for)}{$1}s' \
     's/bao-secret\@[0-9a-f]{40}/bao-secret\@06d6727487515cd6628e01696af6f886f1421e04/' \
     's/broker-token\@[0-9a-f]{40}/broker-token\@372c8826a51ed14dd372725bb7fbe61ccb594250/'
 do
@@ -419,21 +413,27 @@ do
     expect_failure private-route-in-public-log "$temporary_root/workflow.yml" "$packager"
 done
 
-# The OpenBao roles bind runner_environment=github-hosted and the
-# release-signing environment. Drifting back to the self-hosted signing pool,
-# to another image, or out of the approval-gated environment must fail the
-# gate first, in either job.
+# While the repository is private, both jobs run on exactly brewmdm-signing and
+# the OpenBao roles bind runner_environment=self-hosted and the release-signing
+# environment. A hosted label, the CI pool, a generic self-hosted label, a list
+# or a job outside that environment must fail the gate first, in either job.
 for mutation in \
-    's/runs-on: xcode-27/runs-on: brewmdm-signing/' \
-    's/(production-signing-preflight:\n(?:.*\n)*?    )runs-on: xcode-27/$1runs-on: brewmdm-signing/' \
-    's/runs-on: xcode-27/runs-on: macos-26/' \
-    's/runs-on: xcode-27/runs-on: [self-hosted, macOS]/' \
+    's/runs-on: brewmdm-signing/runs-on: xcode-27/' \
+    's/(production-signing-preflight:\n(?:.*\n)*?    )runs-on: brewmdm-signing/$1runs-on: xcode-27/' \
+    's/runs-on: brewmdm-signing/runs-on: xcode-27/g' \
+    's/runs-on: brewmdm-signing/runs-on: macos-pool/' \
+    's/(production-signing-preflight:\n(?:.*\n)*?    )runs-on: brewmdm-signing/$1runs-on: macos-pool/' \
+    's/runs-on: brewmdm-signing/runs-on: macos-26/' \
+    's/runs-on: brewmdm-signing/runs-on: self-hosted/' \
+    's/runs-on: brewmdm-signing/runs-on: [self-hosted, macOS]/' \
+    's/runs-on: brewmdm-signing/runs-on: [brewmdm-signing, macos-pool]/' \
+    's/runs-on: brewmdm-signing/runs-on: brewmdm-signing-2/' \
     's/^    environment: release-signing\n//m' \
     's/(production-signing-preflight:\n(?:.*\n)*?)    environment: release-signing\n/$1/' \
     's/environment: release-signing/environment: release/'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
-    expect_failure hosted-runner-or-environment "$temporary_root/workflow.yml" "$packager"
+    expect_failure signing-runner-or-environment "$temporary_root/workflow.yml" "$packager"
 done
 
 # The preflight holds the non-cancelling release concurrency group, so it keeps
@@ -446,50 +446,39 @@ do
     expect_failure preflight-job-timeout "$temporary_root/workflow.yml" "$packager"
 done
 
-# The tailnet join, the route drop and the hosts entry are pinned whole and come
-# before the reachability probe. A wider tag, a cached tailscale build, accepting
-# tailnet DNS, a stored key, keeping the tailnet resolver or losing the join must
-# fail. So must repeating the action's own flag, keeping the tailnet's routes, or
-# dropping them after the hosts entry, in either job.
+# The Mac persists and is already on the tailnet. A step that joins it again,
+# changes its routes or DNS, or edits the hosts file would outlive the job, so it
+# must fail, before or after the reachability probe and in either job.
 for mutation in \
-    's/tags: tag:gha/tags: tag:gha,tag:ci-runner/' \
-    's/use-cache: false/use-cache: true/' \
-    's/ --accept-dns=false//' \
-    's/(audience: .*\n)/$1          authkey: \$\{\{ secrets.TS_AUTHKEY \}\}\n/' \
-    's/^          sudo networksetup -setdnsservers Ethernet empty\n//m' \
-    's/BREWMDM_SIGNING_TS_CLIENT_ID/BREWMDM_DEPLOY_TS_CLIENT_ID/' \
-    's/args: --accept-dns=false/args: --accept-routes=false --accept-dns=false/' \
-    's/(production-signing-preflight:\n.*?args: )--accept-dns=false/$1--accept-routes=false --accept-dns=false/s' \
-    's/^          sudo tailscale set --accept-routes=false --accept-dns=false\n//m' \
-    's/(production-signing-preflight:\n.*?)          sudo tailscale set --accept-routes=false --accept-dns=false\n/$1/s' \
-    's/^          \[ "\$\(tailscale get accept-routes\)" = false \]\n//m' \
-    's{(      - name: Drop tailnet routes and DNS\n.*?)(      - name: Name OpenBao in the hosts file\n.*?)(?=      - name: Preflight OpenBao reachability)}{$2$1}s' \
-    's{      - name: Join the tailnet as a short-lived node\n.*?(?=      - name: Name OpenBao in the hosts file)}{}s' \
-    's{(      - name: Join the tailnet as a short-lived node\n.*?)(      - name: Preflight OpenBao reachability\n.*?)(?=      - name: Mint deploy-key preflight token)}{$2$1}s'
+    's{(?=      - name: Preflight OpenBao reachability\n)}{      - name: Join the tailnet\n        uses: tailscale/github-action\@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0\n\n}' \
+    's{(?=      - name: Check out repository for profile check\n)}{      - name: Drop tailnet routes\n        run: tailscale set --accept-routes=false\n\n}' \
+    's{(?=      - name: Assert macOS 27 floor\n)}{      - name: Name OpenBao\n        run: echo 192.0.2.10 | sudo tee -a /etc/hosts\n\n}' \
+    's{^(          df -h "\$GITHUB_WORKSPACE"\n)}{$1          networksetup -setdnsservers Ethernet empty\n}m' \
+    's/^(          umask 077\n)/$1          sudo true\n/m' \
+    's/join-tailnet: "false"/join-tailnet: "true"/'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
-    expect_failure tailnet-join-not-pinned "$temporary_root/workflow.yml" "$packager"
+    expect_failure signing-mac-network-changed "$temporary_root/workflow.yml" "$packager"
 done
 
-# The hosted image defaults to an older Xcode than CI and has no SwiftLint.
-# Losing either step, drifting to the image default, skipping the checksum or
-# selecting Xcode after its first use must fail.
+# Losing the compiler check or SwiftLint, accepting another compiler, pointing at
+# another Xcode, skipping the checksum or checking after the first build must fail.
 for mutation in \
-    's/Xcode_27\.3\.app/Xcode.app/' \
-    's/^          echo "DEVELOPER_DIR=.*\n//m' \
-    's{      - name: Select the Xcode that CI builds with\n.*?\n\n}{}s' \
-    's{(      - name: Select the Xcode that CI builds with\n.*?\n\n)(.*?)(?=      - name: Run complete repository gate)}{$2$1}s' \
+    's/swiftlang-6\.4\.4\.3\.6 /swiftlang-6.4.4./' \
+    's/(CI builds with.); exit 1 ;;/$1 ;;/' \
+    's/^(          swift_version=.*\n)/          export DEVELOPER_DIR=\/Applications\/Xcode.app\n$1/m' \
+    's{      - name: Check the Xcode that CI builds with\n.*?\n\n}{}s' \
+    's{(      - name: Check the Xcode that CI builds with\n.*?\n\n)(.*?)(?=      - name: Run complete repository gate)}{$2$1}s' \
     's{      - name: Install checksum-verified SwiftLint\n.*?\n\n}{}s' \
     's/c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0/0000000000000000000000000000000000000000000000000000000000000000/' \
     's/("\$swiftlint_archive" \| shasum -a 256 --check)/$1 || true/'
 do
     perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
-    expect_failure hosted-toolchain "$temporary_root/workflow.yml" "$packager"
+    expect_failure release-toolchain "$temporary_root/workflow.yml" "$packager"
 done
 
-# The signing-slot reachability probe must remain the first step after the
-# tailnet join and must not drift to another host or lose its seconds-bounded
-# timeout.
+# The signing-slot reachability probe must remain the first step after the mask
+# and must not drift to another host or lose its seconds-bounded timeout.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/^      - name: Preflight OpenBao reachability$/      - name: Check out repository/m' "$temporary_root/workflow.yml"
 expect_failure preflight-not-first "$temporary_root/workflow.yml" "$packager"
@@ -542,7 +531,7 @@ expect_failure package-permissions-in-env "$temporary_root/workflow.yml" "$packa
 # keys, values or commands are added by the mutation.
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e '
-    s/^(    # A fresh GitHub-hosted Mac for every release, discarded afterwards, so no)(\n)/$1\r$2/m
+    s/^(    # While this repository is private, both jobs run on the owner.s own Macs,)(\n)/$1\r$2/m
         or die "canonical workflow comment missing\n";
 ' "$temporary_root/workflow.yml"
 expect_failure noncanonical-workflow-line-ending "$temporary_root/workflow.yml" "$packager"
