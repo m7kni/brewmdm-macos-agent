@@ -39,7 +39,12 @@ expect_failure() {
         exit 1
     fi
     test ! -s "$temporary_root/$name.stdout"
-    test "$(cat "$temporary_root/$name.stderr")" = 'restricted release workflow policy failed'
+    # The message names the line of the rule that refused the workflow.
+    if ! grep -Eqx 'restricted release workflow policy failed: Scripts/check-release-workflow-policy\.sh line [1-9][0-9]*' \
+        "$temporary_root/$name.stderr" || test "$(wc -l <"$temporary_root/$name.stderr")" -ne 1; then
+        echo "release workflow policy did not name the rule that refused $name" >&2
+        exit 1
+    fi
 }
 
 # The tailscale action always passes a bare --accept-routes, and the client
@@ -47,6 +52,14 @@ expect_failure() {
 # 50982780446). The step after the join turns routes off instead.
 if grep -Eq '^ +args:.*--accept-routes' "$workflow"; then
     echo 'release workflow repeats --accept-routes, which the tailscale action already passes' >&2
+    exit 1
+fi
+
+# macOS sh is bash 3.2, which drops a backslash and the newline after it while it
+# reads a command substitution, even inside a quoted here-document. Expected text
+# with a continued line then never matches there, though it does on Linux.
+if grep -nE '\$\([^)]*<<' "$checker" >&2; then
+    echo 'release workflow policy reads a here-document inside $(...), which macOS sh alters' >&2
     exit 1
 fi
 
