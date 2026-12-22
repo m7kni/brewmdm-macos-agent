@@ -43,8 +43,9 @@ jobs:
           HUB = 'https://github.com/rknightion/.github.git'
           HUB_CALL = %r{\Arknightion/\.github/(\.github/workflows/([^/@]+))@(.+)\z}
           AUDITED_WORKFLOWS = {
-            'ac-evidence.yml' => %w[82b4a9f12ec2f2c58d470017861dd7dd0522c7ef 8368f67296b3a94c9cf8f62831c9e3d1564734b2],
-            'pr-metadata.yml' => %w[2f92715ca43a2476eede0abc39b891b50b40d89e]
+            'ac-evidence.yml' => %w[82b4a9f12ec2f2c58d470017861dd7dd0522c7ef 8368f67296b3a94c9cf8f62831c9e3d1564734b2
+                                 14dba52b2ba38ed9e4f02999ec4815e6e8a7336d],
+            'pr-metadata.yml' => %w[2f92715ca43a2476eede0abc39b891b50b40d89e 4c4a8b7a915428ef37b8714983e467e69580cf0f]
           }.freeze
           # The only accepted runner values: the private label while the repository is private,
           # otherwise (public, or the value missing) the named GitHub-hosted image.
