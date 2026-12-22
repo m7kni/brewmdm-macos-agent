@@ -5330,6 +5330,16 @@ private actor CoordinatorLicenceEvidenceRunner: HomebrewCommandRunning,
         }
         return HomebrewCommandOutput(stdout: Data())
     }
+
+    func dependencies(
+        forEach formulae: [String],
+        observation: HomebrewDependencyObservation
+    ) throws -> HomebrewCommandOutput {
+        guard formulae == ["homebrew/core/gpl-example"], observation == .declared else {
+            throw TestBoundaryError.unavailable
+        }
+        return HomebrewCommandOutput(stdout: Data("gpl-example: \n".utf8))
+    }
 }
 
 private func successfulCapture() -> HomebrewOperationOutputCapture {

@@ -111,10 +111,12 @@ origin so the Mac can validate the approval link, including on fallback.
 
 ### Managed enrolment
 
-An Owner issues a reusable enrolment token in Access for the intended device
+An Owner issues an enrolment token in the console for the intended device
 variant, group and placement. Choose a short expiry and a use limit matching
-the rollout (more than one). Scope delivery to those Macs only. The token
-allows a device to request enrolment, not to sign in without device proof.
+the rollout. A token for one Mac has a limit of one and lasts up to a day. It
+is delivered and used the same way as a token for many. Scope delivery to those
+Macs only. The token allows a device to request enrolment, not to sign in
+without device proof.
 
 Configure each new Mac with a managed preference alone or with a configuration
 file. A Mac that has the file uses the file.
@@ -129,7 +131,7 @@ to force the `ManagedEnrollment` dictionary in `uk.brewmdm.daemon` for test or
 | --- | --- | --- |
 | `origin` | Yes | The API origin. |
 | `approvalOrigin` | No | The console origin, when it differs from the API origin. |
-| `token` | No | The Owner-issued reusable token. |
+| `token` | No | The Owner-issued enrolment token. |
 
 The daemon refuses a forced dictionary with any other entry, a value that is
 not a string or an `origin` that is not a bare HTTPS origin, and
@@ -173,9 +175,8 @@ Choose one source before installing. Omit `instanceId` and `authorizationId`.
   [Managed preference only](#managed-preference-only), with `origin` matching
   the file's API origin and `token` containing the Owner-issued value. The
   file supplies the device name, the placement and the browser origin.
-- `file`: use the protected staging directory and file in step 2 below,
-  with the reusable token as the entire file. The daemon removes the
-  handoff before sending the claim.
+- `file`: stage the token as a [protected token file](#protected-token-file).
+  The daemon removes the file before sending the claim.
 
 The daemon tries managed enrolment once per process on an unbound Mac. On
 missing or refused material, failed proof or failed completion it drops the
@@ -186,33 +187,25 @@ setup or fallback: a profile left installed can be read again after restart
 if the Mac is still unbound. Revoke the token when the rollout ends. Never
 put tokens in scripts, arguments, logs, custom attributes or support records.
 
-### Single-use pre-authorised enrolment
+#### Protected token file
 
-Generate a fresh, single-use authorisation for the intended Mac in the control
-plane. Before sending the package, have the deployment tool perform two steps
-as root:
+With `enrollmentTokenSource` set to `file`, have the deployment tool stage the
+token as root before it installs the package:
 
-1. Deliver the [enrolment configuration](enrollment-transport.md) at
-   `/private/etc/brewmdm/enrollment.v1.json`. Set `origin` to the signed
-   bootstrap's device origin. Include the `instanceId` and `authorizationId`
-   from that authorisation. These identify the authorisation; do not put the
-   capability in this configuration.
-2. Create a real directory at `/private/var/db/brewmdm-bootstrap` with owner
-   and group `root:wheel` and mode `0700`. Write the capability through the
-   tool's protected file delivery to a new regular, single-link file in that
-   directory, `root:wheel` with mode `0600`. Publish it atomically at
-   `/private/var/db/brewmdm-bootstrap/pre-authorisation.v1`. Its entire contents
-   must be the 43 ASCII characters of the unpadded base64url capability, with
-   no newline. Do not use a symbolic link.
+1. Create a real directory at `/private/var/db/brewmdm-bootstrap` with owner
+   and group `root:wheel` and mode `0700`.
+2. Write the token through the tool's protected file delivery to a new regular,
+   single-link file in that directory, `root:wheel` with mode `0600`. Publish
+   it atomically at `/private/var/db/brewmdm-bootstrap/pre-authorisation.v1`.
+   Its entire contents must be the 43 ASCII characters of the token, with no
+   newline. Do not use a symbolic link.
 
-Keep the capability out of profiles, package scripts, command arguments,
-custom attributes and logs. The installer moves accepted material into its own
-custody and retires the staged file. The daemon removes the handed-off file
-once the enrolment protocol has durable custody. Missing or unsafe staging
-does not fail the package install; verify enrolment separately with `brewmdm
-status`. If an interrupted installation lost the handoff, issue a new
-single-use authorisation rather than reusing the original capability. The
-staging directory belongs to the deployment tool, not the package.
+The installer moves an accepted file into its own custody and retires the
+staged file. Missing or unsafe staging does not fail the package install;
+verify enrolment separately with `brewmdm status`. If an interrupted
+installation lost the file, stage the token again while it has uses left and
+has not expired, or issue a new one. The staging directory belongs to the
+deployment tool, not the package.
 
 ## Removal and replacement
 

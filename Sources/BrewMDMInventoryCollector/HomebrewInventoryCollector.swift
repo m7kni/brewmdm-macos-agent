@@ -25,6 +25,9 @@ public protocol HomebrewCommandRunning: Sendable {
 public enum HomebrewDependencyObservation: Equatable, Sendable { case declared, installed }
 public protocol HomebrewDependencyCommandRunning: Sendable {
     func dependencies(for formula: String, observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput
+    /// The same query for several formulae in one command. The output names each
+    /// formula, and any formula that fails makes the whole command fail.
+    func dependencies(forEach formulae: [String], observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput
 }
 
 public protocol HomebrewInventoryClock: Sendable {

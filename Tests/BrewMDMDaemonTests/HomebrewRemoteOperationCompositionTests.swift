@@ -1431,6 +1431,10 @@ private struct InvalidDependencyOutputFixture: HomebrewDependencyCommandRunning 
     func dependencies(for formula: String, observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput {
         HomebrewCommandOutput(stdout: Data("invalid/two-components\n".utf8))
     }
+
+    func dependencies(forEach formulae: [String], observation: HomebrewDependencyObservation) async throws -> HomebrewCommandOutput {
+        HomebrewCommandOutput(stdout: Data("git: invalid/two-components\n".utf8))
+    }
 }
 
 private actor NoDependencyPublicationSessionFixture: DeviceSessionAcquiring {

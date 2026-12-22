@@ -155,7 +155,8 @@ private final class LifecycleFiles: @unchecked Sendable {
         if process.isRunning { process.terminate() }
         process.waitUntilExit()
         if ![0, 91].contains(process.terminationStatus) {
-            let diagnostic = String(bytes: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "invalid output"
+            let diagnostic = (try? output.fileHandleForReading.readToEnd() ?? Data())
+                .map { String(bytes: $0, encoding: .utf8) ?? "invalid output" } ?? "unreadable output"
             Issue.record("lifecycle child \(point): \(diagnostic)")
         }
         return process.terminationStatus

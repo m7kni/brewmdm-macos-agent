@@ -81,7 +81,7 @@ private struct LauncherFixture {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         return String(bytes: output, encoding: .utf8) ?? ""
     }
