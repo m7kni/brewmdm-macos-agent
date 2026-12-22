@@ -186,16 +186,13 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         #expect(await outcome.installations == 0)
     }
 
-    @Test("device identity exposes exactly the five closed operations")
+    @Test("device identity exposes exactly the two closed operations")
     func operationsAreClosed() {
         #expect(BrewMDMRootHelperDeviceIdentityOperation.identity.rawValue == "identity")
         #expect(BrewMDMRootHelperDeviceIdentityOperation.sign.rawValue == "sign")
-        #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareSign.rawValue == "prepare-sign")
-        #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareVerify.rawValue == "prepare-verify")
-        #expect(BrewMDMRootHelperDeviceIdentityOperation.prepareRelease.rawValue == "prepare-release")
-        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "status") == nil)
-        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "shell") == nil)
-        #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: "run") == nil)
+        for retired in ["prepare-sign", "prepare-verify", "prepare-release", "status", "shell", "run"] {
+            #expect(BrewMDMRootHelperDeviceIdentityOperation(rawValue: retired) == nil)
+        }
     }
 
     @Test("structured prepare requests preserve only the frozen daemon-owned fields")
