@@ -191,7 +191,7 @@ The official matrix is Apple Silicon (`arm64`) macOS 27 and later. The package
 minimum is macOS 27. Unsupported architecture, root execution and an OS major
 below 27 fail before Homebrew launches.
 
-Wave 1 supplies fixed launchd definitions, a dedicated non-root `brewmdm`
+The agent has fixed launchd definitions, a dedicated non-root `brewmdm`
 service account, root-only installer provenance, and descriptor-relative
 ownership migration for the standard `/opt/homebrew` prefix. The daemon owns
 interactive enrollment, one integrity-checked binding, and the memory-only
