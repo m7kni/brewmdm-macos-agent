@@ -63,8 +63,11 @@ which may need a different origin when the agent API is served on a separate dev
 
 ## Interactive retry, cancellation and concurrency
 
-The interactive client never sleeps, polls or retries autonomously. A definitive `429` or
-`503` returns fixed retry state for an explicit caller action.
+The interactive client never sleeps, polls or retries autonomously. A `429` or
+`503` returns fixed retry state for an explicit caller action. So does a `502` or `504`
+from a load balancer, except on the interactive possession proof. The server may have
+accepted that proof already and refuses a second one, so the claim ends and the caller
+starts a new one.
 
 The completion proof bytes and idempotency key are generated once. A
 post-dispatch cancellation or ambiguous response preserves that exact logical

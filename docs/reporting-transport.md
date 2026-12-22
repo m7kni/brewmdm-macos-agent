@@ -61,9 +61,9 @@ The module retains the encoded report in memory for the duration of a single
 call. `HomebrewInventoryReportClient.report()` sets the local attempt budgets
 for credential acquisition and inventory upload. An ambiguous challenge/session
 transport failure or an
-explicit `429`/`503` starts a fresh acquisition cycle with a new challenge and
+explicit `429`/`502`/`503`/`504` starts a fresh acquisition cycle with a new challenge and
 idempotency key. An ambiguous inventory transport failure or upload
-`429`/`503` retries the exact retained bytes. An initial upload `401` permits
+`429`/`502`/`503`/`504` retries the exact retained bytes. An initial upload `401` permits
 one fresh session acquisition before resending those bytes; a second `401` is
 terminal. It never recollects while retrying. Retry delays use capped
 exponential jitter, limited by `ReportingRetryPolicy.maximumDelay`.

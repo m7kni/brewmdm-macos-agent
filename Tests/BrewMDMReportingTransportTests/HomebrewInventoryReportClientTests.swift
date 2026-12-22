@@ -196,6 +196,55 @@ struct HomebrewInventoryReportClientTests {
         #expect(delays == [600, 600])
     }
 
+    @Test("a gateway failure retries the exact retained bytes with backoff", arguments: [502, 504])
+    func gatewayFailureRetriesInventory(_ status: Int) async throws {
+        let transport = ReportTestTransport(
+            inventoryResults: [
+                .success(AgentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())),
+                .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try replayedResponse())),
+            ]
+        )
+        let sleeps = ReportTestSleeps()
+        let client = HomebrewInventoryReportClient(
+            collect: { try reportSnapshot() },
+            sessionAcquirer: ReportTestSessions(),
+            transport: transport,
+            retryPolicy: ReportingRetryPolicy(random: { 0.5 }),
+            sleep: { delay in await sleeps.record(delay) }
+        )
+
+        let result = try await client.report()
+
+        #expect(result.status == .replayed)
+        let bodies = await transport.inventoryBodies
+        try #require(bodies.count == 2)
+        #expect(bodies[0] == bodies[1])
+        #expect(await sleeps.values == [2.5])
+    }
+
+    @Test("repeated gateway failures stop at the five attempt budget", arguments: [502, 504])
+    func gatewayFailureInventoryBudget(_ status: Int) async throws {
+        let transport = ReportTestTransport(
+            inventoryResults: Array(
+                repeating: .success(AgentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())),
+                count: 5
+            )
+        )
+        let sleeps = ReportTestSleeps()
+        let client = HomebrewInventoryReportClient(
+            collect: { try reportSnapshot() },
+            sessionAcquirer: ReportTestSessions(),
+            transport: transport,
+            sleep: { delay in await sleeps.record(delay) }
+        )
+
+        await #expect(throws: HomebrewInventoryReportError.unavailable) {
+            _ = try await client.report()
+        }
+        #expect(await transport.inventoryBodies.count == 5)
+        #expect(await sleeps.values.count == 4)
+    }
+
     @Test("non-ambiguous transport failures are terminal fixed errors")
     func terminalTransportFailure() async throws {
         let client = HomebrewInventoryReportClient(

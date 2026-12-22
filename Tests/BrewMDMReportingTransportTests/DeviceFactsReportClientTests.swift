@@ -166,6 +166,19 @@ private func macDeviceFactsV4SchemaRefusalDoesNotDowngrade() async throws {
     #expect(try DeviceFactsProtocolV4.decode(body).commandLineTools.state == .undetermined)
 }
 
+@Test("a gateway failure leaves device facts for the next report", arguments: [502, 504])
+private func gatewayFailureLeavesDeviceFactsUnavailable(_ status: Int) async throws {
+    let transport = DeviceFactsRecordingTransport(statuses: [status])
+    let client = DeviceFactsReportClient(
+        macOSCollector: fixtureMacCollector(.undetermined),
+        sessionAcquirer: DeviceFactsSessionAcquirer(),
+        transport: transport
+    )
+
+    await #expect(throws: DeviceFactsReportError.unavailable) { try await client.report() }
+    #expect(transport.bodies.count == 1)
+}
+
 private func canonicalFactsBytes(_ raw: Data) throws -> Data {
     try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: raw), options: [.sortedKeys, .withoutEscapingSlashes])
 }

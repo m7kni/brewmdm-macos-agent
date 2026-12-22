@@ -60,7 +60,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       do {
         let credential = try await acquireSession()
         let response = try await requestBootstrap(credential: credential)
-        if response.statusCode == 503 {
+        if response.isServerUnavailable {
           throw PolicyRefreshError.unavailable
         }
         guard response.statusCode == 200 else {
@@ -101,7 +101,7 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
       credential = try await acquireSession()
       response = try await requestEffectivePolicy(credential: credential)
     }
-    try Self.classifyEffectivePolicyStatus(response.statusCode)
+    try Self.classifyEffectivePolicyStatus(response)
     guard response.statusCode == 200 else {
       throw PolicyRefreshError.responseRejected
     }
@@ -193,15 +193,9 @@ package struct PolicyRefreshClient<Store: PolicyTrustStore>: Sendable {
     }) ?? false
   }
 
-  private static func classifyEffectivePolicyStatus(_ statusCode: Int) throws {
-    switch statusCode {
-    case 404:
-      throw PolicyRefreshError.noPolicyAssigned
-    case 503:
-      throw PolicyRefreshError.unavailable
-    default:
-      return
-    }
+  private static func classifyEffectivePolicyStatus(_ response: AgentHTTPResponse) throws {
+    if response.statusCode == 404 { throw PolicyRefreshError.noPolicyAssigned }
+    if response.isServerUnavailable { throw PolicyRefreshError.unavailable }
   }
 
   private func acquireSession() async throws -> DeviceSessionCredential {
