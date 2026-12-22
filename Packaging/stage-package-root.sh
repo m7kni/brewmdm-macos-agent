@@ -35,10 +35,13 @@ else
     /bin/mkdir -p "$BREWMDM_PACKAGE_ROOT"
 fi
 
+# Every built product enters the package here, so a product of the other variant
+# is refused before anything is signed.
 stage_executable() {
     source=$1
     destination=$2
     test -f "$source"
+    "$repo_root/Packaging/check-product-variant.sh" "$BREWMDM_BUILD_VARIANT" "$source"
     /usr/bin/install -m 755 "$source" "$destination"
 }
 

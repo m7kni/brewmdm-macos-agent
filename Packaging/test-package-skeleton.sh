@@ -297,34 +297,28 @@ if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/
     exit 1
 fi
 
-enrollment_response_stage_root='BMb3NFDW8w9t9K9GROxOwcHNmSHx3JiZAkjMS-rFEePWSlxQzQO2XNZjBTeci2kWasXeeanlPUfVZUiVvZOz6Ao'
-assert_no_enrollment_test_root() {
-    if /usr/bin/grep -aF "$enrollment_response_stage_root" "$1" >/dev/null; then
-        echo 'production root helper carries the test-only enrollment-response root' >&2
-        return 1
-    else
-        scan_status=$?
-        if [ "$scan_status" -ne 1 ]; then
-            echo "production root helper trust-root scan failed (exit $scan_status)" >&2
-            return 1
-        fi
+# Each real product must carry the marker of the variant it was compiled for. The
+# production check must refuse the real test product and accept the production
+# one, and must fail closed when a product cannot be read.
+product_variant_checker="$repo_root/Packaging/check-product-variant.sh"
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+do
+    "$product_variant_checker" production "$release_artifacts/$executable"
+    "$product_variant_checker" test "$test_release_artifacts/$executable"
+    if "$product_variant_checker" production "$test_release_artifacts/$executable" \
+        2>"$temporary_root/test-product-negative.log"; then
+        echo "production variant guard accepted the test product $executable" >&2
+        exit 1
     fi
-}
-
-# Both a real opposite-variant artifact and a read error must fail closed.
-if assert_no_enrollment_test_root "$test_release_artifacts/brewmdm-root-helper" \
-    >"$temporary_root/test-root-negative.log" 2>&1; then
-    echo 'production trust-root guard accepted the test helper' >&2
+    /usr/bin/grep -Fx \
+        "check-product-variant: $executable is a test product, not production" \
+        "$temporary_root/test-product-negative.log" >/dev/null
+done
+if "$product_variant_checker" production "$temporary_root/missing-root-helper" \
+    2>"$temporary_root/test-product-read-error.log"; then
+    echo 'production variant guard accepted a scan failure' >&2
     exit 1
 fi
-if assert_no_enrollment_test_root "$temporary_root/missing-root-helper" \
-    >"$temporary_root/test-root-read-error.log" 2>&1; then
-    echo 'production trust-root guard accepted a scan failure' >&2
-    exit 1
-fi
-assert_no_enrollment_test_root "$release_artifacts/brewmdm-root-helper"
-/usr/bin/grep -aF "$enrollment_response_stage_root" \
-    "$test_release_artifacts/brewmdm-root-helper" >/dev/null
 
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \
@@ -358,11 +352,15 @@ fi
 # from macos-agent#48 after proving the variant mutation changed bytes. The packager must refuse before its first codesign call;
 # an ad-hoc identity makes reaching that call an immediate, distinguishable
 # failure rather than a signing side effect.
-expect_compiled_variant_mismatch_to_fail_before_signing() {
-    mismatch_output="$temporary_root/variant-mismatch-output"
-    mismatch_root="$temporary_root/variant-mismatch-root"
-    mismatch_stderr="$temporary_root/variant-mismatch.stderr"
-    mkdir -p "$mismatch_output" "$mismatch_root"
+request_production_package() {
+    requested_artifacts=$1
+    refusal_name=$2
+    refusal_message=$3
+    refusal_output="$temporary_root/$refusal_name-output"
+    refusal_root="$temporary_root/$refusal_name-root"
+    refusal_stdout="$temporary_root/$refusal_name.stdout"
+    refusal_stderr="$temporary_root/$refusal_name.stderr"
+    mkdir -p "$refusal_output" "$refusal_root"
 
     set +e
     BREWMDM_VERSION=0.0.0 \
@@ -373,27 +371,62 @@ expect_compiled_variant_mismatch_to_fail_before_signing() {
     BREWMDM_NOTARY_KEY="$temporary_root/unused-notary-key" \
     BREWMDM_NOTARY_KEY_ID=unused \
     BREWMDM_NOTARY_ISSUER=unused \
-    BREWMDM_RELEASE_ARTIFACTS="$test_release_artifacts" \
-    BREWMDM_PACKAGE_ROOT="$mismatch_root" \
-    BREWMDM_PACKAGE_OUTPUT="$mismatch_output" \
+    BREWMDM_RELEASE_ARTIFACTS="$requested_artifacts" \
+    BREWMDM_PACKAGE_ROOT="$refusal_root" \
+    BREWMDM_PACKAGE_OUTPUT="$refusal_output" \
     BREWMDM_SOURCE_REVISION=0000000 \
     BREWMDM_BUILD_TIMESTAMP=1970-01-01T00:00:00Z \
     BREWMDM_ENDPOINT_UPDATE_LIMITS="$protocol_checkout/schema/endpoint-update-limits.v1.json" \
     BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$containment_runtime_limits" \
-        "$repo_root/Packaging/build-package.sh" > /dev/null 2> "$mismatch_stderr"
+        "$repo_root/Packaging/build-package.sh" > "$refusal_stdout" 2> "$refusal_stderr"
     status=$?
     set -e
 
     if [ "$status" -ne 65 ]; then
-        echo "compiled variant mismatch did not fail closed before signing (exit $status)" >&2
+        echo "$refusal_name did not fail closed before signing (exit $status)" >&2
+        /bin/cat "$refusal_stderr" >&2
+        exit 1
+    fi
+    if /usr/bin/grep -F 'Sign agent package payload' "$refusal_stdout" >/dev/null; then
+        echo "$refusal_name reached signing" >&2
+        exit 1
+    fi
+    /usr/bin/grep -Fx "$refusal_message" "$refusal_stderr" >/dev/null
+}
+
+request_production_package "$test_release_artifacts" compiled-variant-mismatch \
+    'build-package: compiled product identifiers do not match requested variant'
+
+# BrewMDMBuild.o proves only that one object. Production artifacts that hold a
+# single test product must be refused too, by the packager before signing and for
+# every product that staging puts in the package.
+mixed_artifacts="$temporary_root/mixed-artifacts"
+/bin/mkdir "$mixed_artifacts"
+/bin/ln -s "$release_artifacts"/* "$mixed_artifacts/"
+/bin/ln -sfn "$test_release_artifacts/brewmdm-root-helper" "$mixed_artifacts/brewmdm-root-helper"
+request_production_package "$mixed_artifacts" mixed-root-helper \
+    'check-product-variant: brewmdm-root-helper is a test product, not production'
+/bin/ln -sfn "$release_artifacts/brewmdm-root-helper" "$mixed_artifacts/brewmdm-root-helper"
+
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+do
+    /bin/ln -sfn "$test_release_artifacts/$executable" "$mixed_artifacts/$executable"
+    if BREWMDM_RELEASE_ARTIFACTS="$mixed_artifacts" \
+        BREWMDM_PACKAGE_ROOT="$temporary_root/mixed-root-$executable" \
+        BREWMDM_VERSION=0.0.0 \
+        BREWMDM_BUILD_VARIANT=production \
+        BREWMDM_PRODUCT_IDENTIFIER_PREFIX=app.brewmdm \
+        BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$endpoint_update_apply_limits" \
+        BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$containment_runtime_limits" \
+        "$repo_root/Packaging/stage-package-root.sh" 2>"$temporary_root/mixed-stage.stderr"; then
+        echo "staging accepted the test product $executable in a production package" >&2
         exit 1
     fi
     /usr/bin/grep -Fx \
-        'build-package: compiled product identifiers do not match requested variant' \
-        "$mismatch_stderr" >/dev/null
-}
-
-expect_compiled_variant_mismatch_to_fail_before_signing
+        "check-product-variant: $executable is a test product, not production" \
+        "$temporary_root/mixed-stage.stderr" >/dev/null
+    /bin/ln -sfn "$release_artifacts/$executable" "$mixed_artifacts/$executable"
+done
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
 BREWMDM_PACKAGE_ROOT="$package_root" \

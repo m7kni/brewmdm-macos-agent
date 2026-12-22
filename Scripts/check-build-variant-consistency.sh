@@ -14,7 +14,8 @@ set -eu
 # that is still wrong:
 #
 #   manifest  -- every target owning a source with a #if BREWMDM_BUILD_VARIANT_
-#                branch must carry variantSwiftSettings
+#                branch must carry variantSwiftSettings, or variantCSettings
+#                when that source is C
 #   artifact  -- the daemon binary's staging composition must name the verifier
 #                the requested variant implies
 #
@@ -59,17 +60,21 @@ test -n "$variant_sources" || fail 'no variant-conditional sources found at all'
 # variant-conditional file in this repository is laid out that way; a target
 # whose sources come from elsewhere would need this check extended, which is
 # why an unknown target name is a failure rather than a skip.
-targets=$(
-  printf '%s\n' "$variant_sources" \
-    | sed -E -e "s|^$repo_root/||" -e 's|^(Sources\|Tests)/([^/]+)/.*$|\2|' \
-    | sort -u
-)
+target_names() {
+  sed -E -e "s|^$repo_root/||" -e 's|^(Sources\|Tests)/([^/]+)/.*$|\2|' | sort -u
+}
+targets=$(printf '%s\n' "$variant_sources" | target_names)
+c_targets=$(printf '%s\n' "$variant_sources" | sed -n '/\.[ch]$/p' | target_names)
 
 for target in $targets; do
   block=$(target_block "$target")
   test -n "$block" || fail "no target block named $target"
-  printf '%s\n' "$block" | grep -Fq 'swiftSettings: variantSwiftSettings' \
-    || fail "$target compiles a #if BREWMDM_BUILD_VARIANT_ branch without variantSwiftSettings"
+  setting='swiftSettings: variantSwiftSettings'
+  if printf '%s\n' "$c_targets" | grep -Fxq "$target"; then
+    setting='cSettings: variantCSettings'
+  fi
+  printf '%s\n' "$block" | grep -Fq "$setting" \
+    || fail "$target compiles a #if BREWMDM_BUILD_VARIANT_ branch without $setting"
 done
 
 echo "build variant manifest policy passed ($(printf '%s\n' "$targets" | tr '\n' ' '))"

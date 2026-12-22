@@ -11,6 +11,9 @@ guard ["test", "production"].contains(buildVariant) else {
 let variantSwiftSettings: [SwiftSetting] = [
     .define(buildVariant == "test" ? "BREWMDM_BUILD_VARIANT_TEST" : "BREWMDM_BUILD_VARIANT_PRODUCTION"),
 ]
+let variantCSettings: [CSetting] = [
+    .define(buildVariant == "test" ? "BREWMDM_BUILD_VARIANT_TEST" : "BREWMDM_BUILD_VARIANT_PRODUCTION"),
+]
 let productProtocolRevisionSwiftSettings: [SwiftSetting] = [
     .define("BREWMDM_PROTOCOL_REVISION_\(protocolRevision)"),
 ]
@@ -60,6 +63,11 @@ let package = Package(
         ),
     ] as [Package.Dependency],
     targets: [
+        // Every product that Packaging/stage-package-root.sh ships depends on this target.
+        .target(
+            name: "BrewMDMBuildVariantMarker",
+            cSettings: variantCSettings
+        ),
         .target(name: "BrewMDMLogging", dependencies: [agentCoreBuildDependency]),
         .target(
             name: "BrewMDMDiagnostics",
@@ -129,7 +137,8 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMEndpointApply",
-            dependencies: ["BrewMDMEndpointUpdate", "BrewMDMInventoryCollector"] + endpointUpdateDependencies,
+            dependencies: ["BrewMDMBuildVariantMarker", "BrewMDMEndpointUpdate", "BrewMDMInventoryCollector"]
+                + endpointUpdateDependencies,
             swiftSettings: variantSwiftSettings
         ),
         .target(
@@ -203,6 +212,7 @@ let package = Package(
             name: "BrewMDMDaemonExecutable",
             dependencies: [
 				agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
                 "BrewMDMDaemon",
                 "BrewMDMEndpointLogStreaming",
                 "BrewMDMLogging",
@@ -252,6 +262,7 @@ let package = Package(
             name: "BrewMDMInstallLifecycleExecutable",
             dependencies: [
                 agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
                 "BrewMDMDaemon",
                 "BrewMDMServiceLifecycle",
                 "BrewMDMHomebrewOwnership",
@@ -297,6 +308,7 @@ let package = Package(
             name: "BrewMDMCommandObserver",
             dependencies: [
                 agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
                 "BrewMDMReportingTransport",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ],
@@ -305,6 +317,7 @@ let package = Package(
         .executableTarget(
             name: "BrewMDMContainmentExecutor",
             dependencies: [
+                "BrewMDMBuildVariantMarker",
                 "BrewMDMDaemon",
                 "BrewMDMDiagnostics",
                 "BrewMDMEndpointLogStreaming",
@@ -318,6 +331,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMUserAgent",
+            dependencies: ["BrewMDMBuildVariantMarker"],
             path: "Sources/BrewMDMServiceLifecycle",
             exclude: [
                 "BrewMDMServiceAccountLifecycle.swift",
@@ -335,7 +349,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "BrewMDMRootHelper",
-            dependencies: [agentCoreBuildDependency, "BrewMDMDiagnostics", "BrewMDMLogging", "BrewMDMXPC"],
+            dependencies: [
+                agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
+                "BrewMDMDiagnostics",
+                "BrewMDMLogging",
+                "BrewMDMXPC",
+            ],
             swiftSettings: variantSwiftSettings
         ),
         // Doctor's login-shell probe launches a process, so it sits outside the
@@ -343,7 +363,12 @@ let package = Package(
         .target(name: "BrewMDMShellProbe"),
         .executableTarget(
             name: "BrewMDMCLI",
-            dependencies: [agentCoreBuildDependency, "BrewMDMShellProbe", "BrewMDMXPC"]
+            dependencies: [
+                agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
+                "BrewMDMShellProbe",
+                "BrewMDMXPC",
+            ]
         ),
         // This target is intentionally incomplete and must not be treated as acceptance evidence.
         .executableTarget(
@@ -355,6 +380,7 @@ let package = Package(
             name: "BrewMDMApp",
             dependencies: [
                 agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]

@@ -50,6 +50,40 @@ if (assert_no_tree_literal uk.brewmdm "$temporary_directory/missing-scan-root") 
     exit 1
 fi
 
+product_variant_checker="$repo_root/Packaging/check-product-variant.sh"
+expect_variant_refusal() {
+    expected_message=$1
+    shift
+    set +e
+    "$product_variant_checker" "$@" 2> "$temporary_directory/variant-refusal.stderr"
+    status=$?
+    set -e
+    if [ "$status" -ne 65 ]; then
+        echo "product variant check did not refuse: $expected_message (exit $status)" >&2
+        exit 1
+    fi
+    /usr/bin/grep -F "check-product-variant: $expected_message" \
+        "$temporary_directory/variant-refusal.stderr" >/dev/null
+}
+
+/usr/bin/printf 'brewmdm-build-variant:test\n' > "$temporary_directory/test-product"
+/usr/bin/printf 'brewmdm-build-variant:production\n' > "$temporary_directory/production-product"
+/usr/bin/printf 'no marker\n' > "$temporary_directory/unmarked-product"
+/bin/cat "$temporary_directory/production-product" "$temporary_directory/test-product" \
+    > "$temporary_directory/mixed-product"
+"$product_variant_checker" test "$temporary_directory/test-product"
+"$product_variant_checker" production "$temporary_directory/production-product"
+expect_variant_refusal 'test-product is a test product, not production' \
+    production "$temporary_directory/production-product" "$temporary_directory/test-product"
+expect_variant_refusal 'production-product is a production product, not test' \
+    test "$temporary_directory/production-product"
+expect_variant_refusal 'mixed-product is a test product, not production' \
+    production "$temporary_directory/mixed-product"
+expect_variant_refusal 'unmarked-product carries no production variant marker' \
+    production "$temporary_directory/unmarked-product"
+expect_variant_refusal 'could not read ' production "$temporary_directory/missing-product"
+expect_variant_refusal 'unknown variant: staging' staging "$temporary_directory/test-product"
+
 release_artifacts="$temporary_directory/release-artifacts"
 package_root="$temporary_directory/package-root"
 /bin/mkdir -p "$release_artifacts"
@@ -64,7 +98,7 @@ for executable in \
     brewmdm-root-helper \
     brewmdm-cli
 do
-    /usr/bin/printf '#!/bin/sh\nexit 0\n' > "$release_artifacts/$executable"
+    /usr/bin/printf '#!/bin/sh\n# brewmdm-build-variant:production\nexit 0\n' > "$release_artifacts/$executable"
 done
 
 BREWMDM_RELEASE_ARTIFACTS="$release_artifacts" \
