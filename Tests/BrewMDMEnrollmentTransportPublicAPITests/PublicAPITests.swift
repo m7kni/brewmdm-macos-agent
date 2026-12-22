@@ -16,41 +16,10 @@ struct PublicAPITests {
         )
 
         _ = client
-        _ = PreauthorisedDeviceEnrollmentClient(
-            origin: origin,
-            signingKey: PublicSigningKey(),
-            authorizer: PublicPreauthorisedAuthorizer(),
-            unixSeconds: { 1_785_744_000 },
-            idempotencyKey: { "public-api-idempotency" },
-            transitionRecorder: PublicTransitionRecorder()
-        )
         _ = EnrollmentTransportError.retryable(.completion)
         _ = EnrollmentTransportError.blocked(.activeNameConflict)
         _ = EnrollmentApprovalProvenance.organisationalAuthorisation
-        _ = PreauthorisedEnrollmentRequestMode.reconcile
-        _ = PreauthorisedEnrollmentError.repairRequired
-        _ = PreauthorisedEnrollmentTransitionPhase.enrolled
-        _ = try PreauthorisedEnrollmentTransitionRecord(
-            phase: .approved,
-            canonicalPayload: Data(#"{"approved":true}"#.utf8)
-        )
     }
-}
-
-private struct PublicTransitionRecorder: PreauthorisedEnrollmentTransitionRecording {
-    func commit(_: PreauthorisedEnrollmentTransitionRecord) throws {}
-}
-
-private struct PublicPreauthorisedAuthorizer: PreauthorisedEnrollmentRequestAuthorizing {
-    func authorizeRequest(
-        mode _: PreauthorisedEnrollmentRequestMode,
-        instanceId _: String,
-        authorizationId _: String,
-        proposedDeviceName _: String,
-        capability _: Data?
-    ) async throws -> Data { Data() }
-
-    func verifyResponse(_ response: Data) async throws -> Data { response }
 }
 
 private struct PublicSigningKey: DeviceIdentitySigningKey {

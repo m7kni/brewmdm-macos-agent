@@ -1,0 +1,326 @@
+import BrewMDMBuild
+import BrewMDMDeviceIdentity
+import BrewMDMProtocol
+import BrewMDMReportingTransport
+import BrewMDMXPC
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+
+@testable import BrewMDMDaemon
+@testable import BrewMDMEnrollmentTransport
+
+private let instanceID = "123e4567-e89b-42d3-a456-426614174000"
+private let claimID = "123e4567-e89b-42d3-a456-426614174001"
+private let deviceID = "123e4567-e89b-42d3-a456-426614174002"
+private let keyID = "123e4567-e89b-42d3-a456-426614174003"
+private let unixTime: UInt64 = 1_785_751_200
+private let stagedToken = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+
+private let tokenSource = #""enrollmentTokenSource":"file""#
+/// The keys that a Mac set up for the retired one-use flow still has in its configuration.
+private let retiredCoordinate = #""instanceId":"11111111-1111-4111-8111-111111111111","#
+    + #""authorizationId":"22222222-2222-4222-8222-222222222222""#
+
+/// Files that agents before the single token flow left in the custody directory.
+private let retiredRecords = [
+    "enrolment-transition.v1", "preauthorised-prepare-binding.v1",
+    "preauthorised-zero-use-terminal.v1", ".preauthorised-prepare-binding.v1.lock",
+    "enrollment-response-trust.v1", ".enrollment-response-trust.v1.lock",
+]
+
+@Suite("one-device token enrolment")
+struct OneDeviceTokenEnrollmentTests {
+    @Test(
+        "a staged one-device token enrols through the claim route and nothing else",
+        arguments: [tokenSource, retiredCoordinate]
+    )
+    func stagedTokenUsesTheClaimRoute(_ tokenKeys: String) async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenKeys)
+        let transport = ClaimRouteTransport()
+        let custodian = mac.custodian(transport)
+
+        try await custodian.establishSession()
+
+        #expect(await transport.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+        let binding = try mac.bindingStore.read(verifyingWith: FixedSigningKey().publicBytes)
+        #expect(binding.deviceID == deviceID)
+        #expect(binding.approvalProvenance == .organisationalAuthorisation)
+    }
+
+    @Test("an enrolled Mac that still holds retired files and configuration starts normally")
+    func enrolledMacWithRetiredStateResumes() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try await mac.custodian(ClaimRouteTransport()).establishSession()
+        try mac.configure(tokenKeys: retiredCoordinate)
+        for name in retiredRecords { try mac.placeInCustody(name, Data("retired".utf8)) }
+
+        let transport = ClaimRouteTransport()
+        let restarted = mac.custodian(transport)
+        try await restarted.establishSession()
+
+        #expect(await restarted.hasActiveSession())
+        #expect(await transport.steps.isEmpty)
+        #expect(retiredRecords.allSatisfy(mac.custodyHolds))
+    }
+
+    @Test("installing the package drops retired custody files and keeps the staged token")
+    func installDropsRetiredCustody() throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let leftovers = retiredRecords + retiredRecords.map { ".\($0).tmp.\(UUID().uuidString)" }
+        for name in leftovers { try mac.placeInCustody(name, Data("retired".utf8)) }
+        try mac.placeInCustody("unrelated", Data("kept".utf8))
+
+        for _ in 0 ..< 2 { try mac.handoff.install() }
+
+        #expect(leftovers.filter(mac.custodyHolds) == [])
+        #expect(mac.custodyHolds("pre-authorisation.v1"))
+        #expect(mac.custodyHolds("unrelated"))
+    }
+}
+
+/// Real configuration, custody and binding files owned by the test user. Production
+/// ownership and the live server are not exercised here.
+private final class EnrollingMac {
+    private let root: URL
+    private var custody: URL { root.appending(path: "custody") }
+    private var configuration: URL { root.appending(path: "enrollment.v1.json") }
+
+    init(tokenKeys: String) throws {
+        root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-one-device-\(UUID().uuidString)", directoryHint: .isDirectory)
+        for (name, mode) in [("", 0o700), ("custody", 0o1770), ("home", 0o700)] as [(String, mode_t)] {
+            let directory = name.isEmpty ? root : root.appending(path: name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try own(directory, mode: mode)
+        }
+        try configure(tokenKeys: tokenKeys)
+        try placeInCustody("pre-authorisation.v1", Data(
+            DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(stagedToken).utf8
+        ))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    func configure(tokenKeys: String) throws {
+        let fields = #""origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","#
+            + #""proposedPlacement":"engineering/macos""#
+        try Data("{\(fields),\(tokenKeys)}".utf8).write(to: configuration)
+        try own(configuration, mode: 0o644)
+    }
+
+    func placeInCustody(_ name: String, _ data: Data) throws {
+        let file = custody.appending(path: name)
+        try data.write(to: file)
+        try own(file, mode: 0o600)
+    }
+
+    func custodyHolds(_ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: custody.appending(path: name).path)
+    }
+
+    private func own(_ url: URL, mode: mode_t) throws {
+        guard chown(url.path, geteuid(), getegid()) == 0, chmod(url.path, mode) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    var bindingStore: DarwinBrewMDMEnrollmentBindingStore {
+        DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: root.appending(path: "home").path,
+            expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+    }
+
+    var handoff: DarwinBrewMDMPreauthorisationHandoff {
+        DarwinBrewMDMPreauthorisationHandoff(
+            testSourcePath: root.appending(path: "staging/pre-authorisation.v1").path,
+            testTargetPath: custody.appending(path: "pre-authorisation.v1").path,
+            sourceParentOwner: geteuid(), sourceParentGroup: getegid(), sourceParentMode: 0o700,
+            sourceOwner: geteuid(), sourceGroup: getegid(),
+            targetParentOwner: geteuid(), targetParentGroup: getegid(), targetParentMode: 0o1770,
+            targetOwner: geteuid(), targetGroup: getegid()
+        )
+    }
+
+    func custodian(_ transport: ClaimRouteTransport) -> BrewMDMEnrollmentCustodian {
+        BrewMDMEnrollmentCustodian(
+            configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
+                testPath: configuration.path, expectedOwnerID: geteuid(),
+                expectedGroupID: getegid(), expectedMode: 0o644
+            ),
+            keyProvider: FixedKeyProvider(),
+            enrollmentStarter: ClaimRouteStarter(transport: transport),
+            preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(
+                testPath: custody.appending(path: "pre-authorisation.v1").path,
+                parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
+                fileOwner: geteuid(), fileGroup: getegid()
+            ),
+            bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
+            statusUpdater: DiscardedStatus(), sleep: { _ in throw CancellationError() }
+        )
+    }
+}
+
+/// Runs the production claim client against the synthetic server below.
+private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
+    let transport: ClaimRouteTransport
+
+    func beginManaged(
+        configuration: BrewMDMEnrollmentConfiguration, signingKey: any DeviceIdentitySigningKey, token: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        try await InteractiveDeviceEnrollmentClient(
+            origin: configuration.origin, signingKey: signingKey, transport: transport,
+            platformPrefixValidator: CurrentPlatformValidator(), unixSeconds: { unixTime },
+            idempotencyKey: { "one-device-operation-0001" }
+        ).beginManaged(
+            token: token, proposedDeviceName: configuration.proposedDeviceName,
+            proposedPlacement: configuration.proposedPlacement
+        )
+    }
+
+    func begin(
+        configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        Issue.record("a staged one-device token must enrol through the claim route")
+        throw CancellationError()
+    }
+}
+
+/// A synthetic server for one claim. It checks the token and each signed proof's
+/// shape through the protocol package, not a live server transaction.
+private actor ClaimRouteTransport: EnrollmentHTTPTransport {
+    private(set) var steps = [String]()
+
+    func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+        steps.append("claim")
+        let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+        #expect(request["messageType"] as? String == "preauthorized-claim-initiation")
+        #expect(request["preAuthorization"] as? String
+            == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(stagedToken))
+        let authorizationUseID = "123e4567-e89b-42d3-a456-426614174004"
+        let projection: [String: Any] = [
+            "authorizationUseId": authorizationUseID, "claimId": claimID, "challengeId": claimID,
+            "deviceId": deviceID, "keyId": keyID,
+            "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue, "proposedDeviceName": "Build Mac",
+            "publicKey": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(FixedSigningKey().publicBytes),
+        ]
+        var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+        projected.append(0)
+        projected.append(try Self.json(projection))
+        return EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil, body: try Self.json([
+            "messageType": "preauthorized-claim-created", "protocolVersion": 2,
+            "instanceId": instanceID, "claimId": claimID, "authorizationUseId": authorizationUseID,
+            "claimSecret": Self.encoded(2), "expiresAt": unixTime + 300,
+            "proofKind": "enrollment-key-possession", "challenge": Self.encoded(3), "challengeId": claimID,
+            "deviceId": deviceID, "keyId": keyID, "method": "POST",
+            "registeredRoute": "/agent/v1/enrollment/complete", "issuedAt": unixTime,
+            "challengeExpiresAt": unixTime + 300, "bodyDigest": Self.digest(projected),
+        ]))
+    }
+
+    func provePreapproval(
+        body: Data, claimID _: String, claimSecret _: DeviceClaimSecret
+    ) async throws -> EnrollmentHTTPResponse {
+        steps.append("proof")
+        try EnrollmentApplicationModels.validateProofSubmission(body)
+        return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+    }
+
+    func claimChallenge(
+        body: Data, claimID _: String, claimSecret _: DeviceClaimSecret
+    ) async throws -> EnrollmentHTTPResponse {
+        steps.append("challenge")
+        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try Self.json([
+            "messageType": "enrollment-commitment-challenge", "protocolVersion": 1,
+            "instanceId": instanceID, "proofKind": "enrollment-commitment",
+            "challenge": Self.encoded(5), "challengeId": claimID, "deviceId": deviceID, "keyId": keyID,
+            "deviceAuthorityVersion": 1, "expectedPolicyKeyEpoch": 1,
+            "platform": "macos", "homebrewPrefix": "/opt/homebrew",
+            "method": "POST", "registeredRoute": "/agent/v1/enrollment/complete",
+            "issuedAt": unixTime, "expiresAt": unixTime + 300, "bodyDigest": Self.digest(body),
+        ]))
+    }
+
+    func completeEnrollment(
+        body: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String
+    ) async throws -> EnrollmentHTTPResponse {
+        steps.append("completion")
+        _ = try DeviceEnrollmentCommitmentProtocolV1.decodeSubmissionTransport(body)
+        let receipt: [String: Any] = [
+            "instanceId": instanceID, "claimId": claimID, "deviceId": deviceID, "keyId": keyID,
+            "sessionId": "123e4567-e89b-42d3-a456-426614174006",
+            "deviceName": "Build Mac", "placement": "engineering/macos",
+            "deviceAuthorityVersion": 1, "expectedPolicyKeyEpoch": 1,
+            "enrolledAt": "2026-08-03T10:00:00.000Z", "sessionIdleExpiresAt": "2026-08-03T10:05:00.000Z",
+            "sessionAbsoluteExpiresAt": "2026-08-03T10:15:00.000Z",
+        ]
+        let session: [String: Any] = [
+            "messageType": "device-session", "protocolVersion": 2, "authorizationScheme": "Bearer",
+            "sessionToken": Self.encoded(8), "issuedAt": unixTime,
+            "idleExpiresAt": unixTime + 300, "expiresAt": unixTime + 900,
+        ]
+        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try Self.json([
+            "credentialState": "issued", "receipt": receipt, "session": session,
+        ]))
+    }
+
+    private static func json(_ value: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    private static func encoded(_ byte: UInt8) -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: byte, count: 32))
+    }
+
+    private static func digest(_ data: Data) -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    }
+}
+
+private struct CurrentPlatformValidator: EnrollmentPlatformPrefixValidationProviding {
+    func beginValidation() throws -> EnrollmentPlatformPrefixValidation {
+        let binding = try EnrollmentPlatformPrefixBinding.currentMacOSAuthority()
+        return EnrollmentPlatformPrefixValidation(
+            binding: binding, canonicalProposal: try binding.canonicalProposalData(), recheck: {}
+        )
+    }
+}
+
+private final class FixedSigningKey: DeviceIdentitySigningKey, @unchecked Sendable {
+    let backing = DeviceIdentityKeyBacking.systemKeychainRootHelper
+    // A fixed synthetic key, so a restarted custodian signs as the same device.
+    private let key: P256.Signing.PrivateKey
+
+    init() {
+        guard let key = try? P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32)) else {
+            preconditionFailure("invalid synthetic test key")
+        }
+        self.key = key
+    }
+
+    var publicBytes: Data { key.publicKey.x963Representation }
+    func publicKeyX963() async throws -> Data { publicBytes }
+    func sign(_ data: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
+        try key.signature(for: data).rawRepresentation
+    }
+}
+
+private struct FixedKeyProvider: DeviceIdentityKeyProvider {
+    func loadOrCreateSigningKey() async throws -> any DeviceIdentitySigningKey { FixedSigningKey() }
+}
+
+private struct DiscardedStatus: BrewMDMDaemonStatusUpdating {
+    func update(_: BrewMDMDaemonStatusSnapshot) {}
+}
+
+private struct FixedSessionMinter: BrewMDMDeviceSessionMinting {
+    func mint(
+        binding _: BrewMDMEnrollmentBinding, signingKey _: any DeviceIdentitySigningKey
+    ) async throws -> DeviceSessionCredential {
+        try DeviceSessionCredential(bytes: Data(repeating: 0x55, count: 32))
+    }
+}

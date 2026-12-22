@@ -5,11 +5,6 @@ protocol EnrollmentHTTPTransport: Sendable {
   /// Fetch the independent Owner decision without sending any proposed values.
   func readerSelection(claimID: String, claimSecret: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse
 
-  func preparePreauthorisedEnrollment(
-    body: Data,
-    reconcile: Bool
-  ) async throws -> EnrollmentHTTPResponse
-
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse
 
   func provePreapproval(
@@ -34,13 +29,6 @@ protocol EnrollmentHTTPTransport: Sendable {
 
 extension EnrollmentHTTPTransport {
   func readerSelection(claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
-    throw EnrollmentHTTPTransportError.invalidRequest
-  }
-
-  func preparePreauthorisedEnrollment(
-    body _: Data,
-    reconcile _: Bool
-  ) async throws -> EnrollmentHTTPResponse {
     throw EnrollmentHTTPTransportError.invalidRequest
   }
 }

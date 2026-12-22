@@ -1,0 +1,179 @@
+import BrewMDMDeviceIdentity
+import BrewMDMBuild
+import BrewMDMProtocol
+import Foundation
+import Testing
+
+@testable import BrewMDMEnrollmentTransport
+
+func protocolRoot() -> URL {
+  ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
+    .map { URL(fileURLWithPath: $0) }
+    ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: ".build/checkouts/brewmdm-protocol")
+}
+
+@Suite("enrolment token claim")
+struct EnrollmentTokenClaimTests {
+  @Test("a gateway failure on a pre-authorised claim is retryable", arguments: [502, 504])
+  func gatewayFailureRetriesPreauthorisedClaim(_ status: Int) async throws {
+    let transport = TokenClaimTransport(status: status)
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      _ = try await begin(transport: transport)
+    }
+    #expect(await transport.claimCount() == 1)
+  }
+
+  @Test("managed enrolment goes straight to the claim and proves the device key")
+  func managedClaimRequiresDeviceProof() async throws {
+    let transport = TokenClaimTransport(status: 201)
+    let client = InteractiveDeviceEnrollmentClient(
+      origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: EnrollmentTestSigningKey(), transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 }, idempotencyKey: { "managed-operation-0001" }
+    )
+    let pending = try await client.beginManaged(
+      token: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes),
+      proposedDeviceName: "Lab Mac mini", proposedPlacement: nil
+    )
+    try await pending.provePreapproval()
+    #expect(await transport.claimCount() == 1)
+    #expect(await transport.signedProofVerified)
+  }
+
+  @Test("a token claim sends the Mac's identity, signs it and sends it again on a retry")
+  func claimsCarryTheMacIdentity() async throws {
+    let identity = try #require(EnrollmentMacIdentity(
+      serialNumber: "SERIAL0001", hardwareUUID: "66666666-6666-4666-8666-66666666666A"))
+    let transport = TokenClaimTransport(status: 201)
+    for attempt in 1...2 {
+      let pending = try await begin(transport: transport, identity: identity)
+      try await pending.provePreapproval()
+      #expect(await transport.signedProofVerified)
+      #expect(await transport.claimCount() == attempt)
+      #expect(await transport.claimedIdentity == [
+        "hardwareUuid": "66666666-6666-4666-8666-66666666666a", "serialNumber": "SERIAL0001",
+      ])
+    }
+  }
+
+  @Test("a proof without the Mac's identity is accepted only for a claim an earlier agent made")
+  func identityMayBeMissingOnlyFromAReplay() async throws {
+    let identity = try #require(EnrollmentMacIdentity(
+      serialNumber: "SERIAL0001", hardwareUUID: "66666666-6666-4666-8666-666666666666"))
+    let replay = TokenClaimTransport(status: 200, ignoresIdentity: true)
+    try await begin(transport: replay, identity: identity).provePreapproval()
+    #expect(await replay.signedProofVerified)
+    let created = TokenClaimTransport(status: 201, ignoresIdentity: true)
+    await #expect(throws: EnrollmentTransportError.terminal) {
+      _ = try await begin(transport: created, identity: identity)
+    }
+  }
+
+  @Test("the proof digest matches the protocol vector")
+  func proofDigestMatchesTheProtocolVector() throws {
+    let url = protocolRoot().appending(path: "vectors/valid/preauthorised-claim-proof-projection-v1.json")
+    let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let cases = try #require(root["cases"] as? [[String: Any]])
+    #expect(cases.compactMap { $0["id"] as? String }
+      == ["without-presenter", "with-presenter", "with-presenter-escaping"])
+    for vector in cases {
+      let members = try #require(vector["members"] as? [String: String])
+      let identity = EnrollmentMacIdentity(
+        serialNumber: members["serialNumber"], hardwareUUID: members["hardwareUuid"])
+      #expect((identity == nil) == (members["serialNumber"] == nil))
+      let coordinates = ["authorizationUseId", "challengeId", "claimId", "deviceId", "keyId"]
+      #expect(try EnrollmentApplicationModels.preauthorisedProofDigest(
+        coordinates: members.filter { coordinates.contains($0.key) },
+        endpointUpdateVariant: #require(members["endpointUpdateVariant"]),
+        proposedDeviceName: #require(members["proposedDeviceName"]),
+        publicKey: #require(members["publicKey"]),
+        macIdentity: identity
+      ) == vector["bodyDigest"] as? String)
+    }
+  }
+
+  @Test("an identity the protocol would refuse is not sent", arguments: [
+    (nil, "66666666-6666-4666-8666-666666666666"), ("SERIAL0001", nil), ("SERIAL0001", "not-a-uuid"),
+    ("", "66666666-6666-4666-8666-666666666666"), ("SERIAL\u{7F}", "66666666-6666-4666-8666-666666666666"),
+    (String(repeating: "S", count: 65), "66666666-6666-4666-8666-666666666666"),
+  ] as [(String?, String?)])
+  func refusesAnUnusableIdentity(_ serialNumber: String?, _ hardwareUUID: String?) {
+    #expect(EnrollmentMacIdentity(serialNumber: serialNumber, hardwareUUID: hardwareUUID) == nil)
+  }
+
+  private func begin(
+    transport: TokenClaimTransport, identity: EnrollmentMacIdentity? = nil
+  ) async throws -> PreauthorisedPendingEnrollmentCapability {
+    try await InteractiveDeviceEnrollmentClient(
+      origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
+      signingKey: EnrollmentTestSigningKey(), macIdentity: identity, transport: transport,
+      platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
+      unixSeconds: { 1_785_753_600 }, idempotencyKey: { "managed-operation-0001" }
+    ).beginManaged(
+      token: Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes),
+      proposedDeviceName: "Lab Mac mini", proposedPlacement: nil
+    )
+  }
+}
+
+private actor TokenClaimTransport: EnrollmentHTTPTransport {
+  let status: Int
+  /// Answers as a server does for a claim made before the identity was sent.
+  let ignoresIdentity: Bool
+  private(set) var claimedIdentity = [String: String]()
+  private var count = 0
+  private var claim: EnrollmentTrustedClaim?
+  private(set) var signedProofVerified = false
+  init(status: Int, ignoresIdentity: Bool = false) {
+    self.status = status
+    self.ignoresIdentity = ignoresIdentity
+  }
+  func claimCount() -> Int { count }
+  func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+    let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+    #expect(request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 7, count: 32)))
+    #expect(request["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.rawValue)
+    var created = try PreauthorisedEnrollmentProtocolV2.decodeTransport(vectorMessage("claim-created"))
+    var projection = [String: Any]()
+    for key in ["authorizationUseId", "claimId", "challengeId", "deviceId", "keyId"] { projection[key] = created[key] }
+    for key in ["endpointUpdateVariant", "proposedDeviceName", "publicKey"] { projection[key] = request[key] }
+    claimedIdentity = [:]
+    for key in ["hardwareUuid", "serialNumber"] { claimedIdentity[key] = request[key] as? String }
+    if !ignoresIdentity { for (key, value) in claimedIdentity { projection[key] = value } }
+    var bytes = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
+    bytes.append(0)
+    bytes.append(try JSONSerialization.data(withJSONObject: projection, options: [.sortedKeys, .withoutEscapingSlashes]))
+    created["bodyDigest"] = digest(bytes)
+    claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+      created, expectedPublicKey: #require(request["publicKey"] as? String),
+      expectedDeviceName: #require(request["proposedDeviceName"] as? String), expectedPlacement: nil,
+      macIdentity: ignoresIdentity ? nil : EnrollmentMacIdentity(
+        serialNumber: claimedIdentity["serialNumber"], hardwareUUID: claimedIdentity["hardwareUuid"])
+    )
+    count += 1
+    return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil,
+      body: try JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
+  }
+  func provePreapproval(body: Data, claimID: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    let expected = try #require(claim)
+    #expect(claimID == expected.claimId)
+    let proof = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(proof["preAuthorization"] == nil)
+    signedProofVerified = try DeviceAuthenticationProtocolV2.verifySignature(
+      publicKey: expected.publicKey, signature: #require(proof["signature"] as? String),
+      envelope: expected.preapprovalEnvelope
+    )
+    guard signedProofVerified else { throw EnrollmentHTTPTransportError.invalidRequest }
+    return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
+  }
+  func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+  func completeEnrollment(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String) async throws -> EnrollmentHTTPResponse {
+    throw EnrollmentHTTPTransportError.invalidRequest
+  }
+}

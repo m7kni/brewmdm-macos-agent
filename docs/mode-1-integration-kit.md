@@ -174,7 +174,7 @@ the managed preference.
 }
 ```
 
-Choose one source before installing. Omit `instanceId` and `authorizationId`.
+Choose one source before installing.
 
 - `profile`: force the `ManagedEnrollment` dictionary described under
   [Managed preference only](#managed-preference-only), with `origin` matching

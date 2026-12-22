@@ -155,7 +155,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     }
   }
 
-  /// A reusable deployment token authorises a claim, not a device session.
+  /// An enrolment token, for one device or many, authorises a claim, not a device session.
   /// The ordinary state machine still requires the device's two signed proofs.
   package func beginManaged(
     token: Data, proposedDeviceName: String, proposedPlacement: String?
@@ -182,7 +182,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       unixSeconds: unixSeconds,
       idempotencyKey: idempotencyKey
     )
-    return PreauthorisedPendingEnrollmentCapability(backing: state, preapproved: false)
+    return PreauthorisedPendingEnrollmentCapability(backing: state)
   }
 
   private func signerPublicKey() async throws -> String {
@@ -214,9 +214,8 @@ struct EnrollmentTrustedClaim: Sendable {
   let deviceName: String
   let placement: String?
   let expiresAt: UInt64
-  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV2?
+  let preapprovalEnvelope: DeviceAuthenticationSignedEnvelopeV2
   let approvalProvenance: EnrollmentApprovalProvenance
-  var authorizationId: String?
 }
 
 actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
@@ -246,8 +245,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     let canonical: Data
   }
 
-  // Held across both challenge retries and signed submission retries. No
-  // preauthorised recovery path can restore or synthesise this authority.
+  // Held across both challenge retries and signed submission retries.
   private var pairing: Pairing?
   private var hasSelectedProposal = false
   private var phase: Phase
@@ -256,11 +254,9 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
   private let platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding
   private let unixSeconds: @Sendable () -> UInt64
   private let idempotencyKey: @Sendable () throws -> String
-  private var resumeChallenge: Data?
-  private var resumeProofBody: Data?
-  private var resumeChallengeRequest: Data?
+  /// The signed proof, kept so that a retry sends exactly the same bytes.
+  private var signedProofBody: Data?
   private var completionUnauthorizedFailures = 0
-  private let transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)?
 
   init(
     claim: EnrollmentTrustedClaim,
@@ -268,31 +264,14 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     transport: any EnrollmentHTTPTransport,
     platformPrefixValidator: any EnrollmentPlatformPrefixValidationProviding,
     unixSeconds: @escaping @Sendable () -> UInt64,
-    idempotencyKey: @escaping @Sendable () throws -> String,
-    preapproved: Bool = false,
-    resumeChallenge: Data? = nil,
-    resumeProofBody: Data? = nil,
-    resumeChallengeRequest: Data? = nil,
-    resumeCompletion: CompletionReplay? = nil,
-    completedResult: EnrollmentResult? = nil,
-    transitionRecorder: (any PreauthorisedEnrollmentTransitionRecording)? = nil
+    idempotencyKey: @escaping @Sendable () throws -> String
   ) {
-    if let completedResult {
-      phase = .completed(completedResult)
-    } else if let resumeCompletion {
-      phase = .completionRetryable(claim, resumeCompletion)
-    } else {
-      phase = preapproved ? .awaitingCompletion(claim) : .awaitingPreapproval(claim)
-    }
+    phase = .awaitingPreapproval(claim)
     self.proofBuilder = proofBuilder
     self.transport = transport
     self.platformPrefixValidator = platformPrefixValidator
     self.unixSeconds = unixSeconds
     self.idempotencyKey = idempotencyKey
-    self.resumeChallenge = resumeChallenge
-    self.resumeProofBody = resumeProofBody
-    self.resumeChallengeRequest = resumeChallengeRequest
-    self.transitionRecorder = transitionRecorder
   }
 
   func provePreapproval() async throws {
@@ -308,35 +287,24 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
 
     do {
-      guard let envelope = claim.preapprovalEnvelope else {
-        phase = .terminal
-        throw EnrollmentTransportError.terminal
-      }
       let submission: Data
-      if let replay = resumeProofBody {
+      if let replay = signedProofBody {
         submission = replay
       } else {
         submission = try await makeProofSubmission(
-          envelope: envelope,
+          envelope: claim.preapprovalEnvelope,
           publicKey: claim.publicKey
         )
       }
-      resumeProofBody = submission
-      try commitTransition(
-        .proofMayHaveDispatched,
-        claim: claim,
-        requestBody: submission
-      )
+      signedProofBody = submission
       let response = try await transport.provePreapproval(
         body: submission,
         claimID: claim.claimId,
         claimSecret: claim.claimSecret
       )
-      // Only a recorded pre-authorised proof is replayed. The server refuses a second
-      // interactive proof, so a 502 or 504, which may follow a commit, ends this claim.
-      let mayRepeat = transitionRecorder == nil
-        ? [429, 503].contains(response.statusCode) : response.isTemporarilyUnavailable
-      if mayRepeat {
+      // The server refuses a second interactive proof, so a 502 or 504, which may
+      // follow a commit, ends this claim.
+      if [429, 503].contains(response.statusCode) {
         phase = .awaitingPreapproval(claim)
         throw EnrollmentTransportError.retryable(.preapproval)
       }
@@ -344,8 +312,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         phase = .terminal
         throw EnrollmentTransportError.terminal
       }
-      try commitTransition(.approved, claim: claim)
-      resumeProofBody = nil
+      signedProofBody = nil
       phase = .awaitingCompletion(claim)
     } catch let error as EnrollmentTransportError {
       // A failure before dispatch, such as a proof key that is not the claim's key, ends the claim.
@@ -358,10 +325,6 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         throw EnrollmentTransportError.cancelled
       case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
         .cancelledPostDispatch:
-        if transitionRecorder != nil {
-          phase = .awaitingPreapproval(claim)
-          throw EnrollmentTransportError.retryable(.preapproval)
-        }
         phase = .awaitingCompletion(claim)
         throw EnrollmentTransportError.preapprovalOutcomeUnknown
       default:
@@ -369,10 +332,6 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         throw EnrollmentTransportError.terminal
       }
     } catch is CancellationError {
-      if transitionRecorder != nil {
-        phase = .awaitingPreapproval(claim)
-        throw EnrollmentTransportError.retryable(.preapproval)
-      }
       phase = .awaitingCompletion(claim)
       throw EnrollmentTransportError.preapprovalOutcomeUnknown
     } catch {
@@ -472,31 +431,11 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       validation = try validatedPlatformPrefix()
       try await selectProposal(claim)
       try validation.recheck()
-      if let replay = resumeChallenge {
-        resumeChallenge = nil
-        challengeResponse = EnrollmentHTTPResponse(
-          statusCode: 200,
-          retryAfter: nil,
-          body: replay
-        )
-      } else {
-        let canonical = pairing?.canonical ?? validation.canonicalProposal
-        let proposal = resumeChallengeRequest ?? canonical
-        resumeChallengeRequest = nil
-        guard proposal == canonical else {
-          throw EnrollmentTransportError.terminal
-        }
-        try commitTransition(
-          .completionChallengeMayHaveDispatched,
-          claim: claim,
-          requestBody: proposal
-        )
-        challengeResponse = try await transport.claimChallenge(
-          body: proposal,
-          claimID: claim.claimId,
-          claimSecret: claim.claimSecret
-        )
-      }
+      challengeResponse = try await transport.claimChallenge(
+        body: pairing?.canonical ?? validation.canonicalProposal,
+        claimID: claim.claimId,
+        claimSecret: claim.claimSecret
+      )
     } catch is AwaitingOwnerDecision {
       phase = .awaitingCompletion(claim)
       throw EnrollmentTransportError.retryable(.completion)
@@ -540,11 +479,6 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
 
     do {
-      try commitTransition(
-        .completionChallengeReceived,
-        claim: claim,
-        responseBody: challengeResponse.body
-      )
       let envelope = try completionEnvelope(
         challengeResponse.body,
         claim: claim,
@@ -594,13 +528,6 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
     let response: EnrollmentHTTPResponse
     do {
-      try commitTransition(
-        .completionMayHaveDispatched,
-        claim: claim,
-        requestBody: replay.body,
-        idempotencyKey: replay.idempotencyKey,
-        completionReplay: replay
-      )
       response = try await transport.completeEnrollment(
         body: replay.body,
         claimID: claim.claimId,
@@ -658,12 +585,6 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
           approvalProvenance: claim.approvalProvenance
         ),
         platformPrefix: replay.platformPrefix
-      )
-      try commitTransition(
-        .enrolled,
-        claim: claim,
-        responseBody: Self.receiptOnlyResponse(response.body),
-        completionReplay: replay
       )
       phase = .completed(result)
       return result
@@ -803,77 +724,5 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     let bytes = value.utf8
     return (16...128).contains(bytes.count)
       && bytes.allSatisfy { (0x21...0x7e).contains($0) }
-  }
-
-  private static func receiptOnlyResponse(_ data: Data) throws -> Data {
-    guard var value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      throw EnrollmentTransportError.terminal
-    }
-    value.removeValue(forKey: "session")
-    value["credentialState"] = "not-reissued"
-    return try JSONSerialization.data(
-      withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]
-    )
-  }
-
-  private func commitTransition(
-    _ transitionPhase: PreauthorisedEnrollmentTransitionPhase,
-    claim: EnrollmentTrustedClaim,
-    requestBody: Data? = nil,
-    responseBody: Data? = nil,
-    idempotencyKey: String? = nil,
-    completionReplay: CompletionReplay? = nil
-  ) throws {
-    guard let transitionRecorder else { return }
-    let secret = claim.claimSecret.withUnsafeBytes { Data($0) }
-    var value: [String: Any] = [
-      "claimId": claim.claimId,
-      "claimSecret": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(secret),
-      "deviceId": claim.deviceId,
-      "keyId": claim.keyId,
-      "instanceId": claim.instanceId,
-      "publicKey": claim.publicKey,
-      "deviceName": claim.deviceName,
-      "placement": claim.placement ?? NSNull(),
-      "expiresAt": NSNumber(value: claim.expiresAt),
-      "approvalProvenance": claim.approvalProvenance == .interactive
-        ? "interactive"
-        : "organisational-authorisation",
-    ]
-    if let authorizationId = claim.authorizationId {
-      value["authorizationId"] = authorizationId
-    }
-    if let envelope = claim.preapprovalEnvelope {
-      value["preapprovalEnvelope"] = try DeviceAuthenticationProtocolV2
-        .buildSignedBytes(envelope).base64EncodedString()
-    }
-    if let requestBody {
-      value["requestBody"] = requestBody.base64EncodedString()
-    }
-    if let responseBody {
-      value["responseBody"] = responseBody.base64EncodedString()
-    }
-    if let idempotencyKey {
-      value["idempotencyKey"] = idempotencyKey
-    }
-    if let completionReplay {
-      value["completionEnvelope"] = try DeviceEnrollmentCommitmentProtocolV1
-        .buildSignedBytes(completionReplay.envelope).base64EncodedString()
-      value["deviceAuthorityVersion"] = NSNumber(
-        value: completionReplay.deviceAuthorityVersion
-      )
-      value["expectedPolicyKeyEpoch"] = completionReplay.expectedPolicyKeyEpoch
-        .map { NSNumber(value: $0) } ?? NSNull()
-      value["platform"] = completionReplay.platformPrefix.platform
-      value["homebrewPrefix"] = completionReplay.platformPrefix.homebrewPrefix
-    }
-    let payload = try JSONSerialization.data(
-      withJSONObject: value,
-      options: [.sortedKeys, .withoutEscapingSlashes]
-    )
-    try transitionRecorder.commit(try PreauthorisedEnrollmentTransitionRecord(
-      phase: transitionPhase,
-      canonicalPayload: payload
-    ))
   }
 }

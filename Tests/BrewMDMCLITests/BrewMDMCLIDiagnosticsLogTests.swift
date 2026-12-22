@@ -59,8 +59,8 @@ struct BrewMDMCLIDiagnosticsLogTests {
 
         #expect(result.exitStatus == 0)
         #expect(result.standardOutput.contains("[recent agent logs]\n\(line)\n"))
-        #expect(result.standardOutput.contains("single-use pre-authorisation") == showsGuidance)
-        #expect(result.standardOutput.contains("protected-file") == showsGuidance)
+        #expect(result.standardOutput.contains("an enrolment token") == showsGuidance)
+        #expect(result.standardOutput.contains("protected file") == showsGuidance)
     }
 
     @Test("a daemon that cannot supply an excerpt leaves the section unavailable at the default level")

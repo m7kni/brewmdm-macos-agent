@@ -92,8 +92,7 @@ Open **BrewMDM** from Applications. If the app shows **Waiting for approval**,
 share only the current code with your administrator through your organisation's
 approved channel. Approval happens in the BrewMDM console, not in the app.
 Use the code currently displayed rather than one saved from an earlier check.
-A Mac set up for preauthorised enrolment can enrol without that interactive
-step.
+A Mac that has an enrolment token can enrol without that interactive step.
 
 Once the Mac shows as enrolled, use [local diagnostics](endpoint-diagnostics.md)
 if it still does not check in or apply policy. An installer receipt alone does

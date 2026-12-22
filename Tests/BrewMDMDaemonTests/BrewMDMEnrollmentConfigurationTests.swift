@@ -5,7 +5,6 @@ import Darwin
 import Dispatch
 import Foundation
 import Testing
-import XCTest
 
 @testable import BrewMDMDaemon
 @testable import BrewMDMEnrollmentTransport
@@ -23,17 +22,14 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(configuration.origin.url.absoluteString == "https://brewmdm.uk")
         #expect(configuration.proposedDeviceName == "Build Mac")
         #expect(configuration.proposedPlacement == "engineering/macos")
-        #expect(configuration.instanceId == nil)
-        #expect(configuration.authorizationId == nil)
+        #expect(configuration.enrollmentTokenSource == nil)
     }
 
-    @Test("deployment token delivery is explicit and cannot mix with a one-use coordinate", arguments: ["file", "profile"])
+    @Test("deployment token delivery is explicit and cannot mix with a retired one-use coordinate", arguments: ["file", "profile"])
     func managedEnrollmentSource(_ source: String) throws {
         let fields = #""origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"enrollmentTokenSource":"\#(source)""#
         let configuration = try readConfiguration("{\(fields)}")
         #expect(configuration.enrollmentTokenSource?.rawValue == source)
-        #expect(configuration.instanceId == nil)
-        #expect(configuration.authorizationId == nil)
         let coordinate = #""instanceId":"11111111-1111-4111-8111-111111111111","authorizationId":"22222222-2222-4222-8222-222222222222""#
         #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
             try readConfiguration("{\(fields),\(coordinate)}")
@@ -65,8 +61,8 @@ struct BrewMDMEnrollmentConfigurationTests {
         ) == nil)
     }
 
-    @Test("accepts only the closed pre-authorised coordinate key set")
-    func readsPreauthorisedCoordinate() throws {
+    @Test("a retired one-use coordinate names the staged token file and nothing else")
+    func readsRetiredCoordinate() throws {
         let fixture = try ConfigurationFixture(
             #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null"#
                 + #", "instanceId":"11111111-1111-4111-8111-111111111111""#
@@ -75,12 +71,12 @@ struct BrewMDMEnrollmentConfigurationTests {
 
         let configuration = try fixture.reader().read()
 
-        #expect(configuration.instanceId == "11111111-1111-4111-8111-111111111111")
-        #expect(configuration.authorizationId == "22222222-2222-4222-8222-222222222222")
+        #expect(configuration.enrollmentTokenSource == .file)
+        #expect(configuration.proposedDeviceName == "Build Mac")
     }
 
     @Test(
-        "rejects partial noncanonical and open pre-authorised coordinate shapes",
+        "rejects partial noncanonical and open retired coordinate shapes",
         arguments: [
             #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"instanceId":"11111111-1111-4111-8111-111111111111"}"#,
             #"{"origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","proposedPlacement":null,"authorizationId":"22222222-2222-4222-8222-222222222222"}"#,
@@ -92,7 +88,7 @@ struct BrewMDMEnrollmentConfigurationTests {
                 + #", "authorizationId":"22222222-2222-4222-8222-22222222222A"}"#,
         ]
     )
-    func rejectsInvalidPreauthorisedCoordinateShape(_ contents: String) throws {
+    func rejectsInvalidRetiredCoordinateShape(_ contents: String) throws {
         let fixture = try ConfigurationFixture(contents)
 
         #expect(throws: BrewMDMEnrollmentConfigurationError.invalid) {
@@ -172,8 +168,7 @@ struct BrewMDMEnrollmentConfigurationTests {
             #expect(plain.approvalOrigin == nil)
             #expect(split.origin == plain.origin)
             #expect(split.origin.url.absoluteString == "https://brewmdm.uk")
-            #expect(split.instanceId == plain.instanceId)
-            #expect(split.authorizationId == plain.authorizationId)
+            #expect(split.enrollmentTokenSource == plain.enrollmentTokenSource)
         }
     }
 
@@ -218,7 +213,7 @@ struct BrewMDMEnrollmentConfigurationTests {
             // Unknown and near-miss names.
             document(valid, appending: #","extra":null"#),
             document(valid, appending: #","approvalorigin":"https://approve.example""#),
-            // Half of the preauthorised coordinate.
+            // Half of the retired one-use coordinate.
             document(valid, appending: #","instanceId":"11111111-1111-4111-8111-111111111111""#),
             document(valid, appending: #","authorizationId":"22222222-2222-4222-8222-222222222222""#),
             // The API origin keeps its own rule.
@@ -324,7 +319,7 @@ struct BrewMDMEnrollmentConfigurationTests {
         }
     }
 
-    @Test("retains valid capability until helper custody has been proven")
+    @Test("retains valid capability until it is explicitly removed")
     func consumesPreauthorisation() throws {
         let material = Data((0..<DeviceAuthenticationV2Limits.credentialBytes).map(UInt8.init))
         let fixture = try PreauthorisationFixture(
@@ -614,163 +609,6 @@ struct BrewMDMEnrollmentConfigurationTests {
         }
 
         #expect(try readExactly43(from: reader) == expected)
-    }
-
-    @Test("real subprocess crashes preserve one complete transition at every durability boundary")
-    func transitionJournalCrashBoundaries() throws {
-        for point in BrewMDMPreauthorisedTransitionJournalFaultPoint.allCases {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
-                .appending(path: "brewmdm-transition-crash-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            #expect(chown(directory.path, geteuid(), getegid()) == 0)
-            #expect(chmod(directory.path, 0o700) == 0)
-            let journal = transitionJournal(directory: directory)
-            do {
-                try journal.commit(try PreauthorisedEnrollmentTransitionRecord(
-                    phase: .approved,
-                    canonicalPayload: Data(#"{"generation":"old"}"#.utf8)
-                ))
-            } catch { throw error }
-
-            #expect(try TransitionJournalCrashHelper.run(directory: directory, point: point) == 91)
-            let value: PreauthorisedEnrollmentTransitionRecord?
-            do { value = try journal.read() } catch {
-                Issue.record("read after \(point.rawValue) failed: \(error)")
-                throw error
-            }
-            let recovered = try #require(value)
-            let expected: PreauthorisedEnrollmentTransitionPhase =
-                point == .afterRenameBeforeDirectoryFsync ? .enrolled : .approved
-            #expect(recovered.phase == expected)
-        }
-    }
-
-    @Test("an absent transition record reads as absent on a service-owned 0700 home")
-    func transitionJournalReadsAbsentOnServiceOwnedHome() throws {
-        let directory = try serviceOwnedHome()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let journal = productionShapedTransitionJournal(directory: directory)
-
-        #expect(try journal.read() == nil)
-    }
-
-    @Test("a present transition record on a home that fails the production contract is refused")
-    func transitionJournalRefusesPresentRecordOnWrongHome() throws {
-        let directory = try serviceOwnedHome()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let recordPath = directory.appending(path: "enrolment-transition.v1").path
-        let record = try PreauthorisedEnrollmentTransitionRecord(
-            phase: .approved,
-            canonicalPayload: Data(#"{"generation":"old"}"#.utf8)
-        )
-        // Written under the test user's own contract, then read back under the
-        // production parent contract (root-owned, 0770), which this home fails.
-        try transitionJournal(directory: directory).commit(record)
-        #expect(FileManager.default.fileExists(atPath: recordPath))
-
-        let journal = productionShapedTransitionJournal(directory: directory)
-
-        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
-            _ = try journal.read()
-        }
-    }
-
-    private func serviceOwnedHome() throws -> URL {
-        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
-            .appending(path: "brewmdm-transition-home-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        #expect(chown(directory.path, geteuid(), getegid()) == 0)
-        #expect(chmod(directory.path, 0o700) == 0)
-        return directory
-    }
-
-    /// The production parent contract (root-owned, mode 0770) over a test-owned path.
-    private func productionShapedTransitionJournal(
-        directory: URL
-    ) -> DarwinBrewMDMPreauthorisedTransitionJournal {
-        DarwinBrewMDMPreauthorisedTransitionJournal(
-            testPath: directory.appending(path: "enrolment-transition.v1").path,
-            parentOwner: 0,
-            parentGroup: getegid(),
-            parentMode: DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode,
-            fileOwner: geteuid(),
-            fileGroup: getegid()
-        )
-    }
-
-    private func transitionJournal(
-        directory: URL
-    ) -> DarwinBrewMDMPreauthorisedTransitionJournal {
-        DarwinBrewMDMPreauthorisedTransitionJournal(
-            testPath: directory.appending(path: "enrolment-transition.v1").path,
-            parentOwner: geteuid(),
-            parentGroup: getegid(),
-            parentMode: 0o700,
-            fileOwner: geteuid(),
-            fileGroup: getegid()
-        )
-    }
-}
-
-private enum TransitionJournalCrashHelper {
-    static let directoryVariable = "BREWMDM_TRANSITION_CRASH_DIRECTORY"
-    static let pointVariable = "BREWMDM_TRANSITION_CRASH_POINT"
-
-    static func run(
-        directory: URL,
-        point: BrewMDMPreauthorisedTransitionJournalFaultPoint
-    ) throws -> Int32 {
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/xcrun")
-        process.arguments = [
-            "xctest",
-            "-XCTest",
-            "BrewMDMDaemonTests.TransitionJournalCrashHelperTests/testCrashAtBoundary",
-            Bundle(for: TransitionJournalCrashHelperTests.self).bundlePath,
-        ]
-        var environment = ProcessInfo.processInfo.environment
-        environment[directoryVariable] = directory.path
-        environment[pointVariable] = point.rawValue
-        process.environment = environment
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let deadline = Date().addingTimeInterval(20)
-        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        if process.isRunning { process.terminate() }
-        process.waitUntilExit()
-        return process.terminationStatus
-    }
-}
-
-final class TransitionJournalCrashHelperTests: XCTestCase {
-    func testCrashAtBoundary() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let directory = environment[TransitionJournalCrashHelper.directoryVariable],
-              let rawPoint = environment[TransitionJournalCrashHelper.pointVariable],
-              let point = BrewMDMPreauthorisedTransitionJournalFaultPoint(rawValue: rawPoint)
-        else { throw XCTSkip("isolated transition-journal crash helper only") }
-        let journal = DarwinBrewMDMPreauthorisedTransitionJournal(
-            testPath: URL(filePath: directory).appending(path: "enrolment-transition.v1").path,
-            parentOwner: geteuid(),
-            parentGroup: getegid(),
-            parentMode: 0o700,
-            fileOwner: geteuid(),
-            fileGroup: getegid(),
-            calls: DarwinBrewMDMPreauthorisedTransitionJournalSystemCalls(
-                shouldInterrupt: { observed in
-                    if observed == point { _exit(91) }
-                    return false
-                }
-            )
-        )
-        try journal.commit(try PreauthorisedEnrollmentTransitionRecord(
-            phase: .enrolled,
-            canonicalPayload: Data(#"{"generation":"new"}"#.utf8)
-        ))
-        XCTFail("fault boundary returned instead of terminating the helper")
     }
 }
 

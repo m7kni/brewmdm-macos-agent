@@ -32,7 +32,7 @@ func postEnrolmentRefusalsStayInsidePinnedVocabulary() async throws {
         .init(component: .daemon, event: .dependencyEdgesPublicationFailed, cause: .dependencyPackageLimitExceeded),
         .init(component: .daemon, event: .dependencyEdgesPublicationFailed, cause: .invalidDependencyReport),
         .init(component: .daemon, event: .inventoryCollectionFailed, cause: .invalidInventorySourceDiagnostic("Bad Formula")),
-        .init(component: .daemon, event: .enrollmentRefused, stage: .prepareBinding, cause: .enrollmentActiveNameConflict),
+        .init(component: .daemon, event: .enrollmentRefused, stage: .deviceIdentity, cause: .enrollmentActiveNameConflict),
     ]
     for (offset, refusal) in refusals.enumerated() {
         try await box.record(refusal, atUnixNanoseconds: UInt64(offset + 1), now: 1)
@@ -140,7 +140,7 @@ func unqualifiedLocalHomebrewRecordsStayDiagnostic() async throws {
         .init(component: .containment, event: .containmentTerminal, disposition: .completed, localCommand: .update),
         .init(component: .containment, event: .containmentTerminal, disposition: .denied, localCommand: .update),
         .init(component: .containment, event: .containmentTerminal, stage: .resolve, disposition: .denied, localCommand: .update),
-        .init(component: .containment, event: .containmentTerminal, stage: .prepareBinding, disposition: .executedContained, localCommand: .update),
+        .init(component: .containment, event: .containmentTerminal, stage: .deviceIdentity, disposition: .executedContained, localCommand: .update),
         .init(component: .containment, event: .containmentTerminal, cause: .concurrentRun, disposition: .executedContained, localCommand: .update),
         .init(component: .containment, event: .containmentTerminal, disposition: .failed, localCommand: .update),
         .init(component: .containment, event: .containmentTerminal, localCommand: .update),

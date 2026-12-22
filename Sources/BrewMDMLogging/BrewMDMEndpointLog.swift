@@ -19,16 +19,6 @@ package enum BrewMDMEndpointLogErrorType: String, Equatable, Sendable {
     case identityCustodyUnavailable = "identity-custody-unavailable"
     case identitySigningFailed = "identity-signing-failed"
     case keychainSigningProbe = "keychain-signing-probe"
-    case prepareBinding = "prepare-binding"
-    case prepareBindingAbsent = "prepare-binding-absent"
-    case prepareBindingConflict = "prepare-binding-conflict"
-    case prepareBindingCorrupt = "prepare-binding-corrupt"
-    case prepareBindingUnsafeRecord = "prepare-binding-unsafe-record"
-    case prepareBindingPersistence = "prepare-binding-persistence"
-    case enrollmentResponseTrust = "enrollment-response-trust"
-    case rootHelperConnectionUnavailable = "root-helper-connection-unavailable"
-    case rootHelperReplyMismatch = "root-helper-reply-mismatch"
-    case rootHelperInvalidReply = "root-helper-invalid-reply"
     case unclassified
 
     package init(error: any Error) {
@@ -382,15 +372,6 @@ package enum BrewMDMEndpointLogStage: String, Equatable, Sendable {
     case rollbackAuthorization = "rollback-authorization"
     case deviceIdentity = "device-identity"
     case deviceSign = "device-sign"
-    case prepareSign = "prepare-sign"
-    case prepareIdentity = "prepare-identity"
-    case prepareResponseTrust = "prepare-response-trust"
-    case prepareBinding = "prepare-binding"
-    case prepareBindingSign = "prepare-binding-sign"
-    case prepareFrames = "prepare-frames"
-    case prepareFrameSign = "prepare-frame-sign"
-    case prepareVerify = "prepare-verify"
-    case prepareRelease = "prepare-release"
 }
 
 /// The forwarded action, never the user's arguments. Only qualified terminal outcomes carry it on the wire.
