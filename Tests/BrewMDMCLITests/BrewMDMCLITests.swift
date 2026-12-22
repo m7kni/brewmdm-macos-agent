@@ -149,6 +149,7 @@ struct BrewMDMCLITests {
         for name in [
             "daemon-running-and-enrolled", "policy-trust-state-present",
             "containment-executor-launchable", "path-shim-intact",
+            "brew-resolves-to-managed-command",
             "homebrew-reachable", "last-successful-check-in",
         ] {
             #expect(passing.standardOutput.contains("PASS \(name):"))
@@ -172,7 +173,7 @@ struct BrewMDMCLITests {
         #expect(failingLines.filter { !$0.hasPrefix("FAIL ") }.allSatisfy {
             $0.hasPrefix("NOTE control-plane-reachability:")
         })
-        #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 6)
+        #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 7)
     }
 
     @Test("doctor fails path-shim-intact when only the packaged launcher template exists")
