@@ -45,6 +45,40 @@ struct BrewMDMBrewfileTests {
         ])
     }
 
+    @Test("an entry inside a condition never becomes installable", arguments: [
+        "if false\n  1.times do |i| puts i\n  end\n  brew \"fixture-disabled\"\nend",
+        "if false\n  [1].each { |i| i }; if true\n  end\n  brew \"fixture-disabled\"\nend",
+        "if false\n  text = <<~EOS\n  end\n  EOS\n  brew \"fixture-disabled\"\nend",
+        "if false\n  text = \"first\n  end\n  \"\n  brew \"fixture-disabled\"\nend",
+        "value = [1].map do |i| i\nend\nif false\n  brew \"fixture-disabled\"\nend",
+    ])
+    func conditionalEntriesStaySkipped(_ brewfile: String) {
+        let entries = BrewMDMBrewfile.parse(brewfile).filter { item in
+            if case .entry = item { return true }
+            return false
+        }
+        #expect(entries.isEmpty)
+    }
+
+    @Test("a block closed on its own line leaves later entries readable")
+    func selfContainedBlock() {
+        let items = BrewMDMBrewfile.parse("[1].each do |i| i end\nbrew \"fixture-tool\"")
+        #expect(items.contains(.entry(.init(type: "brew", name: "fixture-tool", options: []))))
+    }
+
+    @Test("a formula brought current by an earlier upgrade is not upgraded again")
+    func refreshesStateBetweenUpgrades() async throws {
+        let brewfile = try BrewfileScratch("brew \"fixture-tool\"\nbrew \"fixture-lib\"\n")
+        let client = RefreshingBundleClientFixture()
+
+        let result = await BrewMDMLocalBrewCLI(client: client, environment: [:])
+            .run(arguments: ["bundle", "--file=\(brewfile.path)"])
+
+        #expect(result.exitStatus == EXIT_SUCCESS)
+        #expect(result.standardOutput.contains("Using fixture-lib"))
+        #expect(await client.requests() == [BrewMDMLocalHomebrewRequest(action: .upgrade, operand: "fixture-tool")].compactMap { $0 })
+    }
+
     @Test("an outcome that would refuse every entry stops the bundle")
     func stopsOnUnrecoverableOutcome() async throws {
         let brewfile = try BrewfileScratch("brew \"fixture-first\"\nbrew \"fixture-second\"\n")
@@ -77,4 +111,21 @@ struct BrewMDMBrewfileTests {
         }
         #expect(await client.requests().isEmpty)
     }
+}
+
+/// Both formulae are outdated until one upgrade runs, which brings both current.
+private actor RefreshingBundleClientFixture: BrewMDMDaemonLocalHomebrewRequesting, BrewMDMDaemonLocalHomebrewReadRequesting {
+    private var recorded: [BrewMDMLocalHomebrewRequest] = []
+
+    func localHomebrew(_ request: BrewMDMLocalHomebrewRequest) async throws -> BrewMDMLocalHomebrewOutcome {
+        recorded.append(request)
+        return .succeeded
+    }
+
+    func localHomebrewRead(_ request: BrewMDMLocalHomebrewRead) async throws -> BrewMDMLocalHomebrewReadResult {
+        let names = request.verb == .outdated && !recorded.isEmpty ? "" : "fixture-lib\nfixture-tool\n"
+        return .answered(output: Data(names.utf8), exitStatus: 0)
+    }
+
+    func requests() -> [BrewMDMLocalHomebrewRequest] { recorded }
 }

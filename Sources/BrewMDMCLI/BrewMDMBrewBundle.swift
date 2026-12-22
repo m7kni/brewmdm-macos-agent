@@ -64,23 +64,25 @@ enum BrewMDMBrewfile {
   }
 
   private static let stops: Set<String> = ["return", "exit", "abort", "raise", "next", "break"]
-  private static let openers: Set<String> = ["if", "unless", "case", "while", "until", "for", "begin", "def", "class", "module"]
 
   static func parse(_ text: String) -> [Item] {
     var items: [Item] = []
     var depth = 0
-    for statement in statements(text) {
+    reading: for statement in statements(text) {
       let code = statement.code
       let word = String(code.prefix { $0.isLetter || $0 == "_" })
-      if word == "end" {
-        depth = max(0, depth - 1)
+      switch shape(of: code) {
+      case .opens:
+        depth += 1
         continue
-      }
-      let opens = openers.contains(word) || matches(code, "=\\s*(if|unless|case|while|until|begin)\\b")
-        || matches(code, "\\bdo(\\s*\\|[^|]*\\|)?$")
-      if opens {
-        if !matches(code, "\\bend$") { depth += 1 }
+      case .closes where depth > 0:
+        depth -= 1
         continue
+      case .closes, .unknown:
+        items.append(.skipped("Skipped everything from line \(statement.line): its Ruby cannot be followed without running it."))
+        break reading
+      case .plain:
+        break
       }
       if stops.contains(word) {
         items.append(.skipped("Skipped everything from line \(statement.line): the Brewfile may stop there."))
@@ -100,6 +102,43 @@ enum BrewMDMBrewfile {
       }
     }
     return items
+  }
+
+  /// What a statement does to Ruby block nesting. `unknown` covers every form
+  /// whose nesting cannot be told from the line, so that nothing after it is
+  /// taken to be outside a condition.
+  private enum Shape {
+    case plain, opens, closes, unknown
+  }
+
+  private static func shape(of code: String) -> Shape {
+    let bare = withoutStrings(code)
+    // An unfinished string or a heredoc hides where the code resumes.
+    guard bare.filter({ $0 == "\"" || $0 == "'" }).count.isMultiple(of: 2),
+      !matches(bare, "<<([~-][\"'A-Za-z_]|[\"'A-Z_])")
+    else { return .unknown }
+    // These four also follow a statement as a condition, which opens nothing.
+    let conditionals = count(
+      bare, "(\\A|[=;(\\[{|&,:<>+*/-]|\\b(and|or|not|then|else|do))\\s*(?<![.:\\w])(if|unless|while|until|for)(?![\\w:?!])"
+    )
+    let blocks = count(bare, "(?<![.:\\w$@])(begin|case|def|class|module)(?![\\w:?!])")
+    var dos = count(bare, "(?<![.:\\w$@])do(?![\\w:?!])")
+    // `while x do` is one block, not two.
+    if matches(bare, "\\A(while|until|for)\\b") { dos = max(0, dos - 1) }
+    let opens = conditionals + blocks + dos
+    let ends = count(bare, "(?<![.:\\w$@])end(?![\\w:?!])")
+    if opens == 0, ends == 0 { return .plain }
+    if code == "end" { return .closes }
+    if opens == 1, ends == 0, !bare.contains(";"), dos == 0 || matches(bare, "\\bdo(\\s*\\|[^|]*\\|)?$") {
+      return .opens
+    }
+    // A block that closes on its own line.
+    return opens == ends && !bare.hasPrefix("end") && matches(bare, "\\bend$") ? .plain : .unknown
+  }
+
+  private static func count(_ value: String, _ pattern: String) -> Int {
+    guard let expression = try? NSRegularExpression(pattern: pattern) else { return 0 }
+    return expression.numberOfMatches(in: value, range: NSRange(value.startIndex..., in: value))
   }
 
   private struct Statement {
@@ -223,10 +262,16 @@ extension BrewMDMLocalBrewCLI {
       case .failure(let refusal): return refusal.result
       }
     }
-    return await apply(items, installed: installed)
+    return await apply(items, installed: installed, upgrade: upgrade)
   }
 
-  private func apply(_ items: [BrewMDMBrewfile.Item], installed: BrewBundleInstalled) async -> BrewMDMEnrollmentStatusCLIResult {
+  private func apply(
+    _ items: [BrewMDMBrewfile.Item],
+    installed: BrewBundleInstalled,
+    upgrade: Bool
+  ) async -> BrewMDMEnrollmentStatusCLIResult {
+    var installed = installed
+    var changed = false
     var output = ""
     var failures = 0
     for item in items {
@@ -234,6 +279,12 @@ extension BrewMDMLocalBrewCLI {
       case .skipped(let reason):
         output += reason + "\n"
       case .entry(let entry):
+        // An earlier step may have installed or upgraded this formula as a
+        // dependency; upgrading it again would be refused as not outdated.
+        if changed, entry.type == "brew" {
+          await refresh(&installed, upgrade: upgrade)
+          changed = false
+        }
         let step = Self.step(for: entry, installed: installed)
         switch step {
         case .report(let line):
@@ -243,6 +294,7 @@ extension BrewMDMLocalBrewCLI {
           output += "\(entry.name): \(BrewMDMLocalBrewCommand.managedPrefix) \(reason)\n"
         case .send(let request):
           let outcome = (try? await client.localHomebrew(request)) ?? .unavailable
+          changed = true
           let message = BrewMDMLocalBrewCommand.message(for: outcome, request: request)
           guard outcome != .succeeded else {
             output += message
@@ -262,6 +314,13 @@ extension BrewMDMLocalBrewCLI {
     }
     output += failures == 0 ? "brew bundle complete.\n" : "brew bundle finished; entries not installed: \(failures).\n"
     return BrewMDMEnrollmentStatusCLIResult(standardOutput: output, exitStatus: failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE)
+  }
+
+  /// A read that fails keeps the earlier answer: the daemon still decides each
+  /// request on the state it finds.
+  private func refresh(_ installed: inout BrewBundleInstalled, upgrade: Bool) async {
+    if case .success(let found) = await names(.list, ["--formula", "--full-name"]) { installed.formulae = found }
+    if upgrade, case .success(let found) = await names(.outdated, ["--formula", "--quiet"]) { installed.outdated = found }
   }
 
   private enum BundleStep {
