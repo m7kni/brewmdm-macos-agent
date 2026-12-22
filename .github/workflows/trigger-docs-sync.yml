@@ -8,6 +8,8 @@ on:
       - "docs.toml"
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: docs-sync-${{ github.repository }}
   cancel-in-progress: true

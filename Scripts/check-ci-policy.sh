@@ -164,13 +164,18 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '            cache_root=$ZOOMIES_CACHE_DIR' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            cache_root=$HOME' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          scratch_path="$cache_root/.brewmdm-swiftpm/$trust_namespace/$cache_slot/$BREWMDM_BUILD_VARIANT/$manifest_hash"' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '            --scratch-path "$SWIFTPM_SCRATCH_PATH" \' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '            --disable-dependency-cache \' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '              --scratch-path "$SWIFTPM_SCRATCH_PATH" \' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '              --disable-dependency-cache \' "$workflow")" -eq 1 || fail
+    # A repeated proof is bounded, and one failed run fails the job.
+    test "$(grep -Fxc '          if [[ ! "$INPUT_REPEAT" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          for ((run = 1; run <= RUN_REPEAT; run++)); do' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc '|| { echo "::error::Run $run of $RUN_REPEAT failed"; exit 1; }' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc "    timeout-minutes: \${{ inputs.repeat == '1' && 25 || 90 }}" "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          export BREWMDM_PROTOCOL_ROOT="$protocol_root"' "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'git -C "$PROTOCOL_CLONE" cat-file -e "${target_protocol_rev}^{commit}"' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            vectors_dir="$RUNNER_TEMP/protocol-vectors"' "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'swift test executed 0 tests' "$workflow")" -eq 1 || fail
-    test "$(grep -Ec '^[[:space:]]*(BREWMDM_BUILD_VARIANT|INPUT_REF|INPUT_RUN_PATTERN|INPUT_VARIANT|ref|RUN_PATTERN): \$\{\{ inputs\.' "$workflow")" -eq "$(grep -Fc '${{ inputs.' "$workflow")" || fail
+    test "$(grep -Ec '^[[:space:]]*(BREWMDM_BUILD_VARIANT|INPUT_REF|INPUT_REPEAT|INPUT_RUN_PATTERN|INPUT_VARIANT|ref|RUN_PATTERN|RUN_REPEAT|timeout-minutes): \$\{\{ inputs\.' "$workflow")" -eq "$(grep -Fc '${{ inputs.' "$workflow")" || fail
     reclaim_line=$(grep -nF '        run: just reclaim-disk' "$workflow" | head -n 1 | cut -d: -f1)
     protocol_line=$(grep -nF '      - name: Check out private protocol dependency' "$workflow" | head -n 1 | cut -d: -f1)
     test -n "$reclaim_line" && test -n "$protocol_line" && test "$reclaim_line" -lt "$protocol_line" || fail
@@ -232,7 +237,9 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '    branches: [main]' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '  workflow_dispatch:' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "    if: github.repository == 'm7kni/brewmdm-macos-agent'" "$workflow")" -eq 1 || fail
-    test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]*permissions:' "$workflow")" -eq 2 || fail
+    test "$(grep -Fxc 'permissions: {}' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '      contents: read' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '      id-token: write' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 1 || fail

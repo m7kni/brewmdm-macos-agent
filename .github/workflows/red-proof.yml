@@ -22,6 +22,11 @@ on:
         options:
           - test
           - production
+      repeat:
+        description: Times to run the tests in this job, 1 to 50. Every run must pass.
+        required: false
+        type: number
+        default: 1
 
 permissions: {}
 
@@ -33,7 +38,8 @@ jobs:
   red-proof:
     name: Focused Swift tests
     runs-on: macos-pool
-    timeout-minutes: 25
+    # Fifty runs of a slow test target take about 45 minutes.
+    timeout-minutes: ${{ inputs.repeat == '1' && 25 || 90 }}
     permissions:
       contents: read
     env:
@@ -45,6 +51,7 @@ jobs:
           INPUT_REF: ${{ inputs.ref }}
           INPUT_RUN_PATTERN: ${{ inputs.run_pattern }}
           INPUT_VARIANT: ${{ inputs.variant || 'test' }}
+          INPUT_REPEAT: ${{ inputs.repeat }}
         run: |
           set -euo pipefail
           if [[ ! "$INPUT_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$INPUT_REF" == *..* ]] || [[ "$INPUT_REF" == */ ]]; then
@@ -62,6 +69,10 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ ! "$INPUT_REPEAT" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "::error::Invalid repeat: must be a whole number from 1 to 50"
+            exit 1
+          fi
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,6 +199,7 @@ jobs:
           PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
           RUN_PATTERN: ${{ inputs.run_pattern }}
+          RUN_REPEAT: ${{ inputs.repeat }}
         run: |
           set -euo pipefail
           log="$(mktemp "${TMPDIR:-/tmp}/brewmdm-red-proof.XXXXXX")"
@@ -249,15 +261,17 @@ jobs:
           fi
           export BREWMDM_PROTOCOL_ROOT="$protocol_root"
 
-          set +e
-          Scripts/run-swift-test-with-progress.sh swift test --no-parallel \
-            --filter "$RUN_PATTERN" \
-            --scratch-path "$SWIFTPM_SCRATCH_PATH" \
-            --disable-dependency-cache \
-            2>&1 | tee "$log"
-          test_status=${PIPESTATUS[0]}
-          set -e
-          python3 -I - "$log" "$test_status" <<'PY'
+          for ((run = 1; run <= RUN_REPEAT; run++)); do
+            echo "Run $run of $RUN_REPEAT"
+            set +e
+            Scripts/run-swift-test-with-progress.sh swift test --no-parallel \
+              --filter "$RUN_PATTERN" \
+              --scratch-path "$SWIFTPM_SCRATCH_PATH" \
+              --disable-dependency-cache \
+              2>&1 | tee "$log"
+            test_status=${PIPESTATUS[0]}
+            set -e
+            python3 -I - "$log" "$test_status" <<'PY' || { echo "::error::Run $run of $RUN_REPEAT failed"; exit 1; }
           import re
           import sys
           from pathlib import Path
@@ -288,3 +302,5 @@ jobs:
               sys.exit(test_status)
           sys.exit(test_status)
           PY
+          done
+          echo "All $RUN_REPEAT runs passed"

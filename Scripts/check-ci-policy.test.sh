@@ -552,6 +552,18 @@ cp "$red_proof" "$temporary_root/red-proof.yml"
 perl -0pi -e 's/      contents: read/      contents: write/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-write-permission "$temporary_root/red-proof.yml"
 
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/\[1-4\]\[0-9\]\|50\)/[1-9][0-9]+)/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-unbounded-repeat "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/ \|\| \{ echo "::error::Run [^}]*\}/ || true/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-ignores-a-failed-run "$temporary_root/red-proof.yml"
+
+cp "$red_proof" "$temporary_root/red-proof.yml"
+perl -0pi -e 's/run <= RUN_REPEAT/run <= 1/' "$temporary_root/red-proof.yml"
+expect_failure red-proof-does-not-repeat "$temporary_root/red-proof.yml"
+
 # The docs sync job holds an OIDC token: no pull request trigger, no repository code.
 docs_sync="$repo_root/.github/workflows/trigger-docs-sync.yml"
 cp "$docs_sync" "$temporary_root/docs-sync.yml"
@@ -569,6 +581,10 @@ expect_failure docs-sync-runs-a-script "$temporary_root/docs-sync.yml"
 cp "$docs_sync" "$temporary_root/docs-sync.yml"
 perl -0pi -e 's/(broker-token)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' "$temporary_root/docs-sync.yml"
 expect_failure docs-sync-floating-action "$temporary_root/docs-sync.yml"
+
+cp "$docs_sync" "$temporary_root/docs-sync.yml"
+perl -0pi -e 's/^permissions: \{\}\n\n//m' "$temporary_root/docs-sync.yml"
+expect_failure docs-sync-without-top-level-permissions "$temporary_root/docs-sync.yml"
 
 # Exercise the qualification fence on inert copies. No test runs the proof.
 (
