@@ -265,15 +265,12 @@ public struct DeviceSessionClient: DeviceSessionAcquiring, Sendable {
   private func httpFailure(
     _ response: AgentHTTPResponse
   ) -> DeviceSessionAcquisitionError {
-    switch response.statusCode {
-    case 429, 503:
-      .retryable(retryAfter: DeviceSessionRetryAfter(
-        headerValue: response.retryAfter,
-        now: now()
-      ))
-    default:
-      .terminal
-    }
+    // A retry starts again from a new challenge, so it never resends a used proof.
+    guard response.isTemporarilyUnavailable else { return .terminal }
+    return .retryable(retryAfter: DeviceSessionRetryAfter(
+      headerValue: response.retryAfter,
+      now: now()
+    ))
   }
 
   private func sessionHTTPFailure(

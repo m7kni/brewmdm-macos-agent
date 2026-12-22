@@ -235,6 +235,14 @@ public struct AgentHTTPResponse: Equatable, Sendable {
   // Populated only for a successful effective-policy response.
   package let policyDelivery: PolicyDeliveryMetadata
 
+  /// The server, or a load balancer in front of it, could not serve the request.
+  /// After a 502 or 504 the server may still have acted on it, so use this only
+  /// where a repeat is safe.
+  var isServerUnavailable: Bool { [502, 503, 504].contains(statusCode) }
+
+  /// As `isServerUnavailable`, or the server asked the agent to slow down.
+  var isTemporarilyUnavailable: Bool { statusCode == 429 || isServerUnavailable }
+
   public init(
     statusCode: Int,
     retryAfter: String?,

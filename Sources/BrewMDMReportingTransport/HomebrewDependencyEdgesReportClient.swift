@@ -59,7 +59,9 @@ public struct HomebrewDependencyEdgesReportClient: Sendable {
     do {
       let credential = try await sessionAcquirer.acquireSession()
       let response = try await transport.dependencyEdges(body: body, credential: credential)
-      switch response.statusCode { case 200: return; case 429, 503: throw HomebrewDependencyEdgesReportError.unavailable; default: throw HomebrewDependencyEdgesReportError.terminal }
+      if response.statusCode == 200 { return }
+      throw response.isTemporarilyUnavailable
+        ? HomebrewDependencyEdgesReportError.unavailable : HomebrewDependencyEdgesReportError.terminal
     } catch is CancellationError { throw HomebrewDependencyEdgesReportError.cancelled }
     catch let error as HomebrewDependencyEdgesReportError { throw error }
     catch { throw HomebrewDependencyEdgesReportError.unavailable }

@@ -84,7 +84,7 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
       if response.statusCode == 404, approvalOrigin?.isSeparate(from: origin) == true {
         throw EnrollmentTransportError.splitOriginInteractiveClaimNotFound
       }
-      if [429, 503].contains(response.statusCode) {
+      if response.isTemporarilyUnavailable {
         throw EnrollmentTransportError.retryable(.preapproval)
       }
       guard response.statusCode == 201 else {
@@ -325,7 +325,11 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         claimID: claim.claimId,
         claimSecret: claim.claimSecret
       )
-      if [429, 503].contains(response.statusCode) {
+      // Only a recorded pre-authorised proof is replayed. The server refuses a second
+      // interactive proof, so a 502 or 504, which may follow a commit, ends this claim.
+      let mayRepeat = transitionRecorder == nil
+        ? [429, 503].contains(response.statusCode) : response.isTemporarilyUnavailable
+      if mayRepeat {
         phase = .awaitingPreapproval(claim)
         throw EnrollmentTransportError.retryable(.preapproval)
       }
@@ -337,6 +341,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       resumeProofBody = nil
       phase = .awaitingCompletion(claim)
     } catch let error as EnrollmentTransportError {
+      // A failure before dispatch, such as a proof key that is not the claim's key, ends the claim.
+      if case .preapprovalInFlight = phase { phase = .terminal }
       throw error
     } catch let error as EnrollmentHTTPTransportError {
       switch error {
@@ -508,7 +514,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       throw EnrollmentTransportError.terminal
     }
 
-    if [429, 503].contains(challengeResponse.statusCode) {
+    if challengeResponse.isTemporarilyUnavailable {
       phase = .awaitingCompletion(claim)
       throw EnrollmentTransportError.retryable(.completion)
     }
@@ -615,7 +621,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       throw EnrollmentTransportError.terminal
     }
 
-    if [429, 503].contains(response.statusCode) {
+    if response.isTemporarilyUnavailable {
       phase = .completionRetryable(claim, replay)
       throw EnrollmentTransportError.retryable(.completion)
     }

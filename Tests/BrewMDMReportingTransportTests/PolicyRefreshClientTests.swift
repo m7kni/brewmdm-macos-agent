@@ -659,12 +659,12 @@ struct PolicyRefreshClientTests {
     }
   }
 
-  @Test("temporarily unavailable bootstrap preserves the enrollment-session retry path")
-  func unavailableBootstrapCanRetry() async throws {
+  @Test("temporarily unavailable bootstrap preserves the enrollment-session retry path", arguments: [502, 503, 504])
+  func unavailableBootstrapCanRetry(_ status: Int) async throws {
     let fixture = try PolicyTestFixture()
     let sessions = PolicyTestSessions()
     let transport = PolicyTestTransport(
-      bootstrapResponse: AgentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+      bootstrapResponse: AgentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
     )
     let client = PolicyRefreshClient(
       sessionAcquirer: sessions,
@@ -679,8 +679,9 @@ struct PolicyRefreshClientTests {
     #expect(await transport.requests == ["bootstrap"])
   }
 
-  @Test("missing initial effective policy is an explicit empty desired state after trust bootstrap")
-  func missingInitialEffectivePolicyConvergesToNoAssignedPolicy() async throws {
+  @Test("a missing initial effective policy is an empty desired state and an unreachable one is retryable", arguments: [404, 502, 503, 504])
+  func missingInitialEffectivePolicyConvergesToNoAssignedPolicy(_ status: Int) async throws {
+    let expected: PolicyRefreshError = status == 404 ? .noPolicyAssigned : .unavailable
     let fixture = try PolicyTestFixture()
     let sessions = PolicyTestSessions()
     let transport = PolicyTestTransport(
@@ -689,7 +690,7 @@ struct PolicyRefreshClientTests {
         retryAfter: nil,
         body: try JSONEncoder().encode(fixture.bootstrap)
       ),
-      effectiveResponse: AgentHTTPResponse(statusCode: 404, retryAfter: nil, body: Data())
+      effectiveResponse: AgentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
     )
     let client = PolicyRefreshClient(
       sessionAcquirer: sessions,
@@ -701,7 +702,7 @@ struct PolicyRefreshClientTests {
       _ = try await client.refresh(authority: fixture.authority)
       Issue.record("expected no assigned policy result")
     } catch let error as PolicyRefreshError {
-      #expect(error == .noPolicyAssigned)
+      #expect(error == expected)
     } catch {
       Issue.record("unexpected policy refresh error: \(error)")
     }

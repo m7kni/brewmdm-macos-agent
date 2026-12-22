@@ -422,16 +422,20 @@ enum HTTPStage: Equatable, Sendable {
 enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
   case challenge429
   case challenge503
+  case challenge502
+  case challenge504
   case challenge401
   case session401
   case session429
   case session503
+  case session502
+  case session504
   case session409
 
   var stage: HTTPStage {
     switch self {
-    case .challenge429, .challenge503, .challenge401: .challenge
-    case .session401, .session429, .session503, .session409: .session
+    case .challenge429, .challenge503, .challenge502, .challenge504, .challenge401: .challenge
+    case .session401, .session429, .session503, .session502, .session504, .session409: .session
     }
   }
 
@@ -439,6 +443,8 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
     switch self {
     case .challenge429, .session429: 429
     case .challenge503, .session503: 503
+    case .challenge502, .session502: 502
+    case .challenge504, .session504: 504
     case .challenge401, .session401: 401
     case .session409: 409
     }
@@ -448,6 +454,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
     switch self {
     case .challenge429, .session429: "120"
     case .challenge503, .session503: "Mon, 03 Aug 2026 08:10:00 GMT"
+    case .challenge502, .challenge504, .session502, .session504: nil
     case .challenge401, .session401, .session409: "must-not-escape-terminal"
     }
   }
@@ -460,6 +467,7 @@ enum HTTPStatusFailure: CaseIterable, CustomTestStringConvertible, Sendable {
       switch statusCode {
       case 429: .retryable(retryAfter: DeviceSessionRetryAfter(delaySeconds: 120))
       case 503: .retryable(retryAfter: DeviceSessionRetryAfter(delaySeconds: 600))
+      case 502, 504: .retryable(retryAfter: nil)
       default: .terminal
       }
     }
