@@ -212,7 +212,7 @@ public actor AppObservationReportClient {
                 cursor = nextAfter
             case 404:
                 return .routeUnavailable
-            case 429, 503:
+            case _ where response.isTemporarilyUnavailable:
                 return .unavailable
             default:
                 throw AppObservationReportError.invalidScopeResponse
@@ -289,7 +289,7 @@ public actor AppObservationReportClient {
                     scopesSkippedClockSkew: skippedClockSkew,
                     receiptsRejected: rejected
                 )
-            case 429, 503:
+            case _ where response.isTemporarilyUnavailable:
                 return AppObservationReportPassSummary(
                     disposition: .unavailable,
                     scopesFetched: scopes.count,

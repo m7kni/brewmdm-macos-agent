@@ -110,13 +110,13 @@ public struct HomebrewInventoryReportClient: Sendable {
                         }
                         sawUnauthorized = true
                         break
-                    case 429 where uploadAttempts < 5, 503 where uploadAttempts < 5:
+                    case _ where response.isTemporarilyUnavailable && uploadAttempts < 5:
                         try await sleepBeforeRetry(
                             ordinal: uploadAttempts,
                             retryAfter: response.retryAfter
                         )
                         continue
-                    case 429, 503:
+                    case _ where response.isTemporarilyUnavailable:
                         throw HomebrewInventoryReportError.unavailable
                     default:
                         throw HomebrewInventoryReportError.terminal

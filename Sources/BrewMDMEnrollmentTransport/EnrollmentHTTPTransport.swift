@@ -49,6 +49,11 @@ struct EnrollmentHTTPResponse: Equatable, Sendable {
   let statusCode: Int
   let retryAfter: String?
   let body: Data
+
+  /// The server, or a load balancer in front of it, could not serve the request now.
+  /// After a 502 or 504 the server may still have acted on it, so use this only
+  /// where a repeat is safe.
+  var isTemporarilyUnavailable: Bool { [429, 502, 503, 504].contains(statusCode) }
 }
 
 enum EnrollmentHTTPTransportError: Error, Equatable, Sendable,

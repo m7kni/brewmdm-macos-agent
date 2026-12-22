@@ -377,7 +377,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     if response.statusCode == 403, Self.isOpaqueRefusal(response.body) {
       throw EnrollmentTransportError.retryable(.preapproval)
     }
-    if [429, 503].contains(response.statusCode) {
+    if response.isTemporarilyUnavailable {
       throw EnrollmentTransportError.retryable(.preapproval)
     }
     guard response.statusCode == 200 || response.statusCode == 201 else {
@@ -403,7 +403,7 @@ public struct PreauthorisedDeviceEnrollmentClient: Sendable {
     ], options: [.sortedKeys, .withoutEscapingSlashes])
     _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     let response = try await transport.createClaim(body: body)
-    if [403, 429, 503].contains(response.statusCode) {
+    if response.statusCode == 403 || response.isTemporarilyUnavailable {
       // Do not use a public refusal to release any one-use binding.
       throw EnrollmentTransportError.retryable(.preapproval)
     }

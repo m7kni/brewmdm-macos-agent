@@ -85,7 +85,7 @@ public struct DeviceFactsReportClient: Sendable {
       case 401 where !rejectedCredential && attempt == 0:
         rejectedCredential = true
         await sessionAcquirer.invalidateSession(rejectedCredential: credential)
-      case 429, 503:
+      case _ where response.isTemporarilyUnavailable:
         throw DeviceFactsReportError.unavailable
       default:
         throw DeviceFactsReportError.terminal
