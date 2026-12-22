@@ -66,8 +66,8 @@ fi
 "$checker" "$workflow" "$packager" "$preinstall"
 
 # Execute the workflow's reachability step as Bash sees it, before any checkout
-# is available. It is the fourth step: the three before it join the tailnet, drop
-# its routes and name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
+# is available. It is the fifth step: the four before it mask the route, join the
+# tailnet, drop its routes and name OpenBao, need a real hosted Mac and are pinned whole by the checker. Run
 # no other workflow code. Model GitHub's default success gate with a marker in
 # place of all downstream signing work; cleanup can still run on GitHub.
 # Reject step metadata that would invalidate that model.
@@ -111,15 +111,16 @@ extract_release_preflight() {
     exit_now { next }
     package_job && /^    steps:$/ { steps = 1; next }
     !steps { next }
-    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 4 && run) print substr($0, 11); next }
+    block && (/^          / || /^$/) { cur = cur $0 "\n"; if (step == 5 && run) print substr($0, 11); next }
     { block = 0 }
     /^ *#/ { cur = cur $0 "\n"; next }
     /^      - name: [A-Za-z]/ {
         flush(); step++; run = 0; mapping = 0
-        if (step == 1 && $0 != "      - name: Join the tailnet as a short-lived node") bad = 1
-        if (step == 2 && $0 != "      - name: Drop tailnet routes and DNS") bad = 1
-        if (step == 3 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
-        if (step == 4 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
+        if (step == 1 && $0 != "      - name: Mask the private route") bad = 1
+        if (step == 2 && $0 != "      - name: Join the tailnet as a short-lived node") bad = 1
+        if (step == 3 && $0 != "      - name: Drop tailnet routes and DNS") bad = 1
+        if (step == 4 && $0 != "      - name: Name OpenBao in the hosts file") bad = 1
+        if (step == 5 && $0 != "      - name: Preflight OpenBao reachability") bad = 1
         cur = $0 "\n"; next
     }
     /^        (env|with):$/ { mapping = 1; cur = cur $0 "\n"; next }
@@ -139,12 +140,12 @@ extract_release_preflight() {
                      $0 != "        if: inputs.build_variant == " q "test" q) bad = 1
         }
         if ($0 ~ /^        shell:/ && $0 != "        shell: bash") bad = 1
-        if (step == 4 && $0 == "        shell: bash") bash_shell = 1
+        if (step == 5 && $0 == "        shell: bash") bash_shell = 1
         cur = cur $0 "\n"; next
     }
     /^        run: [^|>!&*"]/ && substr($0, 14, 1) != q {
         mapping = 0
-        if (step == 4) bad = 1
+        if (step == 5) bad = 1
         cur = cur $0 "\n"; next
     }
     /^        run: \|$/ {
@@ -153,7 +154,7 @@ extract_release_preflight() {
     }
     /^$/ { cur = cur $0 "\n"; next }
     { bad = 1 }
-    END { flush(); if (bad || !bash_shell || !run || step < 5 || cleanups != 1) exit 1 }
+    END { flush(); if (bad || !bash_shell || !run || step < 6 || cleanups != 1) exit 1 }
 ' "$1"
 }
 scan() { extract_release_preflight "$1" "$temporary_root/scan-cleanup.out"; }
@@ -252,6 +253,7 @@ if (
     # The deadline applies to the real step body, not a separate fixture script.
     exec perl -e 'alarm 60; exec @ARGV or die "exec preflight: $!"' \
         env -i HOME="$temporary_root" PATH="$temporary_root/probe-bin" RUNNER_NAME=synthetic-signing-slot \
+        BAO_ADDR=https://openbao.example.test \
         "$preflight_shell" --noprofile --norc -e -o pipefail preflight.bash
 ) >"$temporary_root/preflight.log" 2>&1; then
     touch "$temporary_root/signing-started"
@@ -262,13 +264,67 @@ if [ -e "$temporary_root/signing-started" ]; then
     echo 'release preflight let downstream signing work start after an unreachable probe' >&2
     exit 1
 fi
-if [ "$preflight_status" -ne 1 ] || [ ! -s "$temporary_root/probed-host" ] ||
+if [ "$preflight_status" -ne 1 ] || [ "$(cat "$temporary_root/probed-host")" != openbao.example.test ] ||
     ! grep -Fq "cause=unreachable-host runner=synthetic-signing-slot host=$(cat "$temporary_root/probed-host") curl_exit=7" \
         "$temporary_root/preflight.log"; then
     echo "expected the unreachable release preflight to fail with runner and host (exit $preflight_status)" >&2
     exit 1
 fi
 printf '%s\n' 'release preflight: failed within 60s, named synthetic-signing-slot and the probed host, and did not start downstream signing'
+
+# Run the mask and hosts steps of each job with inert commands. A public log must
+# show the OpenBao host, the tailnet name and the resolved address only as mask
+# commands. The first two come before the join, because the tailscale action
+# prints the tailnet name on macOS. A missing or odd address must stop the job.
+mkdir "$temporary_root/hosts-bin"
+cat >"$temporary_root/hosts-bin/sudo" <<'EOF'
+#!/bin/sh
+if [ "$1" = tee ]; then
+    while read -r line; do printf '%s\n' "$line" >> "$HOME/hosts-entry"; done
+fi
+EOF
+cat >"$temporary_root/hosts-bin/tailscale" <<'EOF'
+#!/bin/sh
+printf '192.0.2.10\n'
+EOF
+chmod +x "$temporary_root/hosts-bin/sudo" "$temporary_root/hosts-bin/tailscale"
+run_step() {
+    /usr/bin/awk -v job="  $1:" -v name="      - name: $2" '
+        $0 == job { on = 1; next }
+        on && /^  [^ #]/ { exit }
+        on && $0 == name { step = 1; next }
+        step && /^$/ { exit }
+        step && /^        run: \|$/ { run = 1; next }
+        run { print substr($0, 11) }
+    ' "$workflow" >"$temporary_root/step.bash"
+    test -s "$temporary_root/step.bash" || return 2
+    env -i HOME="$temporary_root" PATH="$temporary_root/hosts-bin" BAO_ADDR="$3" \
+        "$preflight_shell" --noprofile --norc -e -o pipefail "$temporary_root/step.bash" \
+        </dev/null >"$temporary_root/step.log" 2>&1
+}
+for job in package production-signing-preflight; do
+    if ! run_step "$job" 'Mask the private route' https://openbao.example.test ||
+        [ "$(cat "$temporary_root/step.log")" != '::add-mask::openbao.example.test
+::add-mask::example.test' ]; then
+        echo "release job $job does not mask the OpenBao host and the tailnet name" >&2
+        exit 1
+    fi
+    for address in '' http://openbao.example.test https://openbao 'https://openbao.example.test/v1' 'https://a b.test'; do
+        if run_step "$job" 'Mask the private route' "$address" ||
+            ! grep -Fq 'secret BAO_ADDR is missing' "$temporary_root/step.log"; then
+            echo "release job $job accepted a bad OpenBao address" >&2
+            exit 1
+        fi
+    done
+    rm -f -- "$temporary_root/hosts-entry"
+    if ! run_step "$job" 'Name OpenBao in the hosts file' https://openbao.example.test ||
+        [ "$(cat "$temporary_root/step.log")" != '::add-mask::192.0.2.10' ] ||
+        [ "$(cat "$temporary_root/hosts-entry")" != '192.0.2.10 openbao.example.test' ]; then
+        echo "release job $job does not mask the OpenBao address or name the host" >&2
+        exit 1
+    fi
+done
+printf '%s\n' 'release private route: masked before the join, and a missing address is refused'
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
@@ -340,6 +396,28 @@ perl -0pi -e \
     's/^        run: \|$/        env:\n          BREWMDM_NOTARY_KEY_ID: \$\{\{ secrets.BREWMDM_NOTARY_KEY_ID \}\}\n        run: |/m' \
     "$temporary_root/workflow.yml"
 expect_failure reintroduced-repository-secret "$temporary_root/workflow.yml" "$packager"
+
+# A public log prints a variable, an input's default and a literal. Moving the
+# private route back into one of them, dropping a mask, or going back to an
+# action that prints the route must fail.
+for mutation in \
+    's/secrets\.BREWMDM_SIGNING_TS_CLIENT_ID/vars.BREWMDM_SIGNING_TS_CLIENT_ID/' \
+    's/secrets\.BREWMDM_SIGNING_TS_AUDIENCE/vars.BREWMDM_SIGNING_TS_AUDIENCE/' \
+    's/(production-signing-preflight:\n.*?)secrets\.BREWMDM_SIGNING_TS_CLIENT_ID/$1vars.BREWMDM_SIGNING_TS_CLIENT_ID/s' \
+    's/secrets\.BAO_ADDR/vars.BAO_ADDR/' \
+    's/bao-addr: .*/bao-addr: https:\/\/openbao.example.test/' \
+    's/^          bao-addr: .*\n//m' \
+    's/^          echo "::add-mask::\$openbao_host"\n//m' \
+    's/^          echo "::add-mask::\$\{openbao_host#\*\.\}"\n//m' \
+    's{(      - name: Mask the private route\n.*?)(      - name: Join the tailnet as a short-lived node\n.*?)(?=      - name: Drop tailnet)}{$2$1}s' \
+    's{(production-signing-preflight:\n.*?)      - name: Mask the private route\n.*?(?=      - name: Join the tailnet)}{$1}s' \
+    's/^          echo "::add-mask::\$openbao_ip"\n//m' \
+    's/bao-secret\@[0-9a-f]{40}/bao-secret\@06d6727487515cd6628e01696af6f886f1421e04/' \
+    's/broker-token\@[0-9a-f]{40}/broker-token\@372c8826a51ed14dd372725bb7fbe61ccb594250/'
+do
+    perl -0pe "$mutation" "$workflow" > "$temporary_root/workflow.yml"
+    expect_failure private-route-in-public-log "$temporary_root/workflow.yml" "$packager"
+done
 
 # The OpenBao roles bind runner_environment=github-hosted and the
 # release-signing environment. Drifting back to the self-hosted signing pool,
@@ -424,7 +502,7 @@ perl -0pi -e 's{      - name: Preflight OpenBao reachability\n.*?(?=      - name
 expect_failure first-step-body-not-late-match "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
-perl -0pi -e 's/openbao\.saga-turtle\.ts\.net/other.example/g' "$temporary_root/workflow.yml"
+perl -0pi -e 's/openbao_host=\$\{BAO_ADDR#https:\/\/\}/openbao_host=other.example/g' "$temporary_root/workflow.yml"
 expect_failure preflight-host "$temporary_root/workflow.yml" "$packager"
 
 cp "$workflow" "$temporary_root/workflow.yml"
