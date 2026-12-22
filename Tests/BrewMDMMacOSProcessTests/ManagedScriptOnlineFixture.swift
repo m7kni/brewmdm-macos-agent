@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import CryptoKit
 import Foundation
+import Testing
 
 /// A harmless administrator assignment, or attribute assignment, under the
 /// fixture store's ephemeral policy key.
@@ -37,5 +38,40 @@ enum ManagedScriptOnlineFixture {
         )
         value.signatures = [EffectivePolicySignatureV2(epoch: 7, signature: signature)]
         return try EffectivePolicyProtocolV11.encode(value, capabilities: ScriptAuthorityV3.readerSet)
+    }
+
+    /// Changes the entries of a response and signs the result again with the
+    /// trusted key. The protocol encoder refuses to build a malformed entry, so
+    /// this builds one from the JSON. Its digest, length and signature are
+    /// right, which leaves the entries as the only reason to refuse it.
+    static func resigned(
+        _ response: Data, key: P256.Signing.PrivateKey, changing change: (inout [[String: Any]]) -> Void
+    ) throws -> Data {
+        let original = try EffectivePolicyProtocolV11.decode(response, capabilities: ScriptAuthorityV3.readerSet)
+        var input = try EffectivePolicyProtocolV11.signingInput(original, capabilities: ScriptAuthorityV3.readerSet)
+        let originalDigest = Data(SHA256.hash(data: try EffectivePolicyProtocolV11.canonicalPayload(original.payload)))
+
+        var envelope = try #require(JSONSerialization.jsonObject(with: response) as? [String: Any])
+        var payload = try #require(envelope["payload"] as? [String: Any])
+        var entries = try #require(payload["managedScripts"] as? [[String: Any]])
+        change(&entries)
+        payload["managedScripts"] = entries
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        let bytes = try JSONSerialization.data(withJSONObject: payload, options: options)
+        let digest = Data(SHA256.hash(data: bytes))
+
+        // The signed frame holds the payload digest and ends with its length.
+        let digestRange = try #require(input.range(of: originalDigest))
+        input.replaceSubrange(digestRange, with: digest)
+        let length = withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { Data($0) }
+        input.replaceSubrange((input.count - length.count)..<input.count, with: length)
+        let signature = try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+            EffectivePolicyProtocolV2.encodeCanonicalBase64URL(key.signature(for: input).rawRepresentation)
+        )
+        envelope["payload"] = payload
+        envelope["canonicalPayloadSha256"] = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(digest)
+        envelope["canonicalPayloadLength"] = bytes.count
+        envelope["signatures"] = [["epoch": 7, "signature": signature] as [String: Any]]
+        return try JSONSerialization.data(withJSONObject: envelope, options: options)
     }
 }
