@@ -118,6 +118,11 @@ is delivered and used the same way as a token for many. Scope delivery to those
 Macs only. The token allows a device to request enrolment, not to sign in
 without device proof.
 
+A claim that uses a token also carries the Mac's serial number and hardware
+UUID. The server uses them to refuse a token that it sent to a different Mac.
+A server that does not know these fields refuses the claim, so update every
+server before you install an agent that sends them.
+
 Configure each new Mac with a managed preference alone or with a configuration
 file. A Mac that has the file uses the file.
 

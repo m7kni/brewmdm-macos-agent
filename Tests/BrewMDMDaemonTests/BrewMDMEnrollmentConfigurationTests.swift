@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Darwin
 import Dispatch
@@ -271,6 +272,9 @@ struct BrewMDMEnrollmentConfigurationTests {
 
         #expect(client.origin.url.absoluteString == "https://brewmdm.uk")
         #expect(client.approvalOrigin == approvalOrigin)
+        #expect(client.macIdentity == EnrollmentMacIdentity(
+            serialNumber: platformSerialNumber(), hardwareUUID: platformHardwareUUID()
+        ))
     }
 
     @Test("uses the generated name and placement byte bounds")

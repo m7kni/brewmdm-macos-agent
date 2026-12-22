@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
+import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
@@ -160,6 +161,7 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
             let client = PreauthorisedDeviceEnrollmentClient(
                 origin: configuration.origin,
                 signingKey: signingKey,
+                macIdentity: Self.macIdentity(),
                 authorizer: ProductionBrewMDMPreauthorisedEnrollmentAuthorizer(logger: logger),
                 unixSeconds: Self.now,
                 idempotencyKey: { UUID().uuidString.lowercased() },
@@ -211,9 +213,15 @@ package struct ProductionBrewMDMEnrollmentStarter: BrewMDMEnrollmentStarting {
             origin: configuration.origin,
             approvalOrigin: configuration.approvalOrigin,
             signingKey: signingKey,
+            macIdentity: macIdentity(),
             unixSeconds: now,
             idempotencyKey: { UUID().uuidString.lowercased() }
         )
+    }
+
+    /// Read from the IORegistry, which needs no privilege.
+    static func macIdentity() -> EnrollmentMacIdentity? {
+        EnrollmentMacIdentity(serialNumber: platformSerialNumber(), hardwareUUID: platformHardwareUUID())
     }
 
     package func releasePreauthorisedBindingAfterTerminal() async throws {

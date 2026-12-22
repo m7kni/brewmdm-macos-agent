@@ -377,9 +377,15 @@ private func sysctlString(_ name: String) -> String? {
 }
 
 /// The serial number in the IORegistry platform expert entry, which needs no privilege to read.
-package func platformSerialNumber() -> String? {
+package func platformSerialNumber() -> String? { platformExpertString("IOPlatformSerialNumber") }
+
+/// The hardware UUID from the same entry. An Apple silicon Mac checks in to MDM with this value.
+/// Its DeviceInformation reply names the provisioning UDID instead.
+package func platformHardwareUUID() -> String? { platformExpertString("IOPlatformUUID") }
+
+private func platformExpertString(_ key: String) -> String? {
     let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
     guard service != 0 else { return nil }
     defer { IOObjectRelease(service) }
-    return IORegistryEntryCreateCFProperty(service, "IOPlatformSerialNumber" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+    return IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
 }

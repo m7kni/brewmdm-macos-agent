@@ -81,6 +81,14 @@ func macOSFactsSecurityStatusNeedsAnObservation() {
     #expect(DeviceFactsSecurityStatus.secureBoot("Reduced Security") == nil)
 }
 
+@Test("the platform hardware UUID is the one the kernel reports")
+func platformHardwareUUIDMatchesTheKernel() throws {
+    var bytes = [UInt8](repeating: 0, count: 16)
+    var wait = timespec(tv_sec: 1, tv_nsec: 0)
+    try #require(gethostuuid(&bytes, &wait) == 0)
+    #expect(platformHardwareUUID()?.uppercased() == NSUUID(uuidBytes: bytes).uuidString)
+}
+
 @Test("live device facts collector reads the macOS host")
 func liveDeviceFactsCollectorReadsHost() throws {
     // Some CI runners (notably the macOS jobs' VM, which cannot supply real
