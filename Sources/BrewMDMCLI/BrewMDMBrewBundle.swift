@@ -54,7 +54,7 @@ enum BrewMDMBrewfile {
   struct Entry: Equatable {
     let type: String
     let name: String
-    /// Option keys written after the name, such as `restart_service`.
+    /// Option keys written after the name, such as `restart_service:` or `:args =>`.
     let options: [String]
   }
 
@@ -113,10 +113,7 @@ enum BrewMDMBrewfile {
 
   private static func shape(of code: String) -> Shape {
     let bare = withoutStrings(code)
-    // An unfinished string or a heredoc hides where the code resumes.
-    guard bare.filter({ $0 == "\"" || $0 == "'" }).count.isMultiple(of: 2),
-      !matches(bare, "<<([~-][\"'A-Za-z_]|[\"'A-Z_])")
-    else { return .unknown }
+    if continuesBeyondLine(bare) { return .unknown }
     // These four also follow a statement as a condition, which opens nothing.
     let conditionals = count(
       bare, "(\\A|[=;(\\[{|&,:<>+*/-]|\\b(and|or|not|then|else|do))\\s*(?<![.:\\w])(if|unless|while|until|for)(?![\\w:?!])"
@@ -134,6 +131,17 @@ enum BrewMDMBrewfile {
     }
     // A block that closes on its own line.
     return opens == ends && !bare.hasPrefix("end") && matches(bare, "\\bend$") ? .plain : .unknown
+  }
+
+  /// A literal that may run onto later lines would have its contents read as
+  /// entries. A heredoc, a percent literal, an unfinished string, backtick or
+  /// regular expression and a continuation backslash all count, as does any
+  /// line that only looks like one.
+  private static func continuesBeyondLine(_ bare: String) -> Bool {
+    let rest = bare.replacingOccurrences(of: "\"\"", with: "")
+    return rest.contains("<<") || rest.contains("%") || rest.contains("\"") || rest.contains("'") || rest.hasSuffix("\\")
+      || !rest.filter({ $0 == "`" }).count.isMultiple(of: 2)
+      || !rest.filter({ $0 == "/" }).count.isMultiple(of: 2)
   }
 
   private static func count(_ value: String, _ pattern: String) -> Int {
@@ -212,10 +220,34 @@ enum BrewMDMBrewfile {
     let rest = Range(match.range(at: 4), in: code).map { withoutStrings(String(code[$0])) } ?? ""
     // A trailing condition or second statement changes what the line means.
     guard !matches(rest, "\\b(if|unless|while|until|and|or)\\b(?!:)|;|&&|\\|\\|") else { return nil }
-    let options = rest.split { !($0.isLetter || $0 == "_" || $0 == ":") }
-      .filter { $0.count > 1 && $0.hasSuffix(":") }
-      .map { String($0.dropLast()) }
+    let written = arguments(rest)
+    let options = written.compactMap(optionKey)
+    // A formula is only installed when every option can be named: an unread
+    // one could be `args` under another spelling.
+    guard String(code[type]) != "brew" || options.count == written.count else { return nil }
     return Entry(type: String(code[type]), name: String(code[name]), options: options)
+  }
+
+  /// The comma-separated arguments outside any bracket.
+  private static func arguments(_ rest: String) -> [String] {
+    var parts = [""]
+    var depth = 0
+    for character in rest {
+      if "([{".contains(character) { depth += 1 }
+      if ")]}".contains(character) { depth -= 1 }
+      if character == ",", depth == 0 {
+        parts.append("")
+      } else {
+        parts[parts.count - 1].append(character)
+      }
+    }
+    return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  }
+
+  /// The key of `key: value` or `:key => value`, and nothing for any other form.
+  private static func optionKey(_ argument: String) -> String? {
+    guard let match = argument.range(of: "\\A([a-z_]+:(?!:)|:[a-z_]+\\s*=>)", options: .regularExpression) else { return nil }
+    return String(argument[match].filter { $0.isLetter || $0 == "_" })
   }
 
   private static func matches(_ value: String, _ pattern: String) -> Bool {

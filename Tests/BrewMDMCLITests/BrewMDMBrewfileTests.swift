@@ -60,6 +60,61 @@ struct BrewMDMBrewfileTests {
         #expect(entries.isEmpty)
     }
 
+    @Test("the contents of a multiline literal are never read as entries", arguments: [
+        "text = <<eos\nbrew \"fixture-disabled\"\neos",
+        "text = <<\"eos\"\nbrew \"fixture-disabled\"\neos",
+        "text = %q|\nbrew \"fixture-disabled\"\n|",
+        "text = \"don't\nbrew 'fixture-disabled'\n\"",
+        "text = `\nbrew \"fixture-disabled\"\n`",
+        "text = /\nbrew \"fixture-disabled\"\n/",
+        "false && \\\nbrew \"fixture-disabled\"",
+    ])
+    func multilineLiteralsStopTheRead(_ brewfile: String) {
+        let items = BrewMDMBrewfile.parse(brewfile)
+        #expect(items == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
+    }
+
+    @Test("hash-rocket option keys are read like the short form")
+    func readsHashRocketOptions() {
+        let items = BrewMDMBrewfile.parse("""
+        brew "fixture-tool", :args => ["HEAD"]
+        brew "fixture-service", :restart_service => :changed, link: { overwrite: true }
+        brew("fixture-call", :args=>["HEAD"])
+        """)
+        #expect(items == [
+            .entry(.init(type: "brew", name: "fixture-tool", options: ["args"])),
+            .entry(.init(type: "brew", name: "fixture-service", options: ["restart_service", "link"])),
+            .entry(.init(type: "brew", name: "fixture-call", options: ["args"])),
+        ])
+    }
+
+    @Test("a formula with options in any other form is not installed", arguments: [
+        "brew \"fixture-tool\", \"args\": [\"HEAD\"]",
+        "brew \"fixture-tool\", \"args\" => [\"HEAD\"]",
+        "brew \"fixture-tool\", { :args => [\"HEAD\"] }",
+        "brew \"fixture-tool\", **fixture_options",
+        "brew \"fixture-tool\", fixture_options",
+    ])
+    func unsupportedOptionSyntaxIsRefused(_ brewfile: String) {
+        #expect(BrewMDMBrewfile.parse(brewfile) == [.skipped("Skipped line 1: it is not a plain Brewfile entry.")])
+    }
+
+    @Test("a formula with build arguments is refused in either spelling")
+    func refusesHashRocketBuildArguments() async throws {
+        let brewfile = try BrewfileScratch("brew \"fixture-tool\", :args => [\"HEAD\"]\n")
+        let client = BrewBundleClientFixture(
+            outcomes: [.succeeded],
+            reads: [["list", "--formula", "--full-name"]: ""]
+        )
+
+        let result = await BrewMDMLocalBrewCLI(client: client, environment: ["HOMEBREW_BUNDLE_NO_UPGRADE": "1"])
+            .run(arguments: ["bundle", "--file=\(brewfile.path)"])
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput.contains("Install options (args) are not available here."))
+        #expect(await client.requests().isEmpty)
+    }
+
     @Test("a block closed on its own line leaves later entries readable")
     func selfContainedBlock() {
         let items = BrewMDMBrewfile.parse("[1].each do |i| i end\nbrew \"fixture-tool\"")
