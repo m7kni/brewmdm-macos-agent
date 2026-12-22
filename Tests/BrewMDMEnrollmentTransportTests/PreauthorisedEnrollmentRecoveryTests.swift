@@ -8,6 +8,15 @@ import Testing
 
 @testable import BrewMDMEnrollmentTransport
 
+func protocolRoot() -> URL {
+  ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
+    .map { URL(fileURLWithPath: $0) }
+    ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appending(path: ".build/checkouts/brewmdm-protocol")
+}
+
 func reservedLiveMessage(proposedDeviceName: String) throws -> Data {
   var response = try #require(
     PreauthorisedEnrollmentProtocolV2.decodeTransport(

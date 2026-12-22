@@ -819,15 +819,6 @@ private actor VectorPreauthorisedTransport: EnrollmentHTTPTransport {
   func reconcileFlags() -> [Bool] { flags }
 }
 
-func protocolRoot() -> URL {
-  ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
-    .map { URL(fileURLWithPath: $0) }
-    ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appending(path: ".build/checkouts/brewmdm-protocol")
-}
-
 func vectorMessage(_ identifier: String) throws -> Data {
   let url = protocolRoot().appending(path: "typescript/vectors/preauthorised-enrolment-v2.json")
   let root = try #require(

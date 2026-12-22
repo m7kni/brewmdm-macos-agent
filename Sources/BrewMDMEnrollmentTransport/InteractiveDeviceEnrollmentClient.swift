@@ -171,7 +171,8 @@ public struct InteractiveDeviceEnrollmentClient: Sendable {
     let claim = try await PreauthorisedDeviceEnrollmentClient.initiateClaim(
       transport: transport, unixSeconds: unixSeconds,
       capability: token, publicKey: publicKey,
-      proposal: (proposedDeviceName, proposedPlacement), macIdentity: macIdentity
+      proposal: EnrollmentClaimProposal(
+        deviceName: proposedDeviceName, placement: proposedPlacement, macIdentity: macIdentity)
     )
     let state = EnrollmentCapabilityState(
       claim: claim,

@@ -27,3 +27,11 @@ public struct EnrollmentMacIdentity: Equatable, Sendable {
     ["hardwareUuid": hardwareUUID, "serialNumber": serialNumber]
   }
 }
+
+/// What the agent says about its Mac when it starts a token claim. The placement stays
+/// local: a token claim does not send it.
+struct EnrollmentClaimProposal: Sendable {
+  let deviceName: String
+  let placement: String?
+  let macIdentity: EnrollmentMacIdentity?
+}
