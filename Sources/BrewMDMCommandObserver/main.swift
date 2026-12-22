@@ -26,8 +26,9 @@ struct BrewMDMCommandObserver {
     }
 
     private static func readNULDelimitedStandardInput() -> [String] {
-        let bytes = Array(FileHandle.standardInput.readDataToEndOfFile())
-        return bytes.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+        // A failed read reports nothing, unlike an empty one.
+        guard let data = try? FileHandle.standardInput.readToEnd() ?? Data() else { return [] }
+        return Array(data).split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
     }
 
     private static func argumentShape(_ arguments: [String]) -> BrewMDMBrewArgumentShape {

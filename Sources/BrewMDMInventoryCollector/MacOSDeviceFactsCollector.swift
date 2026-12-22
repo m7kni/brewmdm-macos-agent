@@ -352,7 +352,8 @@ func fixedCommand(_ executable: String, _ arguments: [String]) -> String? {
     do { try process.run() } catch { return nil }
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { return nil }
-    return nonempty(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    guard let data = try? pipe.fileHandleForReading.readToEnd() ?? Data() else { return nil }
+    return nonempty(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
 func field(_ name: String, in output: String?) -> String? {
