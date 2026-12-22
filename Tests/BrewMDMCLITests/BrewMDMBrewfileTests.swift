@@ -7,7 +7,7 @@ import Testing
 /// when `brew bundle` stops.
 @Suite("managed brew bundle parsing and stops")
 struct BrewMDMBrewfileTests {
-    @Test("only plain literal entries outside blocks and conditions are read")
+    @Test("plain literal entries are read up to the first line that is anything else")
     func readsPlainEntries() {
         let items = BrewMDMBrewfile.parse("""
         =begin
@@ -36,13 +36,9 @@ struct BrewMDMBrewfileTests {
             return reason
         }
 
-        #expect(entries == ["fixture-tool", "fixture-call", "fixture-service", "fixture-after"])
+        #expect(entries == ["fixture-tool", "fixture-call", "fixture-service"])
         #expect(items.contains(.entry(.init(type: "brew", name: "fixture-service", options: ["restart_service", "link"]))))
-        #expect(skipped == [
-            "Skipped line 8: it is not a plain Brewfile entry.",
-            "Skipped line 9: it is not a plain Brewfile entry.",
-            "Skipped brew \"fixture-linux\": it is inside a Ruby block, which is not evaluated.",
-        ])
+        #expect(skipped == ["Skipped everything from line 8: its Ruby cannot be followed without running it."])
     }
 
     @Test("an entry inside a condition never becomes installable", arguments: [
@@ -76,14 +72,58 @@ struct BrewMDMBrewfileTests {
         #expect(items == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
     }
 
-    @Test("a word list closed on its own line does not stop the read", arguments: [
+    @Test("a block that closes before the next entry still stops the read", arguments: [
         "%w[a b].each do |name|\n  brew name\nend",
         "%w(a/b c-d).each do |name|\n  brew name\nend",
         "%i{if end}.each do |name|\n  brew name\nend",
+        "[1].each do |i| i end",
     ])
-    func closedWordListsAreFollowed(_ block: String) {
+    func closedBlocksStopTheRead(_ block: String) {
         let items = BrewMDMBrewfile.parse(block + "\nbrew \"fixture-after\"")
-        #expect(items == [.entry(.init(type: "brew", name: "fixture-after", options: []))])
+        #expect(items == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
+    }
+
+    @Test("a line that is not an exact entry stops the read", arguments: [
+        "false &&\nbrew(\"fixture-disabled\")",
+        "true ||\nbrew(\"fixture-disabled\")",
+        "false and\nbrew(\"fixture-disabled\")",
+        "fixture.\nbrew(\"fixture-disabled\")",
+        "values = 1,\nbrew(\"fixture-disabled\")",
+        "true ? 1 :\nbrew(\"fixture-disabled\")",
+        "if \"fixture\"\nbrew \"fixture-disabled\"\nend",
+        "brew \"fixture-tool\" if false\nbrew \"fixture-disabled\"",
+        "brew \"fixture-tool\"; exit\nbrew \"fixture-disabled\"",
+        "brew \"fixture-tool\",\nbrew(\"fixture-disabled\")",
+        "brew \"fixture-tool\", link:\nbrew(\"fixture-disabled\")",
+        "brew \"fixture-tool\", link: true &&\nbrew(\"fixture-disabled\")",
+    ])
+    func anythingElseStopsTheRead(_ brewfile: String) {
+        let items = BrewMDMBrewfile.parse(brewfile)
+        #expect(items == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
+    }
+
+    @Test("an entry may run over lines after a comma or inside brackets")
+    func readsMultilineEntries() {
+        let items = BrewMDMBrewfile.parse("""
+        brew "fixture-tool", link: { overwrite: true }, # a reason
+
+          args: [
+            "HEAD",
+          ]
+        brew(
+          "fixture-call",
+          restart_service: :changed,
+        )
+        tap "fixture-org/tools", "https://example.invalid/tools.git", trusted: { casks: ["fixture-app"] }
+        puts "done"
+        brew "fixture-after"
+        """)
+        #expect(items == [
+            .entry(.init(type: "brew", name: "fixture-tool", options: ["link", "args"])),
+            .entry(.init(type: "brew", name: "fixture-call", options: ["restart_service"])),
+            .entry(.init(type: "tap", name: "fixture-org/tools", options: ["trusted"])),
+            .skipped("Skipped everything from line 11: its Ruby cannot be followed without running it."),
+        ])
     }
 
     @Test("hash-rocket option keys are read like the short form")
@@ -108,7 +148,7 @@ struct BrewMDMBrewfileTests {
         "brew \"fixture-tool\", fixture_options",
     ])
     func unsupportedOptionSyntaxIsRefused(_ brewfile: String) {
-        #expect(BrewMDMBrewfile.parse(brewfile) == [.skipped("Skipped line 1: it is not a plain Brewfile entry.")])
+        #expect(BrewMDMBrewfile.parse(brewfile) == [.skipped("Skipped everything from line 1: its Ruby cannot be followed without running it.")])
     }
 
     @Test("a formula with build arguments is refused in either spelling")
@@ -125,12 +165,6 @@ struct BrewMDMBrewfileTests {
         #expect(result.exitStatus == EXIT_FAILURE)
         #expect(result.standardOutput.contains("Install options (args) are not available here."))
         #expect(await client.requests().isEmpty)
-    }
-
-    @Test("a block closed on its own line leaves later entries readable")
-    func selfContainedBlock() {
-        let items = BrewMDMBrewfile.parse("[1].each do |i| i end\nbrew \"fixture-tool\"")
-        #expect(items.contains(.entry(.init(type: "brew", name: "fixture-tool", options: []))))
     }
 
     @Test("a formula brought current by an earlier upgrade is not upgraded again")
