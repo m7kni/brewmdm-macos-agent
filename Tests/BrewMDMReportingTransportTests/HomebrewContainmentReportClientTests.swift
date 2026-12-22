@@ -83,6 +83,33 @@ struct HomebrewContainmentReportClientTests {
     #expect(await sleeps.values == [600, 600])
   }
 
+  @Test("a gateway failure retries the exact retained report", arguments: [502, 504])
+  func gatewayFailureRetriesContainment(_ status: Int) async throws {
+    let report = containmentReport()
+    let transport = ContainmentTestTransport(results: [
+      .success(AgentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())),
+      .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: try receipt(
+        executionID: report.executionId,
+        status: "replayed"
+      ))),
+    ])
+    let sleeps = ContainmentTestSleeps()
+    let client = HomebrewContainmentReportClient(
+      sessionAcquirer: ContainmentTestSessions(),
+      transport: transport,
+      retryPolicy: ReportingRetryPolicy(random: { 0.5 }),
+      sleep: { delay in await sleeps.record(delay) }
+    )
+
+    let result = try await client.report(report)
+
+    #expect(result.status == .replayed)
+    let bodies = await transport.bodies
+    try #require(bodies.count == 2)
+    #expect(bodies[0] == bodies[1])
+    #expect(await sleeps.values == [2.5])
+  }
+
   @Test("accepts an optional closed receipt outcome and rejects an unknown one")
   func receiptOutcomeIsOptionalAndClosed() async throws {
     let report = containmentReport()
