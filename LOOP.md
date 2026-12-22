@@ -111,9 +111,10 @@ Re-sync per run.md plus: dependency repins (the protocol and agent-core pins).
 Run hosted Swift red proofs (and focused fix replays) without queueing the full `ci.yml` Swift matrix:
 
 ```sh
-gh workflow run red-proof.yml -f ref="$sha" -f run_pattern="$filter" [-f variant=test]
+gh workflow run red-proof.yml -f ref="$sha" -f run_pattern="$filter" [-f variant=test] [-f repeat=1]
 ```
 
 - `ref`: pushed branch, tag, or commit SHA to check out and test.
 - `run_pattern`: `swift test --filter` pattern (test target, class, or method); fails if 0 tests execute.
 - `variant`: optional `BREWMDM_BUILD_VARIANT` (`test` or `production`, default `test`).
+- `repeat`: optional number of runs in one job (1 to 50, default 1). The job stops at the first run that fails.
