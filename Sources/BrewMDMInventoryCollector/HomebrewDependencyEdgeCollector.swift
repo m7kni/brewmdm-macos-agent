@@ -12,19 +12,16 @@ public struct HomebrewDependencyEdgeCollector: Sendable {
     public func collect(formulae: [HomebrewFormulaIdentityV1]) async throws -> HomebrewDependencyEdgesV1 {
         guard UInt64(formulae.count) <= HomebrewDependencyEdgesLimitsV1.maximumPackageRecords else { throw HomebrewDependencyEdgeCollectorError.tooManyPackages }
         var packages: [HomebrewDependencyPackageV1] = []
-        for formula in formulae {
-            let name = formula.tap.map { "\($0)/\(formula.token)" } ?? formula.token
-            let declared: [HomebrewFormulaIdentityV1]
-            let installed: [HomebrewFormulaIdentityV1]
-            do {
-                declared = try dependencies(from: try await runner.dependencies(for: name, observation: .declared).stdout)
-                installed = try dependencies(from: try await runner.dependencies(for: name, observation: .installed).stdout)
-            } catch let error as HomebrewDependencyEdgeCollectorError { throw error
-            } catch { throw HomebrewDependencyEdgeCollectorError.commandFailed }
-            guard UInt64(declared.count) <= HomebrewDependencyEdgesLimitsV1.maximumEdgesPerPackage,
-                  UInt64(installed.count) <= HomebrewDependencyEdgesLimitsV1.maximumEdgesPerPackage
-            else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
-            packages.append(try package(identity: formula, declared: declared, installed: installed))
+        let names = formulae.map { formula in formula.tap.map { "\($0)/\(formula.token)" } ?? formula.token }
+        let declared: [String: [HomebrewFormulaIdentityV1]]
+        let installed: [String: [HomebrewFormulaIdentityV1]]
+        do {
+            declared = try await edges(of: names, observation: .declared)
+            installed = try await edges(of: names, observation: .installed)
+        } catch let error as HomebrewDependencyEdgeCollectorError { throw error
+        } catch { throw HomebrewDependencyEdgeCollectorError.commandFailed }
+        for (formula, name) in zip(formulae, names) {
+            packages.append(try package(identity: formula, declared: declared[name] ?? [], installed: installed[name] ?? []))
         }
         do {
             let report = try decode(HomebrewDependencyEdgesV1.self, object: [
@@ -45,26 +42,39 @@ public struct HomebrewDependencyEdgeCollector: Sendable {
         return try await collect(formulae: formulae)
     }
 
-    private func dependencies(from bytes: Data) throws -> [HomebrewFormulaIdentityV1] {
-        guard let text = String(data: bytes, encoding: .utf8) else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
-        let identities = try text.split(whereSeparator: { $0.isNewline }).map { line -> HomebrewFormulaIdentityV1 in
-            let name: String
-            if line.contains("/") {
-                name = String(line)
-            } else {
-                // Homebrew's --full-name omits the tap for core formulae.
-                name = "homebrew/core/\(line)"
-                let reference = HomebrewPackageReferenceV1(kind: .formula, identity: name)
-                guard (try? canonicalizeHomebrewPackageReferencesV1([reference])) != nil else {
+    /// Every name asked for has an entry in the result.
+    private func edges(
+        of names: [String], observation: HomebrewDependencyObservation
+    ) async throws -> [String: [HomebrewFormulaIdentityV1]] {
+        var edges: [String: [HomebrewFormulaIdentityV1]] = [:]
+        for batch in HomebrewDependencyOutput.batches(of: names) {
+            let listed = try HomebrewDependencyOutput.grouped(
+                try await runner.dependencies(forEach: batch, observation: observation)
+            )
+            for name in batch {
+                let direct: [String]
+                if let found = listed[name] {
+                    direct = found
+                } else {
+                    // A renamed formula is listed under its new name, so ask
+                    // for it alone, where the output needs no name to match.
+                    direct = try HomebrewDependencyOutput.single(
+                        try await runner.dependencies(for: name, observation: observation)
+                    )
+                }
+                guard UInt64(direct.count) <= HomebrewDependencyEdgesLimitsV1.maximumEdgesPerPackage else {
                     throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput
                 }
+                edges[name] = try direct.map(identity)
             }
-            let p = name.split(separator: "/", omittingEmptySubsequences: false)
-            guard p.count == 3, !p[0].isEmpty, !p[1].isEmpty, !p[2].isEmpty else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
-            return try decode(HomebrewFormulaIdentityV1.self, object: ["tap": "\(p[0])/\(p[1])", "token": String(p[2])])
         }
-        guard Set(identities).count == identities.count else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
-        return identities
+        return edges
+    }
+
+    /// Splits a name that carries its tap.
+    private func identity(_ name: String) throws -> HomebrewFormulaIdentityV1 {
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+        return try decode(HomebrewFormulaIdentityV1.self, object: ["tap": "\(parts[0])/\(parts[1])", "token": String(parts[2])])
     }
 
     private func package(identity: HomebrewFormulaIdentityV1, declared: [HomebrewFormulaIdentityV1], installed: [HomebrewFormulaIdentityV1]) throws -> HomebrewDependencyPackageV1 {

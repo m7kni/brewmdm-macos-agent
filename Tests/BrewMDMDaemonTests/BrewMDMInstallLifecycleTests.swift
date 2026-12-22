@@ -983,7 +983,7 @@ struct BrewMDMInstallLifecycleTests {
         process.standardOutput = output
         process.standardInput = FileHandle.nullDevice
         try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
 
         #expect(process.terminationStatus == 0)

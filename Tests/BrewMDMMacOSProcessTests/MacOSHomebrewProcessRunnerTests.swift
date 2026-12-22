@@ -188,6 +188,17 @@ func tapHomeRejectsUntrustedParent() throws {
     }
 }
 
+@Test("package HOME refuses an untrusted parent")
+func packageHomeRejectsUntrustedParent() throws {
+    let parent = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o755])
+    defer { try? FileManager.default.removeItem(at: parent) }
+    #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+        _ = try HomebrewPackageExecutionHome(parentPath: parent.path)
+    }
+}
+
 @Test(
     "native fixed Homebrew version command succeeds",
     .enabled(if: ProcessInfo.processInfo.environment["BREWMDM_RUN_NATIVE_HOMEBREW_TEST"] == "1")

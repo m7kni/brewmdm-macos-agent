@@ -230,10 +230,11 @@ public actor AppObservationReportClient {
         var skippedClockSkew = 0
         var rejected = 0
         let transport = self.transport
+        var pass = ObservationPass(pending: pendingAppObserver, patcher: patcherProgressObserver)
 
         for scope in scopes {
             try Task.checkCancellation()
-            let sampledAt = now()
+            let sampledAt = pass.sampleTime(for: scope.kind) ?? now()
             guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
                   sampledAt >= scope.issuedAt
             else {
@@ -241,7 +242,8 @@ public actor AppObservationReportClient {
                 continue
             }
 
-            let body = try buildReceiptBody(for: scope, sampledAt: sampledAt)
+            pass.recordSample(of: scope.kind, at: sampledAt)
+            let body = try buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass)
             let scopeKind = scope.kind
             let responseOutcome = try await performAuthenticated(
                 expectedGeneration: generation
@@ -313,13 +315,42 @@ public actor AppObservationReportClient {
         )
     }
 
+    /// The host reads shared by one pass. A receipt is dated when its evidence
+    /// was read, so scopes that share a read share its time.
+    private struct ObservationPass {
+        let pending: any PendingAppRunningStateObserving
+        let patcher: any AppAutoPatchProgressObserving
+        private var pendingSampledAt: UInt64?
+        private var patcherSampledAt: [String: UInt64] = [:]
+
+        init(pending: any PendingAppRunningStateObserving, patcher: any AppAutoPatchProgressObserving) {
+            self.pending = pending.observationPass()
+            self.patcher = patcher.observationPass()
+        }
+
+        func sampleTime(for kind: AppReportingScopeKindV1) -> UInt64? {
+            switch kind {
+            case .pendingApp: return pendingSampledAt
+            case .patcherProgress(let expectedRelease, _): return patcherSampledAt[expectedRelease]
+            }
+        }
+
+        mutating func recordSample(of kind: AppReportingScopeKindV1, at sampledAt: UInt64) {
+            switch kind {
+            case .pendingApp: pendingSampledAt = sampledAt
+            case .patcherProgress(let expectedRelease, _): patcherSampledAt[expectedRelease] = sampledAt
+            }
+        }
+    }
+
     private func buildReceiptBody(
         for scope: AppReportingScopeV1,
-        sampledAt: UInt64
+        sampledAt: UInt64,
+        pass: ObservationPass
     ) throws -> Data {
         switch scope.kind {
         case .pendingApp:
-            let rawEvidence = pendingAppObserver.observeRunningState(
+            let rawEvidence = pass.pending.observeRunningState(
                 bundleIdentifier: scope.bundleIdentifier,
                 sampledAt: sampledAt
             )
@@ -345,7 +376,7 @@ public actor AppObservationReportClient {
                 targetVersion: scope.targetVersion,
                 issuedAt: scope.issuedAt
             )
-            let rawEvidence = patcherProgressObserver.observeProgress(
+            let rawEvidence = pass.patcher.observeProgress(
                 target: target,
                 sampledAt: sampledAt
             )
