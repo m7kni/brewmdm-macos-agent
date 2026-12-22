@@ -29,15 +29,9 @@ struct BrewMDMDaemonPolicyConvergenceTests {
 
         #expect(outcome == .converged(policyAssigned: false))
         #expect(await attempts.count == 1)
-        #expect(logger.records == [
-            BrewMDMEndpointLogRecord(
-                component: .daemon,
-                event: .policyReconciliationAttempt
-            ),
-            BrewMDMEndpointLogRecord(
-                component: .daemon,
-                event: .policyConverged
-            ),
+        #expect(logger.records.map(\.message) == [
+            "event=policy-reconciliation-attempt",
+            "event=policy-converged cause=no-policy-assigned",
         ])
     }
 

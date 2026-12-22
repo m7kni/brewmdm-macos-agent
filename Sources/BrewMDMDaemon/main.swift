@@ -298,7 +298,8 @@ let policyRefreshPerformer = BrewMDMDaemonPolicyRefreshPerformer(
     custodian: custodian,
     bindingStore: bindingStore,
     store: policyStore,
-    keyProvider: deviceIdentityKeyProvider
+    keyProvider: deviceIdentityKeyProvider,
+    statusStore: statusStore
   )
 )
 let policyRefreshListener = BrewMDMDaemonPolicyRefreshListener(
@@ -337,6 +338,7 @@ let statusListener = BrewMDMDaemonStatusListener(
         return .init(state: state, version: observed.version)
       },
       readSetupProgress: { await setupProgressReader.read() },
+      readPolicyState: { statusStore.policyState(stored: policyStore.recordForDiagnostics()) },
       localHomebrewRunner: localHomebrewRunner,
       localHomebrewReader: localHomebrewReader,
       permitsLocalHomebrew: permitsLocalHomebrew
@@ -417,8 +419,10 @@ let daemonRuntime = Task {
         let convergenceOutcome = await convergence.run {
           do {
             _ = try await policyRefresh.refresh(authority: authority)
+            statusStore.recordPolicyRefresh(failure: nil)
             return .converged(policyAssigned: true)
           } catch let error as PolicyRefreshError {
+            statusStore.recordPolicyRefresh(failure: error)
             return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
           } catch is CancellationError {
             return .cancelled

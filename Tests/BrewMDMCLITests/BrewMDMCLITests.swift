@@ -176,6 +176,36 @@ struct BrewMDMCLITests {
         #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 7)
     }
 
+    @Test("doctor does not claim an active policy the daemon never reported")
+    func doctorDoesNotClaimUnreportedPolicy() async throws {
+        let result = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            isExecutable: { _ in true }
+        ).run()
+        #expect(result.standardOutput.contains("PASS policy-trust-state-present:"))
+        #expect(!result.standardOutput.contains("trusted policy is active"))
+    }
+
+    @Test("doctor tells no assigned policy apart from one that could not be verified", arguments: [
+        (BrewMDMDaemonPolicyState.active, "PASS policy-trust-state-present: trusted policy is active", Int32(0)),
+        (BrewMDMDaemonPolicyState.notAssigned, "PASS policy-trust-state-present: no policy is assigned to this Mac", Int32(0)),
+        (BrewMDMDaemonPolicyState.unverified, "FAIL policy-trust-state-present: the package policy could not be verified", Int32(1)),
+    ])
+    func doctorReportsPolicyState(state: BrewMDMDaemonPolicyState, line: String, exitStatus: Int32) async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+            lastCheckInAt: 1_785_751_800,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil
+        )
+        let result = await BrewMDMDoctorCLI(
+            client: PolicyStateClientFixture(snapshot: snapshot, state: state),
+            isExecutable: { _ in true }
+        ).run()
+        #expect(result.standardOutput.contains(line))
+        #expect(result.exitStatus == exitStatus)
+    }
+
     @Test("doctor fails path-shim-intact when only the packaged launcher template exists")
     func doctorRequiresActivePathShimLauncher() async throws {
         let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
@@ -376,6 +406,14 @@ private final class CLIClientFixture: BrewMDMRootHelperStatusRequesting, @unchec
 
 private enum DaemonStatusFixtureError: Error {
     case unavailable
+}
+
+private struct PolicyStateClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMDaemonPolicyStateRequesting {
+    let snapshot: BrewMDMDaemonStatusSnapshot
+    let state: BrewMDMDaemonPolicyState
+
+    func status() async throws -> BrewMDMDaemonStatusSnapshot { snapshot }
+    func policyState() async throws -> BrewMDMDaemonPolicyState? { state }
 }
 
 private struct DaemonStatusClientFixture: BrewMDMDaemonStatusRequesting {

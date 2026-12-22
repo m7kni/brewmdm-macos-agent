@@ -27,6 +27,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     private var restartEndpointLogStatus: BrewMDMDaemonEndpointLogStreamStatus?
     private var endpointLogBootstrapResolved: Bool
     private var snapshot = BrewMDMDaemonStatusSnapshot(state: .starting)
+    private var noPolicyAssigned = false
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
@@ -88,6 +89,30 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
             }
             self.snapshot = merged
         }
+    }
+
+    /// Notes how the latest policy refresh ended. A refresh that got no answer
+    /// says nothing about assignment, so it keeps the previous one.
+    package func recordPolicyRefresh(failure: PolicyRefreshError?) {
+        lock.withLock {
+            switch failure {
+            case .noPolicyAssigned:
+                noPolicyAssigned = true
+            case .unavailable, .cancelled:
+                break
+            case nil, .authorityChanged, .stateUnavailable, .responseRejected:
+                noPolicyAssigned = false
+            }
+        }
+    }
+
+    /// Display only. Stored trust without a policy means "none assigned" only
+    /// while that is the control plane's latest answer; after a policy that
+    /// failed verification it means the policy could not be verified.
+    package func policyState(stored record: PolicyTrustStoreRecord?) -> BrewMDMDaemonPolicyState {
+        guard case .valid(let state)? = record else { return .unverified }
+        if state.lastKnownGood != nil { return .active }
+        return lock.withLock { noPolicyAssigned } ? .notAssigned : .unverified
     }
 
     package func recordCheckIn(at timestamp: UInt64) throws {

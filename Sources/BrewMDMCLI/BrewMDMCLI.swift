@@ -121,8 +121,10 @@ public struct BrewMDMDoctorCLI: Sendable {
 
     public func run() async -> BrewMDMEnrollmentStatusCLIResult {
         let snapshot = try? await client.status()
+        let policyState = try? await (client as? any BrewMDMDaemonPolicyStateRequesting)?.policyState()
         let checks = Self.checks(
             snapshot: snapshot,
+            policyState: policyState,
             containmentLaunchable: isExecutable(
                 "/Library/Application Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment"
             ),
@@ -178,8 +180,27 @@ public struct BrewMDMDoctorCLI: Sendable {
         }
     }
 
+    /// "No policy assigned" passes: the Mac runs on the open default. A policy
+    /// that could not be verified fails, because changes are refused.
+    private static func policyCheck(
+        trusted: Bool,
+        state: BrewMDMDaemonPolicyState?
+    ) -> BrewMDMDoctorCheck {
+        let (passed, detail) = switch (trusted, state) {
+        case (false, _): (false, "trusted policy is unavailable")
+        case (true, .active): (true, "trusted policy is active")
+        case (true, .notAssigned):
+            (true, "no policy is assigned to this Mac, so no package policy restrictions apply")
+        case (true, .unverified):
+            (false, "the package policy could not be verified, so managed Homebrew changes are refused")
+        case (true, nil): (true, "policy trust is established; the daemon did not report a policy state")
+        }
+        return .init(name: "policy-trust-state-present", passed: passed, detail: detail)
+    }
+
     public static func checks(
         snapshot: BrewMDMDaemonStatusSnapshot?,
+        policyState: BrewMDMDaemonPolicyState? = nil,
         containmentLaunchable: Bool,
         pathShimIntact: Bool,
         homebrewReachable: Bool,
@@ -208,8 +229,7 @@ public struct BrewMDMDoctorCLI: Sendable {
         return [
             .init(name: "daemon-running-and-enrolled", passed: enrolled,
                   detail: enrolled ? "daemon replied enrolled" : "daemon did not reply enrolled"),
-            .init(name: "policy-trust-state-present", passed: policyTrust,
-                  detail: policyTrust ? "trusted policy is active" : "trusted policy is unavailable"),
+            policyCheck(trusted: policyTrust, state: policyState),
             .init(name: "containment-executor-launchable", passed: containmentLaunchable,
                   detail: containmentLaunchable ? "fixed executable is launchable" : "fixed executable is unavailable"),
             .init(name: "path-shim-intact", passed: pathShimIntact,

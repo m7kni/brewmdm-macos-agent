@@ -434,19 +434,23 @@ public struct BrewMDMDaemonStatusReply: Equatable, Sendable {
   /// Display-only persisted effective revision. Never included in a plain status poll.
   public let appliedPolicyRevision: UInt64?
   public let setupProgress: BrewMDMSetupProgress?
+  /// Display only. Present only when the request asked for it.
+  public let policyState: BrewMDMDaemonPolicyState?
 
   public init(
     requestIdentifier: UUID,
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
     appliedPolicyRevision: UInt64? = nil,
-    setupProgress: BrewMDMSetupProgress? = nil
+    setupProgress: BrewMDMSetupProgress? = nil,
+    policyState: BrewMDMDaemonPolicyState? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
     self.setupProgress = setupProgress
+    self.policyState = policyState
   }
 }
 
@@ -751,15 +755,18 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
   /// the periodic status poll never triggers a log read.
   public let includeDiagnosticsLog: Bool
   public let includeSetupProgress: Bool
+  public let includePolicyState: Bool
 
   public init(
     requestIdentifier: UUID,
     includeDiagnosticsLog: Bool = false,
-    includeSetupProgress: Bool = false
+    includeSetupProgress: Bool = false,
+    includePolicyState: Bool = false
   ) {
     self.requestIdentifier = requestIdentifier
     self.includeDiagnosticsLog = includeDiagnosticsLog
     self.includeSetupProgress = includeSetupProgress
+    self.includePolicyState = includePolicyState
   }
 
   public required init?(coder: NSCoder) {
@@ -791,6 +798,14 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
     } else {
       includeSetupProgress = false
     }
+    if coder.containsValue(forKey: "includePolicyState") {
+      guard let flag = coder.decodeObject(of: NSNumber.self, forKey: "includePolicyState"),
+        flag == NSNumber(value: true), !includeDiagnosticsLog, !includeSetupProgress
+      else { return nil }
+      includePolicyState = true
+    } else {
+      includePolicyState = false
+    }
     requestIdentifier = identifier
   }
 
@@ -802,6 +817,9 @@ public final class BrewMDMDaemonStatusXPCRequest: NSObject, NSSecureCoding {
     if includeSetupProgress {
       coder.encode(NSNumber(value: true), forKey: "includeSetupProgress")
     }
+    if includePolicyState {
+      coder.encode(NSNumber(value: true), forKey: "includePolicyState")
+    }
   }
 }
 
@@ -812,18 +830,21 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
   public let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
   public let appliedPolicyRevision: UInt64?
   public let setupProgress: BrewMDMSetupProgress?
+  public let policyState: BrewMDMDaemonPolicyState?
 
   public init(
     requestIdentifier: UUID,
     snapshot: BrewMDMDaemonStatusSnapshot,
     diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
     appliedPolicyRevision: UInt64? = nil,
-    setupProgress: BrewMDMSetupProgress? = nil
+    setupProgress: BrewMDMSetupProgress? = nil,
+    policyState: BrewMDMDaemonPolicyState? = nil
   ) {
     self.requestIdentifier = requestIdentifier
     self.snapshot = snapshot
     self.diagnosticsLog = diagnosticsLog
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.policyState = policyState
     self.setupProgress = snapshot.state.canReadSetupProgress ? setupProgress : nil
   }
 
@@ -995,6 +1016,15 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       decoded = snapshot
     }
     guard let diagnostics = Self.decodeDiagnostics(coder) else { return nil }
+    if coder.containsValue(forKey: "policyState") {
+      guard
+        let raw = coder.decodeObject(of: NSString.self, forKey: "policyState") as String?,
+        let decodedPolicyState = BrewMDMDaemonPolicyState(rawValue: raw)
+      else { return nil }
+      policyState = decodedPolicyState
+    } else {
+      policyState = nil
+    }
     requestIdentifier = identifier
     snapshot = decoded
     diagnosticsLog = diagnostics.log
@@ -1054,6 +1084,9 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     }
     if let appliedPolicyRevision {
       coder.encode(String(appliedPolicyRevision) as NSString, forKey: "diagnostics.appliedPolicyRevision")
+    }
+    if let policyState {
+      coder.encode(policyState.rawValue as NSString, forKey: "policyState")
     }
     if let setupProgress, let data = try? JSONEncoder().encode(setupProgress),
       data.count <= BrewMDMSetupProgress.maximumArchiveBytes
@@ -1267,7 +1300,8 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       snapshot: snapshot,
       diagnosticsLog: diagnosticsLog,
       appliedPolicyRevision: appliedPolicyRevision,
-      setupProgress: setupProgress
+      setupProgress: setupProgress,
+      policyState: policyState
     )
   }
 }
@@ -1285,6 +1319,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
   private let diagnosticsPolicyRevision: (@Sendable () -> UInt64?)?
   private let readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)?
   private let readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)?
+  private let readPolicyState: (@Sendable () -> BrewMDMDaemonPolicyState)?
   private let localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)?
   private let localHomebrewReader: (any BrewMDMDaemonLocalHomebrewReading)?
   private let permitsLocalHomebrew: Bool
@@ -1294,7 +1329,8 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     diagnosticsLog: (any BrewMDMDaemonDiagnosticsLogProviding)? = nil,
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
     readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
-    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil
+    readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil,
+    readPolicyState: (@Sendable () -> BrewMDMDaemonPolicyState)? = nil
   ) {
     self.provider = provider
     selfInstallSubmitter = nil
@@ -1306,6 +1342,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    self.readPolicyState = readPolicyState
     localHomebrewRunner = nil
     localHomebrewReader = nil
     permitsLocalHomebrew = false
@@ -1329,6 +1366,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     readCommandLineTools = nil
     readSetupProgress = nil
+    readPolicyState = nil
     localHomebrewRunner = nil
     localHomebrewReader = nil
     permitsLocalHomebrew = false
@@ -1345,6 +1383,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     diagnosticsPolicyRevision: (@Sendable () -> UInt64?)? = nil,
     readCommandLineTools: (@Sendable () -> BrewMDMCommandLineToolsStatus?)? = nil,
     readSetupProgress: (@Sendable () async -> BrewMDMSetupProgress?)? = nil,
+    readPolicyState: (@Sendable () -> BrewMDMDaemonPolicyState)? = nil,
     localHomebrewRunner: (any BrewMDMDaemonLocalHomebrewRunning)? = nil,
     localHomebrewReader: (any BrewMDMDaemonLocalHomebrewReading)? = nil,
     permitsLocalHomebrew: Bool = false
@@ -1359,6 +1398,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     self.diagnosticsPolicyRevision = diagnosticsPolicyRevision
     self.readCommandLineTools = readCommandLineTools
     self.readSetupProgress = readSetupProgress
+    self.readPolicyState = readPolicyState
     self.localHomebrewRunner = localHomebrewRunner
     self.localHomebrewReader = localHomebrewReader
     self.permitsLocalHomebrew = permitsLocalHomebrew
@@ -1384,8 +1424,21 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
       }
       return
     }
-    // Only diagnostics requests read the service home or run the bounded log read, off the XPC
-    // delivery thread. The excerpt and revision are read-only and convey no policy authority.
+    // Like diagnostics, an opt-in read of the service home off the XPC delivery
+    // thread. The periodic poll never asks for it.
+    if request.includePolicyState, let readPolicyState {
+      let replySink = BrewMDMDaemonStatusReplySink(reply)
+      DispatchQueue.global(qos: .utility).async {
+        replySink.send(BrewMDMDaemonStatusXPCReply(
+          requestIdentifier: requestIdentifier,
+          snapshot: snapshot,
+          policyState: readPolicyState()
+        ))
+      }
+      return
+    }
+    // Only diagnostics requests read the applied revision or run the bounded
+    // log read, off the XPC delivery thread. The excerpt and revision are read-only and convey no policy authority.
     guard request.includeDiagnosticsLog,
       diagnosticsLogProvider != nil || diagnosticsPolicyRevision != nil
     else {

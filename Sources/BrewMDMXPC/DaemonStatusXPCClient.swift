@@ -4,6 +4,7 @@ import Synchronization
 
 public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
   BrewMDMDaemonDiagnosticsLogRequesting,
+  BrewMDMDaemonPolicyStateRequesting,
   BrewMDMDaemonSelfInstallRequesting,
   BrewMDMDaemonCatalogueRequesting,
   BrewMDMSetupProgressRequesting,
@@ -37,6 +38,10 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
       log: reply.diagnosticsLog,
       appliedPolicyRevision: reply.appliedPolicyRevision
     )
+  }
+
+  public func policyState() async throws -> BrewMDMDaemonPolicyState? {
+    try await requestStatus(includePolicyState: true).policyState
   }
 
   /// Read the standalone tools observation over the authenticated status service.
@@ -104,13 +109,15 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
 
   private func requestStatus(
     includeDiagnosticsLog: Bool = false,
-    includeSetupProgress: Bool = false
+    includeSetupProgress: Bool = false,
+    includePolicyState: Bool = false
   ) async throws -> BrewMDMDaemonStatusReply {
     let requestIdentifier = UUID()
     let request = BrewMDMDaemonStatusXPCRequest(
       requestIdentifier: requestIdentifier,
       includeDiagnosticsLog: includeDiagnosticsLog,
-      includeSetupProgress: includeSetupProgress
+      includeSetupProgress: includeSetupProgress,
+      includePolicyState: includePolicyState
     )
     return try await statusRequest { proxy, resolver in
       proxy.status(request) { encodedReply in

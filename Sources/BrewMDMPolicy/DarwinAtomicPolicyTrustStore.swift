@@ -100,8 +100,13 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     /// Display only: reads a complete, atomically published record without creating a lock file or
     /// waiting for a writer. This does not re-authorise the policy or report convergence.
     package func appliedPolicyRevisionForDiagnostics() -> UInt64? {
-        guard case .valid(let state)? = try? readRecord() else { return nil }
+        guard case .valid(let state)? = recordForDiagnostics() else { return nil }
         return state.lastKnownGood?.effectiveRevision
+    }
+
+    /// Display only, on the same terms. Nil when the record cannot be read.
+    package func recordForDiagnostics() -> PolicyTrustStoreRecord? {
+        try? readRecord()
     }
 
     private func readRecord() throws -> PolicyTrustStoreRecord {
