@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 
 package struct AppObservationProcessResult: Equatable, Sendable {
     package let exitStatus: Int32
@@ -217,6 +218,14 @@ public protocol PendingAppRunningStateObserving: Sendable {
         bundleIdentifier: String,
         sampledAt: UInt64
     ) -> PendingAppEvidenceV1
+
+    /// An observer for one reporting pass, which may reuse the host reads it
+    /// has already made. Discard it when the pass ends.
+    func observationPass() -> any PendingAppRunningStateObserving
+}
+
+extension PendingAppRunningStateObserving {
+    public func observationPass() -> any PendingAppRunningStateObserving { self }
 }
 
 package enum AppBundleIdentifierLookup: Equatable, Sendable {
@@ -273,6 +282,28 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         self.processTimeout = processTimeout
         self.maximumInfoPlistBytes = maximumInfoPlistBytes
         self.maximumCandidateBundles = maximumCandidateBundles
+    }
+
+    public func observationPass() -> any PendingAppRunningStateObserving {
+        passScoped()
+    }
+
+    /// Takes the process sample at most once and reads each bundle's identifier
+    /// at most once, failures included, so a pass keeps failing closed.
+    package func passScoped() -> Self {
+        let reads = PendingAppPassReads(source: processRunner, reader: bundleIdentifierReader)
+        return Self(
+            processRunner: reads,
+            bundleIdentifierReader: { path, limit in reads.bundleIdentifier(atPath: path, maximumBytes: limit) },
+            maximumProcessOutputBytes: maximumProcessOutputBytes,
+            processTimeout: processTimeout,
+            maximumInfoPlistBytes: maximumInfoPlistBytes,
+            maximumCandidateBundles: maximumCandidateBundles
+        )
+    }
+
+    package func bundleIdentifier(atBundlePath path: String) -> AppBundleIdentifierLookup {
+        bundleIdentifierReader(path, maximumInfoPlistBytes)
     }
 
     public func observeRunningState(
@@ -390,6 +421,65 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
                 return .unreadable
             }
             return .identifier(identifier)
+        }
+    }
+}
+
+/// The host reads of one pending-app pass. The observer calls `run` with the
+/// same fixed `ps` command every time, so one result serves the whole pass.
+private final class PendingAppPassReads: AppObservationProcessRunning {
+    private struct Reads {
+        var sample: AppObservationProcessResult??
+        var executablePaths: [Int32: String?] = [:]
+        var identifiers: [String: AppBundleIdentifierLookup] = [:]
+    }
+
+    private let source: any AppObservationProcessRunning
+    private let reader: @Sendable (String, Int) -> AppBundleIdentifierLookup
+    private let reads = Mutex(Reads())
+
+    init(
+        source: any AppObservationProcessRunning,
+        reader: @escaping @Sendable (String, Int) -> AppBundleIdentifierLookup
+    ) {
+        self.source = source
+        self.reader = reader
+    }
+
+    func executablePath(forPID pid: Int32) -> String? {
+        reads.withLock { reads in
+            if let known = reads.executablePaths[pid] { return known }
+            let path = source.executablePath(forPID: pid)
+            reads.executablePaths.updateValue(path, forKey: pid)
+            return path
+        }
+    }
+
+    func run(
+        executablePath: String,
+        arguments: [String],
+        maximumBytes: Int,
+        timeout: TimeInterval
+    ) -> AppObservationProcessResult? {
+        reads.withLock { reads in
+            if let sample = reads.sample { return sample }
+            let sample = source.run(
+                executablePath: executablePath,
+                arguments: arguments,
+                maximumBytes: maximumBytes,
+                timeout: timeout
+            )
+            reads.sample = .some(sample)
+            return sample
+        }
+    }
+
+    func bundleIdentifier(atPath path: String, maximumBytes: Int) -> AppBundleIdentifierLookup {
+        reads.withLock { reads in
+            if let known = reads.identifiers[path] { return known }
+            let lookup = reader(path, maximumBytes)
+            reads.identifiers[path] = lookup
+            return lookup
         }
     }
 }

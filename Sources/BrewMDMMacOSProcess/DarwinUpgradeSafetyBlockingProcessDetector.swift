@@ -49,7 +49,7 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
         return running.sorted()
     }
 
-    /// Reuses the detector's bundle match without replacing the reporting probe
+    /// Matches bundles as the detector does without replacing the reporting probe
     /// or applying upgrade deferral's requirement for a wholly readable sample.
     package static func pendingAppObserver(
         processRunner: any AppObservationProcessRunning = DarwinAppObservationProcessRunner()
@@ -68,21 +68,24 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
     private struct PendingAppObserver: PendingAppRunningStateObserving {
         let source: DarwinPendingAppRunningStateObserver
 
+        func observationPass() -> any PendingAppRunningStateObserving {
+            PendingAppObserver(source: source.passScoped())
+        }
+
         func observeRunningState(bundleIdentifier: String, sampledAt: UInt64) -> PendingAppEvidenceV1 {
             let unknown = PendingAppEvidenceV1(result: .unknown)
-            let identifiers = [bundleIdentifier]
             guard DarwinPendingAppRunningStateObserver.accepts(bundleIdentifier: bundleIdentifier, sampledAt: sampledAt),
                   let sample = source.candidateBundles()
             else { return unknown }
 
             var incomplete = sample.incomplete
             for bundle in sample.paths {
-                do {
-                    if try DarwinUpgradeSafetyBlockingProcessDetector.matchingIdentifier(at: bundle, among: identifiers) != nil {
-                        return PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
-                    }
-                } catch {
+                guard case .identifier(let found) = source.bundleIdentifier(atBundlePath: bundle) else {
                     incomplete = true
+                    continue
+                }
+                if found.utf8.elementsEqual(bundleIdentifier.utf8) {
+                    return PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
                 }
             }
             guard !incomplete else { return unknown }
