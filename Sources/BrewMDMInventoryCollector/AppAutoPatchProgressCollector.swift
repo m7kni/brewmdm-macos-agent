@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import CoreFoundation
 import Darwin
 import Foundation
+import Synchronization
 
 /// Fixed defaults for reading App Auto-Patch 4 (`xyz.techitout.appAutoPatch`) state.
 public enum AppAutoPatchCollectorDefaults {
@@ -45,6 +46,14 @@ public protocol AppAutoPatchProgressObserving: Sendable {
         target: PatcherProgressScopeTarget,
         sampledAt: UInt64
     ) -> PatcherProgressEvidenceV1
+
+    /// An observer for one reporting pass, which may reuse the host reads it
+    /// has already made. Discard it when the pass ends.
+    func observationPass() -> any AppAutoPatchProgressObserving
+}
+
+extension AppAutoPatchProgressObserving {
+    public func observationPass() -> any AppAutoPatchProgressObserving { self }
 }
 
 package struct AppAutoPatchInstalledAppInfo: Equatable, Sendable {
@@ -227,6 +236,14 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         self.maxEvidenceAgeSeconds = maxEvidenceAgeSeconds
     }
 
+    public func observationPass() -> any AppAutoPatchProgressObserving {
+        AppAutoPatchProgressCollector(
+            stateReader: AppAutoPatchPassStateReader(source: stateReader),
+            complianceFreshnessSeconds: complianceFreshnessSeconds,
+            maxEvidenceAgeSeconds: maxEvidenceAgeSeconds
+        )
+    }
+
     public func observeProgress(
         target: PatcherProgressScopeTarget,
         sampledAt: UInt64
@@ -366,6 +383,25 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
             return PatcherProgressEvidenceV1(result: .unknown)
         }
         return PatcherProgressEvidenceV1(result: .stale, observedAt: latestObservedAt, stage: nil)
+    }
+}
+
+/// Reads local state once for each expected release in one pass.
+private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
+    private let source: any AppAutoPatchStateReading
+    private let states = Mutex<[String: AppAutoPatchLocalState]>([:])
+
+    init(source: any AppAutoPatchStateReading) {
+        self.source = source
+    }
+
+    func read(expectedRelease: String) -> AppAutoPatchLocalState {
+        states.withLock { states in
+            if let known = states[expectedRelease] { return known }
+            let state = source.read(expectedRelease: expectedRelease)
+            states[expectedRelease] = state
+            return state
+        }
     }
 }
 
