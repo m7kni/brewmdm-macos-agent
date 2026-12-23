@@ -643,6 +643,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
     private let now: @Sendable () -> UInt64
+    /// Counts sleep and never steps back, unlike `now`.
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
@@ -735,6 +737,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
         },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         jitter: @escaping @Sendable (UInt64) -> UInt64 = { ceiling in
             UInt64.random(in: 0 ... ceiling)
         }
@@ -749,6 +752,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.logger = logger
         self.sleep = sleep
         self.now = now
+        self.monotonicNow = monotonicNow
         self.jitter = jitter
         self.managedEnrollmentToken = managedEnrollmentToken ?? { origin in
             ManagedEnrollmentPreference.read(origin: origin)
