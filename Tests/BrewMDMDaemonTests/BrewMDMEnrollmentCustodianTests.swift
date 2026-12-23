@@ -205,6 +205,47 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    // The server refuses to repeat a claim under another name, though the token is not spent.
+    @Test("a Mac renamed during an outage repeats its token claim under the first name", arguments: ["claim", "proof"])
+    func renamedMacKeepsItsTokenClaim(_ step: String) async throws {
+        let lost = [Result<Void, Error>](repeating: .failure(EnrollmentTransportError.retryable(.preapproval)), count: 5)
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP", preapprovalResults: (step == "proof" ? lost : []) + [.success(())],
+            completionResults: [.success(try issuedResult())]
+        )
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [
+                .failure(EnrollmentTransportError.terminal), .success(try issuedResult()),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
+            step == "proof" || events.contains("interactive") ? nil : .retryable(.preapproval)
+        })
+        let origin = try configuration().origin
+        let named = { (name: String) in
+            BrewMDMEnrollmentConfiguration(
+                origin: origin, proposedDeviceName: name, proposedPlacement: nil, enrollmentTokenSource: .file
+            )
+        }
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: SequencedConfigurationReaderFixture([
+                .success(named("Build Mac")), .success(named("Renamed Mac")),
+            ]),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(Set(starter.claimedNames.withLock { $0 }) == ["Build Mac"])
+        #expect(starter.events.withLock { $0 }.suffix(2) == (step == "proof" ? ["interactive", "remove"] : ["managed", "remove"]))
+        #expect(interactive.completionCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("an interactive enrolment removes a token that was never settled")
     func interactiveEnrolmentRemovesAnUnsettledToken() async throws {
         let interactive = try PendingEnrollmentFixture(
@@ -2772,6 +2813,7 @@ private struct UnexpectedRetryError: Error {}
 // covered independently by the handoff and transport fixtures.
 private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPreauthorisationConsuming {
     let events = Mutex<[String]>([])
+    let claimedNames = Mutex<[String]>([])
     let managed: PendingEnrollmentFixture?
     let interactive: PendingEnrollmentFixture
     private let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
@@ -2796,9 +2838,10 @@ private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPre
     }
 
     func beginManaged(
-        configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
+        configuration: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
     ) async throws -> any BrewMDMPendingEnrollment {
         #expect(token == material)
+        claimedNames.withLock { $0.append(configuration.proposedDeviceName) }
         let soFar = events.withLock { events in
             events.append("managed")
             return events
