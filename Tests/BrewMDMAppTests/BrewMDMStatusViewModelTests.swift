@@ -34,6 +34,29 @@ struct BrewMDMStatusViewModelTests {
         #expect(absent.administratorContactActionURL == nil)
     }
 
+    @Test("a waiting report leaves every enrolled surface available")
+    @MainActor
+    func waitingReportStaysEnrolled() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(reason: .reportDeliveryWaiting)
+        let model = BrewMDMStatusViewModel(client: NativeUpdatesStatusClient(snapshot: snapshot))
+
+        await model.refresh()
+
+        #expect(model.status == .notConverging(.reportDeliveryWaiting))
+        #expect(model.pendingNativeUpdatesClient != nil)
+        for destination in BrewMDMMainDestination.allCases {
+            #expect(destination.isEnabled(status: model.status, connection: .connected))
+        }
+        #expect(
+            BrewMDMNativePresentation.menuBar(
+                status: model.status, snapshot: snapshot, connection: .connected)
+                == BrewMDMNativePresentation.menuBar(
+                    status: .enrolled, snapshot: snapshot, connection: .connected))
+        let flow = BrewMDMFirstRunFlow(step: .live)
+        flow.observe(status: model.status)
+        #expect(flow.step == .enrolled(newlyApproved: false))
+    }
+
     @Test("renders every closed daemon status from a status fixture")
     @MainActor
     func rendersClosedStatuses() async {
@@ -1226,6 +1249,18 @@ private struct StatusClientFixture: BrewMDMDaemonStatusRequesting {
             throw BrewMDMDaemonStatusClientError.connectionUnavailable
         }
         return snapshot
+    }
+}
+
+private struct NativeUpdatesStatusClient: BrewMDMDaemonStatusRequesting,
+    BrewMDMPendingNativeUpdatesRequesting
+{
+    let snapshot: BrewMDMDaemonStatusSnapshot
+
+    func status() async throws -> BrewMDMDaemonStatusSnapshot { snapshot }
+
+    func pendingNativeUpdates() async throws -> PendingNativeUpdatesResponseV1 {
+        throw BrewMDMDaemonStatusClientError.connectionUnavailable
     }
 }
 

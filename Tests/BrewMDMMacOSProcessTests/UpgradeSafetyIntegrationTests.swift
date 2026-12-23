@@ -562,7 +562,8 @@ struct UpgradeSafetyIntegrationTests {
             blockingBehavior: .defer,
             deadlineAt: startTime + 86_400,
             initialNow: startTime,
-            initialRunning: []
+            initialRunning: [],
+            leaseDuration: 3_600
         )
         defer { harness.cleanup() }
 
@@ -575,6 +576,11 @@ struct UpgradeSafetyIntegrationTests {
 
         #expect(await harness.upgradeSafety.drainPendingDeliveries())
         #expect(await harness.statusServer.statuses().isEmpty)
+
+        // Dropping the status is not permission to upgrade, even once the server accepts again.
+        await harness.statusServer.setRefusing(false)
+        _ = await harness.worker.runCycle()
+        #expect(await harness.executor.executionCount == 0)
     }
 
     @Test("the detector sees an application from a different user's session")

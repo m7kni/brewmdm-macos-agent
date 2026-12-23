@@ -176,6 +176,18 @@ struct BrewMDMCLITests {
         #expect(failingLines.filter { $0.hasPrefix("FAIL ") }.count == 7)
     }
 
+    @Test("a waiting report leaves the Mac enrolled for doctor")
+    func doctorTreatsWaitingReportAsEnrolled() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.notConverging(reason: .reportDeliveryWaiting)
+        let result = await BrewMDMDoctorCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            isExecutable: { _ in true }
+        ).run()
+
+        #expect(result.standardOutput.contains("PASS daemon-running-and-enrolled:"))
+        #expect(result.standardOutput.contains("PASS policy-trust-state-present:"))
+    }
+
     @Test("doctor does not claim an active policy the daemon never reported")
     func doctorDoesNotClaimUnreportedPolicy() async throws {
         let result = await BrewMDMDoctorCLI(
