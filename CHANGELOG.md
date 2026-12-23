@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.63](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.62...v0.3.63) (2026-12-23)
+
+
+### Bug Fixes
+
+* **containment:** accept the daemon's answer that no policy is assigned ([#789](https://github.com/m7kni/brewmdm-macos-agent/issues/789)) ([bfbc462](https://github.com/m7kni/brewmdm-macos-agent/commit/bfbc46266536ff25ec050e9d56b3cb663aa07f5d))
+
 ## [0.3.62](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.61...v0.3.62) (2026-12-23)
 
 
