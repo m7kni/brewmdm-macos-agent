@@ -358,6 +358,10 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         throw EnrollmentTransportError.terminal
       }
     } catch is CancellationError {
+      if proofIsRepeatable {
+        phase = .awaitingPreapproval(claim)
+        throw EnrollmentTransportError.retryable(.preapproval)
+      }
       phase = .awaitingCompletion(claim)
       throw EnrollmentTransportError.preapprovalOutcomeUnknown
     } catch {

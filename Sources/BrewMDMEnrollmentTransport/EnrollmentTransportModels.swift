@@ -591,12 +591,15 @@ enum EnrollmentApplicationModels {
         receiptValue,
         "expectedPolicyKeyEpoch"
       )
+      // The token fixes the placement, and only the receipt says what it is.
+      let placementIsExpected =
+        expected.approvalProvenance == .organisationalAuthorisation || placement == expected.placement
       guard instanceId == expected.instanceId,
         claimId == expected.claimId,
         deviceId == expected.deviceId,
         keyId == expected.keyId,
         deviceName == expected.deviceName,
-        placement == expected.placement,
+        placementIsExpected,
         deviceAuthorityVersion == expected.deviceAuthorityVersion,
         expectedPolicyKeyEpoch == expected.expectedPolicyKeyEpoch
       else {
