@@ -1,5 +1,5 @@
 # Loop: brewmdm-macos-agent
-guarded-paths: .github/workflows/**, justfile, LOOP.md, Sources/BrewMDMRootHelper/**, Packaging/**, Package.swift, Package.resolved, Scripts/check-ci-policy*.sh, Scripts/check-package-policy*.sh, Scripts/check-release-workflow-policy*.sh, Tests/BrewMDMBuildTests/BrewMDMAgentBuildProtocolRevisionTests.swift, Tests/BrewMDMLoggingTests/BrewMDMEndpointLogTests.swift
+guarded-paths: .github/workflows/**, .github/workflow-policy/**, justfile, LOOP.md, Sources/BrewMDMRootHelper/**, Packaging/**, Package.swift, Package.resolved, Scripts/check-ci-policy*.sh, Scripts/check-package-policy*.sh, Scripts/check-release-workflow-policy*.sh, Tests/BrewMDMBuildTests/BrewMDMAgentBuildProtocolRevisionTests.swift, Tests/BrewMDMLoggingTests/BrewMDMEndpointLogTests.swift
 tier: guarded
 gate: just check
 ci-required: ci-success, pr-metadata-success

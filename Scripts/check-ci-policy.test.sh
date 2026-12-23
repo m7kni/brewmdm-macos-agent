@@ -413,10 +413,16 @@ for mutation in \
   expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
 done
 
-# A close merge must not cancel the run of the main commit before it.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' "$temporary_root/ci.yml"
-expect_failure main-runs-cancel-each-other "$temporary_root/ci.yml"
+# A push to main must not cancel the running run before it, and a waiting run must give way to a
+# newer push. A rerun must not be able to replace a newer waiting run.
+for mutation in \
+  'main-runs-cancel-each-other:s/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' \
+  'main-runs-never-give-way:s/ \|\| \(github\.event_name == .push. .*? .main.\)//' \
+  'rerun-replaces-a-waiting-run:s/ && github\.run_attempt == 1//'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  actionlint:\n)/$1    permissions:\n      pull-requests: write\n/m' "$temporary_root/ci.yml"
@@ -562,7 +568,10 @@ reject_lint_mutation lint-secret 's/^    steps:\n/    env:\n      FIXTURE: \x24\
 reject_lint_mutation lint-renamed 's/name: Trusted workflow lint/name: Workflow lint/'
 reject_lint_mutation lint-persisted-credentials 's/persist-credentials: false/persist-credentials: true/'
 reject_lint_mutation lint-floating-zizmor 's/(zizmor-action)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/'
-reject_lint_mutation lint-without-collector 's/^          bash "\$RUNNER_TEMP\/collect-workflow-policy"\n//m'
+reject_lint_mutation lint-without-collector 's/^        run: ruby "\$RUNNER_TEMP\/workflow-policy\/collect\.rb"\n//m'
+reject_lint_mutation lint-unchecked-merge 's/ \|\| \[ "\$head" != "\$HEAD_SHA" \]//'
+reject_lint_mutation lint-event-base 's/^    steps:\n/    env:\n      BASE: \x24\x7b\x7b github.event.pull_request.base.sha \x7d\x7d\n    steps:\n/m'
+reject_lint_mutation lint-engine-from-checkout 's/cat-file blob "\$BASE:/cat-file blob "HEAD:/'
 reject_lint_mutation lint-without-self-test 's/^      - name: Prove independent pull request workflow policy\n.*//ms'
 
 # Exercise the qualification fence on inert copies. No test runs the proof.
