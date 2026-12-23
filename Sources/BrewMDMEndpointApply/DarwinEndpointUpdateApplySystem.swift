@@ -97,7 +97,6 @@ package struct DarwinEndpointUpdateApplySystem: EndpointUpdateApplySystem, Senda
               status.st_uid == expectedOwnerID,
               status.st_gid == expectedGroupID,
               (status.st_mode & (S_IWGRP | S_IWOTH)) == 0,
-              status.st_nlink == 1,
               status.st_size > 0,
               status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
         else {

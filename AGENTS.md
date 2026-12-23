@@ -110,7 +110,7 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
 - **Never attempt Secure Enclave. No fallback path, no OS-version branch.** The service account has
   no unlockable keybag in a non-login session; a `Done` task describing an SE design is history.
 - launchd labels under the variant prefix (`uk.brewmdm` test, `app.brewmdm` production):
-  `.daemon` (UserName=brewmdm, non-root), `.apply` (root), `.containment`, `.root-helper`.
+  `.daemon` (UserName=brewmdm, non-root), `.apply` (root), `.scripts` (root), `.containment`, `.root-helper`.
 - Read-only remote commands run in the daemon's non-root context, never the mutation path or the
   root helper.
 - The companion is read-only except that it may submit self-service catalogue requests only to the

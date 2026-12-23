@@ -47,11 +47,11 @@ perl -0pi -e 's#(url: "[^"\n]+/brewmdm-agent-core\.git",\n[ \t]+revision: ")v[0-
 expect_failure stale-agent-core-tag "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/6fd1ae98332a774abe0b370898ee1ea82a3f1d1c/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.resolved"
+perl -0pi -e 's/ceabf6e4e2968c1e6ee3fbcf7b5c1f597b49672f/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.resolved"
 expect_failure stale-agent-core-revision "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
-perl -0pi -e 's/7f0642708a1e306bb7ff789448a36340e0367fc6/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
+perl -0pi -e 's/750613f8d41bec6b3d9b46e67cb233260fa8bfe8/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.swift"
 expect_failure changed-manifest-revision "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"
@@ -102,7 +102,7 @@ perl -0pi -e 's/revision: protocolRevision/from: "0.1.0"/' "$temporary_root/Pack
 expect_failure mutable-semantic-range "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/7f0642708a1e306bb7ff789448a36340e0367fc6/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
+perl -0pi -e 's/750613f8d41bec6b3d9b46e67cb233260fa8bfe8/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' "$temporary_root/Package.resolved"
 expect_failure changed-resolution "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"

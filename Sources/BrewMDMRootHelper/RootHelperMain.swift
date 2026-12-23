@@ -15,7 +15,10 @@ public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
     public let machServiceName: BrewMDMRootHelperMachServiceName
     public let clientIdentity: BrewMDMCodeSigningIdentity
     public let deviceIdentityMachServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName
+    /// The programs that may connect as the service account.
     public let deviceIdentityClientIdentities: BrewMDMCodeSigningIdentitySet
+    /// The script runner, the only program that may connect as root. It may only read the public key.
+    public let rootClientIdentity: BrewMDMCodeSigningIdentity
 
     public static func make(
         signingInfo: any BrewMDMSelfSigningInfoProviding,
@@ -43,6 +46,10 @@ public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
                     BrewMDMExecutableContract.daemonBundleIdentifier,
                     BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
                 ]
+            ),
+            rootClientIdentity: BrewMDMCodeSigningIdentity(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifier: BrewMDMExecutableContract.scriptRunnerBundleIdentifier
             )
         )
     }
@@ -142,6 +149,7 @@ enum BrewMDMRootHelperMain {
             let deviceIdentityListener = BrewMDMRootHelperListener(
                 machServiceName: configuration.deviceIdentityMachServiceName,
                 clientIdentities: configuration.deviceIdentityClientIdentities,
+                rootIdentity: configuration.rootClientIdentity,
                 expectedUserIdentifier: account.userIdentifier,
                 expectedGroupIdentifier: account.groupIdentifier
             ) { peer in

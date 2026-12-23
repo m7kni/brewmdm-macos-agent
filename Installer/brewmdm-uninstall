@@ -8,6 +8,13 @@ if [ "$(/usr/bin/id -u)" != "0" ]; then
     exit 77
 fi
 
+# Stopping the script runner ends its script, and with it this uninstaller. The
+# runner sets this name for every script, so the check catches mistakes only.
+if [ -n "${BREWMDM_SCRIPT_RUN:-}" ]; then
+    echo 'brewmdm-uninstall: a BrewMDM script cannot remove the agent that runs it; uninstall from device management or as an administrator' >&2
+    exit 75
+fi
+
 identifier_prefix="__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__"
 case "$identifier_prefix" in
     app.brewmdm) receipt_variant=production ;;
@@ -44,9 +51,31 @@ wait_for_daemon_exit() {
     done
 }
 
+# bootout returns before the job has gone. The script runner may first have to
+# end a script, for which launchd gives it 30 seconds.
+wait_for_scripts_exit() {
+    waited_seconds=0
+    while :; do
+        set +e
+        /bin/launchctl print "$launchd_target" >/dev/null 2>&1
+        scripts_probe_status=$?
+        set -e
+        case "$scripts_probe_status" in
+            0) ;;
+            113) return 0 ;;
+            *) exit "$scripts_probe_status" ;;
+        esac
+        if [ "$waited_seconds" -ge 40 ]; then
+            exit 75
+        fi
+        /bin/sleep 1
+        waited_seconds=$((waited_seconds + 1))
+    done
+}
+
 # All launchd targets derive from the installed build variant. A loaded root service must stop successfully
 # before ownership is restored; an absent service is already safely stopped.
-for suffix in apply containment root-helper daemon
+for suffix in scripts apply containment root-helper daemon
 do
     label="$identifier_prefix.$suffix"
     launchd_target="system/$label"
@@ -59,6 +88,9 @@ do
         113) ;;
         *) exit "$launchd_probe_status" ;;
     esac
+    if [ "$suffix" = scripts ]; then
+        wait_for_scripts_exit
+    fi
     if [ "$suffix" = daemon ]; then
         # bootout prevents another launchd start, then the fixed executable
         # identity closes the inspection-to-bootout race before state cleanup.
@@ -122,6 +154,19 @@ remove_app_bundle_and_prove_absent() {
     fi
 }
 
+# The script runner's own directory. It holds its records, its results and what
+# a stopped script left behind, so it goes as a whole. A user can mount a volume
+# in their own run's directory, and -x keeps out of it. No user may stop an
+# uninstall that way, so the rest goes on and the failure is reported at the end.
+scripts_directory_remains=0
+remove_scripts_bundle_and_prove_absent() {
+    asset="/private/var/db/brewmdm-scripts"
+    /bin/rm -rfx -- "$asset" || true
+    if [ -e "$asset" ] || [ -L "$asset" ]; then
+        scripts_directory_remains=1
+    fi
+}
+
 # Removal order, so that a run cut short at any point leaves a state this
 # script finishes when it is run again: launchd jobs first so nothing loads at
 # boot, then payload and state, the package receipt, the lifecycle, the
@@ -134,7 +179,7 @@ prune_empty_directory() {
     fi
 }
 
-for suffix in root-helper daemon containment apply
+for suffix in root-helper daemon containment apply scripts
 do
     remove_and_prove_absent "/Library/LaunchDaemons/$identifier_prefix.$suffix.plist"
 done
@@ -146,6 +191,9 @@ remove_app_bundle_and_prove_absent
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-user-agent"
 remove_and_prove_absent "/usr/local/bin/brewmdm"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-endpoint-apply"
+remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-script-runner"
+remove_scripts_bundle_and_prove_absent
+remove_and_prove_absent "/private/etc/brewmdm/policy-trust.v1.json"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-command-observer"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brew-command-launcher"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brew-command-tombstone"
@@ -201,3 +249,8 @@ remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-li
 prune_empty_directory "/private/var/db/brewmdm-installer"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"
 prune_empty_directory "/Library/Application Support/BrewMDM"
+
+if [ "$scripts_directory_remains" -ne 0 ]; then
+    echo 'brewmdm-uninstall: everything was removed except /private/var/db/brewmdm-scripts; unmount any volume in it, then delete that directory' >&2
+    exit 74
+fi

@@ -25,6 +25,7 @@ late_writer_signal="$temporary_root/daemon-booted"
 late_writer_artifact="$temporary_root/db/brewmdm/endpoint-log-status.v1"
 
 printf '%s\n' \
+  "system/$identifier_prefix.scripts" \
   "system/$identifier_prefix.apply" \
   "system/$identifier_prefix.containment" \
   "system/$identifier_prefix.root-helper" \
@@ -33,6 +34,7 @@ printf '%s\n' \
 
 reset_services() {
   printf '%s\n' \
+    "system/$identifier_prefix.scripts" \
     "system/$identifier_prefix.apply" \
     "system/$identifier_prefix.containment" \
     "system/$identifier_prefix.root-helper" \
@@ -66,6 +68,8 @@ fake_launchctl() {
       target=$1
       printf 'bootout %s\n' "$target" >> "$BREWMDM_TEST_EVENTS"
       if [ "${BREWMDM_TEST_BOOTOUT_FAILURE:-}" = "$target" ]; then return 71; fi
+      # launchd answers before the job has gone.
+      if [ "${BREWMDM_TEST_BOOTOUT_STICKY:-}" = "$target" ]; then return 0; fi
       while IFS= read -r state_line; do
         [ "$state_line" = "$target" ] || printf '%s\n' "$state_line"
       done < "$BREWMDM_TEST_SERVICE_STATE" > "$BREWMDM_TEST_SERVICE_STATE.next"
@@ -127,7 +131,19 @@ fake_sleep() {
   /bin/sleep "$@"
 }
 
-logged_rm() { printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rm "$@"; }
+logged_rm() {
+  # The rm on Linux has no -x, so the events and the removal leave it out.
+  stays_on_volume=0
+  if [ "$1" = -rfx ]; then stays_on_volume=1; shift; set -- -rf "$@"; fi
+  printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"
+  # A mount point itself cannot go. Without -x the files on it do.
+  if [ -n "${BREWMDM_TEST_MOUNT:-}" ] && [ "${3:-}" = "${BREWMDM_TEST_MOUNT%%/runs/*}" ]; then
+    if [ "$stays_on_volume" = 0 ]; then /bin/rm -rf -- "$BREWMDM_TEST_MOUNT/file"; fi
+    find "$3" ! -path "$BREWMDM_TEST_MOUNT" ! -path "$BREWMDM_TEST_MOUNT/*" -delete 2>/dev/null || true
+    return 1
+  fi
+  /bin/rm "$@"
+}
 logged_rmdir() { printf 'rmdir %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rmdir "$@"; }
 EOF
 
@@ -318,13 +334,14 @@ assert_ordered_success() {
   reset_services
   make_assets
   run_uninstaller "$script" 0
-  expected="bootout system/$identifier_prefix.apply
+  expected="bootout system/$identifier_prefix.scripts
+bootout system/$identifier_prefix.apply
 bootout system/$identifier_prefix.containment
 bootout system/$identifier_prefix.root-helper
 bootout system/$identifier_prefix.daemon
 bootout gui/501/$identifier_prefix.user-agent
 lifecycle uninstall"
-  actual=$(sed -n '1,6p' "$events")
+  actual=$(sed -n '1,7p' "$events")
   [ "$actual" = "$expected" ] || return 1
   test ! -e "$temporary_root/launchdaemons/$identifier_prefix.apply.plist"
   test ! -e "$temporary_root/launchagents/$identifier_prefix.user-agent.plist"
@@ -475,6 +492,58 @@ unset BREWMDM_TEST_PRINT_FAILURE BREWMDM_TEST_PRINT_STATUS
 [ "$print_failure_status" -eq 70 ] || { echo "print failure exited $print_failure_status" >&2; exit 1; }
 ! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after print failure' >&2; exit 1; }
 ! grep -q '^rm ' "$events" || { echo 'removal ran after print failure' >&2; exit 1; }
+
+# A user can mount a volume inside the script runner's directory. The uninstall
+# must leave the volume alone, remove everything else and then fail.
+: > "$events"
+reset_services
+make_assets
+mounted="$temporary_root/db/brewmdm-scripts/runs/one/tmp/volume"
+/bin/mkdir -p "$mounted" "$temporary_root/db/brewmdm-scripts/records"
+printf 'kept\n' > "$mounted/file"
+: > "$temporary_root/db/brewmdm-scripts/records/history.v1.json"
+set +e
+BREWMDM_TEST_MOUNT="$mounted" run_uninstaller "$uninstaller" 0 2> "$temporary_root/mount-report"
+mount_status=$?
+set -e
+unset BREWMDM_TEST_MOUNT
+[ "$mount_status" -eq 74 ] || { echo "an uninstall with a mounted volume exited $mount_status" >&2; exit 1; }
+[ "$(cat "$mounted/file" 2>/dev/null)" = kept ] || { echo 'the uninstall emptied a mounted volume' >&2; exit 1; }
+[ ! -e "$temporary_root/db/brewmdm-scripts/records/history.v1.json" ] || { echo 'the script records were left behind' >&2; exit 1; }
+mapped_for shell file > "$temporary_root/mount-files"
+while IFS= read -r mapped; do
+  [ ! -e "$mapped" ] || { echo "a mounted volume stopped the removal of $mapped" >&2; exit 1; }
+done < "$temporary_root/mount-files"
+[ ! -s "$receipts" ] || { echo 'a mounted volume kept the package receipt' >&2; exit 1; }
+grep -F 'brewmdm-scripts; unmount any volume in it' "$temporary_root/mount-report" >/dev/null
+/bin/rm -rf -- "$temporary_root/db/brewmdm-scripts"
+
+# A script job that launchd cannot end within the wait still has a root script
+# running, so nothing may be removed under it.
+: > "$events"
+reset_services
+make_assets
+set +e
+BREWMDM_TEST_BOOTOUT_STICKY="system/$identifier_prefix.scripts" BREWMDM_TEST_FAST_SLEEP=1 \
+  run_uninstaller "$uninstaller" 0
+sticky_scripts_status=$?
+set -e
+unset BREWMDM_TEST_BOOTOUT_STICKY BREWMDM_TEST_FAST_SLEEP
+[ "$sticky_scripts_status" -eq 75 ] || { echo "a script job that never ended exited $sticky_scripts_status" >&2; exit 1; }
+[ "$(cat "$events")" = "bootout system/$identifier_prefix.scripts" ] || { echo 'the uninstall went on while a script still ran' >&2; exit 1; }
+
+# A script that the runner started would end itself by stopping the runner.
+: > "$events"
+reset_services
+make_assets
+set +e
+BREWMDM_SCRIPT_RUN=01890f2e-0000-7000-8000-000000000001 run_uninstaller "$uninstaller" 0 2> "$temporary_root/script-refusal"
+script_refusal_status=$?
+set -e
+unset BREWMDM_SCRIPT_RUN
+[ "$script_refusal_status" -eq 75 ] || { echo "an uninstall from a BrewMDM script exited $script_refusal_status" >&2; exit 1; }
+[ ! -s "$events" ] || { echo 'an uninstall from a BrewMDM script reached teardown' >&2; exit 1; }
+grep -F 'a BrewMDM script cannot remove the agent that runs it' "$temporary_root/script-refusal" >/dev/null
 
 # pgrep distinguishes absence (1) from invocation/internal errors (2/3). An
 # internal error must fail before cleanup rather than proving quiescence.
@@ -977,10 +1046,12 @@ assert_unknown_variant_refuses_before_teardown() {
 }
 
 # M3: the uninstaller text must not reach enrolment or configuration profiles.
+# One line in the shared directory is the package's own to remove: the trust pin
+# file (its manifest row says shell). Only that exact line is allowed.
 assert_uninstaller_text_clean() {
-  ! grep -iE -e '/usr/bin/profiles' -e '(^|[[:space:];|&(])profiles([[:space:]]|$)' \
+  ! grep -vFx -- 'remove_and_prove_absent "/private/etc/brewmdm/policy-trust.v1.json"' "$1" | grep -iE -e '/usr/bin/profiles' -e '(^|[[:space:];|&(])profiles([[:space:]]|$)' \
     -e 'mdmclient' -e '/etc/brewmdm' -e 'brewmdm-bootstrap' -e 'ConfigurationProfiles' \
-    -e 'Managed Preferences' -e 'enrollment' -e 'enrolment' "$1" >/dev/null
+    -e 'Managed Preferences' -e 'enrollment' -e 'enrolment' >/dev/null
 }
 
 # M4: every fixed file name a store or the lifecycle declares has a manifest
@@ -1109,11 +1180,11 @@ for loop_line in '    remove_and_prove_absent "'"$temporary_root"'/launchdaemons
   echo "$loop_line" >> "$temporary_root/row-lines"
 done
 row_count=$(wc -l < "$temporary_root/row-lines" | tr -d ' ')
-# One uninstaller line per file or bundle row, except that the four launchd
+# One uninstaller line per file or bundle row, except that the five launchd
 # plists share a loop, plus one line per directory pruned.
 shell_file_rows=$({ paths_for shell file; paths_for shell bundle; } | wc -l | tr -d ' ')
 shell_directory_rows=$(paths_for shell directory-if-empty | wc -l | tr -d ' ')
-expected_row_lines=$((shell_file_rows - 4 + 1 + shell_directory_rows))
+expected_row_lines=$((shell_file_rows - 5 + 1 + shell_directory_rows))
 [ "$row_count" -eq "$expected_row_lines" ] || { echo "the uninstaller has $row_count removal lines, the manifest implies $expected_row_lines" >&2; exit 1; }
 while IFS= read -r row_line; do
   make_row_mutant "$row_line"
@@ -1189,7 +1260,9 @@ echo 'green: the owned set, order, receipt, directories and interrupted states m
 # uninstaller text stays clear of enrolment and profile tooling, and a mutant
 # that reaches any of them is rejected.
 assert_uninstaller_text_clean "$repo_root/Installer/brewmdm-uninstall" || { echo 'the uninstaller text reaches enrolment or profile tooling' >&2; exit 1; }
-for text_mutant in 'profiles remove -all' '# mdmclient' 'x=/private/etc/brewmdm' 'x=brewmdm-bootstrap' 'x=ConfigurationProfiles' 'x="Managed Preferences"' 'x=enrollment'; do
+for text_mutant in 'profiles remove -all' '# mdmclient' 'x=/private/etc/brewmdm' 'x=brewmdm-bootstrap' 'x=ConfigurationProfiles' 'x="Managed Preferences"' 'x=enrollment' \
+  'remove_and_prove_absent "/private/etc/brewmdm"' 'remove_and_prove_absent "/private/etc/brewmdm/enrollment.v1.json"' \
+  'remove_and_prove_absent "/private/etc/brewmdm/policy-trust.v1.json" # and more'; do
   { cat "$repo_root/Installer/brewmdm-uninstall"; printf '%s\n' "$text_mutant"; } > "$temporary_root/mutant-text"
   if assert_uninstaller_text_clean "$temporary_root/mutant-text"; then
     echo "text mutant unexpectedly passed: $text_mutant" >&2

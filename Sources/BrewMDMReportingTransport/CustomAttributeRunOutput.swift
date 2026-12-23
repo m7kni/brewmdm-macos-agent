@@ -1,4 +1,5 @@
 import BrewMDMInventoryCollector
+import BrewMDMManagedScript
 import BrewMDMProtocol
 
 /// What one run of an attribute script produced. It is inert: it holds no

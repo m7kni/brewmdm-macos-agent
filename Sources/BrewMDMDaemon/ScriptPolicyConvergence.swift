@@ -12,11 +12,17 @@ struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergence
     let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
     let logger: any BrewMDMEndpointLogging
     var tapTrust: ManagedTapTrustConvergence?
+    /// Exchanges work and results with the root script runner. False when the policy's scripts must
+    /// not run in this cycle.
+    var scriptWork: (@Sendable () async -> Bool)?
 
     func refresh() async {
         // Failed evidence delivery must not block ordinary enforcement or authorise cached work.
         let ready = try? await scripts.prepare()
-        guard let online = try? await refreshOnline(ready?.credential) else { return }
+        let online = try? await refreshOnline(ready?.credential)
+        // Script work does not depend on the policy, so a refused policy does not hold it back.
+        let policyScriptsMayRun = await scriptWork?() ?? true
+        guard let online else { return }
         if online.acceptance == .accepted {
             if let policy = try? await policyProvider.enforcementContext() {
                 await upgradeSafetyDrainer.syncPolicy(policy)
@@ -26,7 +32,7 @@ struct HomebrewRemotePolicyConvergenceRefresher: HomebrewRemotePolicyConvergence
         // Also for an unchanged policy: a tap's remote may have changed, or an
         // earlier attempt or report may still be waiting.
         await tapTrust?.converge()
-        if let ready, let original = online.original {
+        if policyScriptsMayRun, let ready, let original = online.original {
             try? await scripts.run(original: original, ready: ready)
         }
     }

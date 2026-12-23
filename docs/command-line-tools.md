@@ -34,6 +34,19 @@ Missing tools do not always stop Homebrew. Its documentation says that on Apple 
 bottles install without developer tools, and that building a formula from source needs the tools
 or Xcode. A posture finding should say that.
 
+## What a Python script needs
+
+The agent runs Python scripts only with the `python3` in `/Library/Developer/CommandLineTools`.
+
+- It never uses the `python3` from Homebrew or from inside Xcode, and it does not install the tools
+  for the script. Without them the result is `interpreter-unavailable`.
+- Python starts with `-I`. It ignores `PYTHON` variables and packages that a person installed for
+  themselves. It can load packages that an administrator installed for everyone.
+- The root script job adds one condition: only root may be able to change the interpreter and those
+  packages. Otherwise it reports `interpreter-unavailable` too.
+
+Use `zsh` or `bash` for a script that must run on every Mac.
+
 ## Why the agent does not install them
 
 The service account is not root and the root helper runs no commands, so installing the tools is

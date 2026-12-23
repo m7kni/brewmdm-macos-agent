@@ -278,7 +278,6 @@ public final class ConfigurationProfilesSnapshot: @unchecked Sendable {
             && status.st_uid == expectedOwnerID
             && status.st_gid == expectedGroupID
             && (status.st_mode & 0o7777) == (S_IRUSR | S_IRGRP)
-            && status.st_nlink == 1
             && status.st_size >= 0
             && status.st_size <= off_t(DeviceFactsLimitsV1.outerIngressBytes)
             && (expectedSize.map { status.st_size == $0 } ?? true)

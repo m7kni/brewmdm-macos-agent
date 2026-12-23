@@ -4,13 +4,15 @@
 # Columns, tab separated: path, kind, origin, remover.
 #   kind: file, bundle, prefix-glob, directory, directory-if-empty, receipt
 #   origin: payload, preinstall, lifecycle, store, external (supplied by an administrator or the system)
-#   remover: shell, lifecycle, home (removed with the service home), kept, never
+#   remover: shell, lifecycle, home (removed with the service home), tree (removed with the script
+#     runner's directory), kept, never
 # __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__ is the placeholder the uninstaller is staged with.
 # A receipt row is the package receipt identifier of the production variant, which the harness runs.
 /Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.root-helper.plist	file	payload	shell
 /Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.daemon.plist	file	payload	shell
 /Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.containment.plist	file	payload	shell
 /Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.apply.plist	file	payload	shell
+/Library/LaunchDaemons/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.scripts.plist	file	payload	shell
 /Library/LaunchAgents/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.user-agent.plist	file	payload	shell
 /Library/PrivilegedHelperTools/__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.root-helper	file	payload	shell
 /Library/Application Support/BrewMDM/BrewMDMDaemon.app	bundle	payload	shell
@@ -18,6 +20,7 @@
 /Applications/BrewMDM.app	bundle	payload	shell
 /Library/Application Support/BrewMDM/brewmdm-user-agent	file	payload	shell
 /Library/Application Support/BrewMDM/brewmdm-endpoint-apply	file	payload	shell
+/Library/Application Support/BrewMDM/brewmdm-script-runner	file	payload	shell
 /Library/Application Support/BrewMDM/brewmdm-command-observer	file	payload	shell
 /Library/Application Support/BrewMDM/brew-command-launcher	file	payload	shell
 /Library/Application Support/BrewMDM/brew-command-tombstone	file	payload	shell
@@ -124,6 +127,21 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm/homebrew-trust	directory	store	home
 /private/var/db/brewmdm/homebrew-trust/homebrew/trust.json	file	store	home
 /private/var/db/brewmdm/homebrew-trust/homebrew/trust.json.lock	file	store	home
+/private/var/db/brewmdm/script-work.v1.json	file	store	home
+/private/var/db/brewmdm/.script-work.v1.json.tmp	file	store	home
+/private/var/db/brewmdm/script-work-sent.v1.json	file	store	home
+/private/var/db/brewmdm/.script-work-sent.v1.json.tmp	file	store	home
+/private/var/db/brewmdm-scripts	bundle	store	shell
+/private/var/db/brewmdm-scripts/.script-runner.v1.lock	file	store	tree
+/private/var/db/brewmdm-scripts/records/trust.v1.json	file	store	tree
+/private/var/db/brewmdm-scripts/records/.trust.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/records/history.v1.json	file	store	tree
+/private/var/db/brewmdm-scripts/records/.history.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/results/status.v1.json	file	store	tree
+/private/var/db/brewmdm-scripts/results/.status.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/results/.result.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/results/pass.v1	file	store	tree
+/private/etc/brewmdm/policy-trust.v1.json	file	external	shell
 /private/etc/brewmdm/enrollment.v1.json	file	external	never
 /private/var/db/brewmdm-bootstrap	directory	external	never
 /private/var/db/ConfigurationProfiles/Settings/.profilesAreInstalled	file	external	never

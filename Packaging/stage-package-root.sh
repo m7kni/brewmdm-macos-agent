@@ -137,6 +137,7 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_s
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-command-observer" "$application_support/brewmdm-command-observer"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-endpoint-apply" "$application_support/brewmdm-endpoint-apply"
+stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-script-runner" "$application_support/brewmdm-script-runner"
 /usr/bin/install -m 755 "$repo_root/Resources/BrewCommandPathShim/brew-command-launcher" \
     "$application_support/brew-command-launcher"
 /usr/bin/install -m 755 "$repo_root/Resources/BrewCommandPathShim/brew-command-tombstone" \
@@ -164,6 +165,8 @@ test "$apply_cadence" -gt 0
 /usr/bin/plutil -replace StartInterval -integer "$apply_cadence" "$apply_plist"
 test "$(/usr/bin/plutil -extract StartInterval raw -o - "$apply_plist")" = \
     "$apply_cadence"
+stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.scripts.plist" \
+    "$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.scripts.plist"
 containment_plist="$launch_daemons/$BREWMDM_PRODUCT_IDENTIFIER_PREFIX.containment.plist"
 stage_identifier_plist "$repo_root/Launchd/uk.brewmdm.containment.plist" "$containment_plist"
 containment_cadence=$(

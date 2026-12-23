@@ -405,10 +405,24 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 logger: logger,
                 tapTrust: Self.makeTapTrustConvergence(
                     custodian: custodian, policyProvider: policyProvider, gate: invocationGate
-                )
+                ),
+                scriptWork: { await Self.exchangeScriptWork(custodian: custodian) }
             ),
             upgradeSafetyDrainer: upgradeSafetyCoordinator
         )
+    }
+
+    /// The policy's scripts run as before only when there is no runner, or no work route and
+    /// the runner is done with the work it had.
+    private static func exchangeScriptWork(custodian: BrewMDMEnrollmentCustodian) async -> Bool {
+        if ScriptWorkCourier.runnerIsAbsent() { return true }
+        guard let context = try? await custodian.verifiedReportingContext(),
+              let transport = try? URLSessionAgentHTTPTransport(baseOrigin: context.origin)
+        else { return false }
+        return await ScriptWorkCourier(
+            sessionAcquirer: custodian, transport: transport,
+            enrollment: "\(context.binding.instanceID)/\(context.binding.deviceID)"
+        ).exchange()
     }
 
     private static func makeTapTrustConvergence(

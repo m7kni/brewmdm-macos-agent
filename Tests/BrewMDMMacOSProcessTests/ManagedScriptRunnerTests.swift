@@ -1,3 +1,4 @@
+import BrewMDMManagedScript
 import BrewMDMProtocol
 import Darwin
 import Dispatch
@@ -31,6 +32,14 @@ struct ManagedScriptRunnerTests {
         #expect(result.standardError == ManagedScriptOutput(text: "err\n", truncated: false))
         #expect(result.identity == script.identity)
         #expect(result.revision == script.revision)
+    }
+
+    @Test("no interpreter comes from Homebrew or from the stub that asks to install developer tools", arguments: [
+        (ManagedScriptInterpreter.zsh, "/bin/zsh"), (.bash, "/bin/bash"),
+        (.python3, "/Library/Developer/CommandLineTools/usr/bin/python3"),
+    ])
+    func interpretersAreAFixedList(interpreter: ManagedScriptInterpreter, path: String) {
+        #expect(interpreter.executablePaths == [path])
     }
 
     @Test("a death by signal is not an exit status")
@@ -417,33 +426,55 @@ struct ManagedScriptRunnerTests {
         try await expectGone(pidsIn: pids, count: 1)
     }
 
-    @Test("nothing outside its own library names the script runtime")
-    func runtimeStaysInTheContainmentLibrary() throws {
-        // Unmounted: the change that mounts it in the daemon allows exactly the
-        // composition file it adds.
+    @Test("only the script libraries and the script job name the script runtime")
+    func runtimeStaysInTheScriptLibraries() throws {
+        // Exactly these. The library is shared by the service account's runtime and the root job.
+        let scriptTargets: Set = ["BrewMDMMacOSProcess", "BrewMDMManagedScript", "BrewMDMScriptRunner"]
+        // Exactly these files may import the library, and may name nothing of the runtime.
+        let importers = [
+            // Reads an attribute's value with the parser that the root job uses too.
+            "BrewMDMReportingTransport/CustomAttributeRunOutput.swift",
+            // Installs the fixed zsh start-up file that the root job compares.
+            "BrewMDMDaemon/BrewMDMInstallLifecycle.swift",
+        ]
         let sources = URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Sources")
-        let targets = try FileManager.default.contentsOfDirectory(atPath: sources.path)
-            .filter { !$0.hasPrefix(".") }
-        for expected in ["BrewMDMDaemon", "BrewMDMContainmentExecutor", "BrewMDMConformanceProbe", "BrewMDMRootHelper"] {
-            #expect(targets.contains(expected))
+        let targets = Set(try FileManager.default.contentsOfDirectory(atPath: sources.path)
+            .filter { !$0.hasPrefix(".") })
+        #expect(scriptTargets.isSubset(of: targets))
+        let checked = targets.subtracting(scriptTargets)
+        // The root helper, the companion with its user agent, the conformance probe and the daemon side.
+        for expected in [
+            "BrewMDMRootHelper", "BrewMDMApp", "BrewMDMServiceLifecycle", "BrewMDMConformanceProbe",
+            "BrewMDMDaemon", "BrewMDMContainmentExecutor",
+        ] {
+            #expect(checked.contains(expected), "\(expected) is not checked")
         }
-        let library = try sourceFiles(in: sources.appending(path: "BrewMDMMacOSProcess"))
-            .filter { try namesRuntime($0) }
-        #expect(!library.isEmpty)
-        for target in targets where target != "BrewMDMMacOSProcess" {
+        for target in scriptTargets.intersection(targets) {
+            let named = try sourceFiles(in: sources.appending(path: target)).flatMap { try runtimeLines($0) }
+            #expect(!named.isEmpty, "\(target) no longer names the script runtime")
+        }
+        let importerPaths = Set(importers.map { sources.appending(path: $0).path })
+        var imported: Set<String> = []
+        for target in checked {
             let files = try sourceFiles(in: sources.appending(path: target))
             #expect(!files.isEmpty)
             for file in files {
-                let names = try namesRuntime(file)
-                #expect(!names, "\(target)/\(file.lastPathComponent) names the script runtime")
+                let lines = try runtimeLines(file)
+                if importerPaths.contains(file.path), lines == ["import BrewMDMManagedScript"] {
+                    imported.insert(file.path)
+                } else {
+                    #expect(lines.isEmpty, "\(target)/\(file.lastPathComponent) names the script runtime")
+                }
             }
         }
+        #expect(imported == importerPaths)
     }
 
-    private func namesRuntime(_ file: URL) throws -> Bool {
-        try String(contentsOf: file, encoding: .utf8).contains("ManagedScript")
+    private func runtimeLines(_ file: URL) throws -> [String] {
+        try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline)
+            .filter { $0.contains("ManagedScript") }.map(String.init)
     }
 
     private func sourceFiles(in directory: URL) throws -> [URL] {

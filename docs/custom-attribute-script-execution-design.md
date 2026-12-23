@@ -30,15 +30,76 @@ authenticated result route.
   verifies, launches or signs for a script, and execution never calls it.
 - The feature adds no new privilege path and no new Mach service.
 
+## The root script job
+
+A separate root job, `brewmdm-script-runner`, is in the source. It acts only when a server offers
+signed script work, and no Mac has it until a signed release carries it. Until then, the section
+above describes the whole runtime.
+
+- launchd starts it when its work file changes, at start-up and on an interval. It has no Mach
+  service and takes no work from its arguments or environment.
+- It checks the server's signature, this Mac's key and the document's age itself. The daemon only
+  carries the document and the results. Nothing that the `brewmdm` account can write is trusted.
+- It trusts a policy key from a managed profile, from a root-owned file, or from its own first TLS
+  connection to the managed server address. It never takes one from the daemon. A profile or file
+  that names another server than the managed address blocks scripts. The job reports which key it
+  trusts.
+- It cannot yet follow a planned change of the policy key by itself. A Mac with the managed trust
+  profile gets the new key from that profile. A Mac without device management runs no scripts under
+  the new key until an administrator places the pin file
+  `/private/etc/brewmdm/policy-trust.v1.json`, or runs `brewmdm-script-runner reset-trust` as root.
+  Until then it still trusts the old key, so do not count a leaked key as retired on such a Mac.
+- What the server signed holds for good. What the Mac's own clock said holds only until the server
+  signs something newer or, before the first document, until the clock goes back. So setting the
+  clock back stops scripts and does not prolong old work.
+- It runs only `/bin/zsh`, `/bin/bash` and the Command Line Tools `python3`, and only while root
+  alone can change them. It runs no Homebrew command. Python may load packages that an administrator
+  installed for everyone. If another account can change any file there, no Python script runs.
+- It closes the ways by which a shell loads other code before the script or on its behalf. The
+  environment is a fixed list plus the script's own data, whose names cannot be `FPATH`, `ZDOTDIR`,
+  `BASH_ENV`, `ENV`, `SHELLOPTS` or an exported function. No start-up file runs except the agent's
+  own `/etc/zshenv`. zsh looks for functions only in `/usr/share/zsh`, and so does a zsh that any
+  script starts, unless the script changes `FPATH`.
+- Its records are in a directory that only root can open. A second name for one of root's files, such
+  as a hard link, changes nothing. Only the work file, which the `brewmdm` account writes, must have
+  one name.
+- `reset-trust` says what it removed. It works when the history of runs cannot be read, and says
+  that scripts may then run again.
+- The rest is the script author's duty. A root script must not run, source or load anything from a
+  place that another account can change, such as `/opt/homebrew`, `/usr/local` or a home folder. That
+  includes every module path that a script adds for Perl, Ruby or another language.
+- A script runs as root, or as the person whose session is on the screen when an administrator
+  chooses that. The job joins that session, gives root up and checks that it cannot get it back
+  before the script starts. Such a script waits while nobody is signed in. If that person signs
+  out before the script begins, it waits again. That person can read the script's file and cannot
+  change it, but can still stop the script or alter its output. If it cannot start while they are signed in, the
+  result says so and is not taken for the script's own exit status.
+- It writes each start to disk before the script runs, so a crash can lose a result but cannot
+  repeat a script. If its record cannot be read for a moment, nothing starts and the next pass tries
+  again. A damaged record is replaced, and then only newer work is accepted.
+- It keeps a result until the server would no longer take it, and counts the ones it drops.
+- When the server answers that it has no work for this Mac, the daemon removes the work it holds.
+  That happens when the server may no longer sign with the key that the job trusts. The job then
+  starts nothing more. A script that has begun goes on, every result is kept, and work that comes
+  back runs nothing twice. If the server gives no answer, or refuses for now, the work stays and
+  ends within a day.
+- While the server offers signed script work, the daemon runs no script from the policy. A server
+  without that route keeps the behaviour above. If a server had the route and loses it, work that
+  the Mac holds stays good until it ends, within a day. The daemon then removes it, waits until the
+  job has finished what it is doing, and only then runs scripts from the policy.
+- The job and the policy keep separate histories. So after a return to a server without the route, a
+  run-once script that the job already ran can run once more, and a repeating script can run early.
+
 ## Authority
 
 - The script body, its interpreter, its schedule and, for an attribute, its
   result type travel in the signed effective-policy document. The agent already
   verifies that document. It runs only a script that is in its current
   verified policy.
-- The interpreter is one of a fixed set: `zsh`, `bash`, or `python3` where
-  present. The policy names one of them. It cannot name another executable,
-  path or argument list.
+- The interpreter is one of a fixed set: `zsh`, `bash` or `python3`. The policy
+  names one of them. It cannot name another executable, path or argument list.
+  Python needs the Command Line Tools: see
+  [what a Python script needs](command-line-tools.md#what-a-python-script-needs).
 - A script runs on a schedule or once, as its policy says. An attribute
   assignment always recurs. An administrator `run-now` or `retry` runs once.
 - Each entry carries an exclusive `expiresAt`, at most a day after the

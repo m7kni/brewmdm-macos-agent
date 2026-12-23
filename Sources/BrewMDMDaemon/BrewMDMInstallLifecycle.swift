@@ -1,6 +1,7 @@
 import BrewMDMBuild
 import BrewMDMHomebrewOwnership
 import BrewMDMInventoryCore
+import BrewMDMManagedScript
 import BrewMDMReportingTransport
 import BrewMDMServiceLifecycle
 import BrewMDMXPC

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.scripts</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/Application Support/BrewMDM/brewmdm-script-runner</string>
+    </array>
+    <key>ProcessType</key>
+    <string>Standard</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>WatchPaths</key>
+    <array>
+        <string>/private/var/db/brewmdm/script-work.v1.json</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
+</dict>
+</plist>

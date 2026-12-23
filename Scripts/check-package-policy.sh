@@ -27,10 +27,10 @@ if ! /usr/bin/plutil -extract pins raw -o - "$resolved" >/dev/null 2>&1; then
   fail "plutil could not extract 'pins' from $resolved -- not a valid plist/JSON or missing that key"
 fi
 
-revision='7f0642708a1e306bb7ff789448a36340e0367fc6'
+revision='750613f8d41bec6b3d9b46e67cb233260fa8bfe8'
 url='https://github.com/m7kni/brewmdm-protocol.git'
-core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
-core_tag='v0.1.34'
+core_revision='ceabf6e4e2968c1e6ee3fbcf7b5c1f597b49672f'
+core_tag='v0.1.35'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
 
 count=$(grep -Fxc '        .macOS("27.0"),' "$manifest" || true)
@@ -53,7 +53,7 @@ if grep -Eq 'BREWMDM_PROTOCOL_REVISION_[0-9a-f]{40}' "$manifest"; then
 fi
 
 count=$(grep -Fo '.product(name: "BrewMDMProtocol", package: "brewmdm-protocol")' "$manifest" | wc -l | tr -d ' ')
-test "$count" -eq 23 || fail "expected exactly 23 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"brewmdm-protocol\")' in $manifest, found $count"
+test "$count" -eq 26 || fail "expected exactly 26 occurrences of '.product(name: \"BrewMDMProtocol\", package: \"brewmdm-protocol\")' in $manifest, found $count"
 
 count=$(grep -Fc '.package(' "$manifest" || true)
 test "$count" -eq 2 || fail "expected exactly two '.package(' declarations in $manifest, found $count"

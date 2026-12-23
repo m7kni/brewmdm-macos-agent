@@ -87,6 +87,33 @@ func configurationProfilesSnapshotRejectsStaleAndSymlinkedFiles() throws {
     #expect(throws: ConfigurationProfilesSnapshotError.unavailable) { try snapshot.readFresh() }
 }
 
+@Test("a second hard link on the configuration profile snapshot is accepted, and its mode still counts")
+func configurationProfilesSnapshotAcceptsSecondHardLink() throws {
+    let directory = try SnapshotTestDirectory()
+    let collectedAt = try #require(ISO8601DateFormatter().date(from: "2026-09-06T09:20:00Z"))
+    let snapshot = ConfigurationProfilesSnapshot(
+        parentDirectory: directory.path,
+        expectedOwnerID: geteuid(),
+        expectedParentGroupID: getegid(),
+        expectedGroupID: getegid(),
+        now: { collectedAt.addingTimeInterval(60) },
+        commandRunner: { throw SnapshotTestError.failed }
+    )
+    let path = directory.path + "/configuration-profiles.v1.json"
+    try snapshotJSON(collectedAt: "2026-09-06T09:20:00Z").write(to: URL(fileURLWithPath: path))
+    let closed = chmod(path, S_IRUSR | S_IRGRP)
+    try #require(closed == 0)
+    let linked = link(path, directory.path + "/snapshot-second.json")
+    try #require(linked == 0)
+
+    let profiles = try? snapshot.readFresh()
+    #expect(profiles?.map(\.identifier) == ["com.example.device"])
+
+    let opened = chmod(path, S_IRUSR | S_IRGRP | S_IWGRP)
+    try #require(opened == 0)
+    #expect(throws: ConfigurationProfilesSnapshotError.unavailable) { try snapshot.readFresh() }
+}
+
 private func snapshotJSON(collectedAt: String) -> Data {
     Data("""
     {

@@ -95,6 +95,7 @@ for executable in \
     brewmdm-install-lifecycle \
     brewmdm-command-observer \
     brewmdm-endpoint-apply \
+    brewmdm-script-runner \
     brewmdm-root-helper \
     brewmdm-cli
 do
@@ -110,7 +111,7 @@ BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$protocol_root/schema/homebrew-containment-r
 BREWMDM_ENDPOINT_UPDATE_APPLY_LIMITS="$protocol_root/schema/endpoint-update-apply-limits.v1.json" \
     "$repo_root/Packaging/stage-package-root.sh"
 
-for suffix in daemon apply containment root-helper
+for suffix in daemon apply scripts containment root-helper
 do
     plist="$package_root/Library/LaunchDaemons/app.brewmdm.$suffix.plist"
     test -f "$plist"
@@ -147,8 +148,8 @@ if /usr/bin/plutil -extract MachServices raw -o - "$user_agent_plist" >/dev/null
 fi
 
 uninstaller="$package_root/Library/Application Support/BrewMDM/brewmdm-uninstall"
-/usr/bin/grep -F 'for suffix in apply containment root-helper daemon' "$uninstaller" >/dev/null
-/usr/bin/grep -F 'for suffix in root-helper daemon containment apply' "$uninstaller" >/dev/null
+/usr/bin/grep -F 'for suffix in scripts apply containment root-helper daemon' "$uninstaller" >/dev/null
+/usr/bin/grep -F 'for suffix in root-helper daemon containment apply scripts' "$uninstaller" >/dev/null
 
 # Production is the refusal case: a staged production product must contain no
 # test-namespace literal or unresolved product-identifier placeholder in any
