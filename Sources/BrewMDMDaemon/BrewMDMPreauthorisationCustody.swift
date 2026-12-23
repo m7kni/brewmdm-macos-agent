@@ -231,7 +231,7 @@ package enum BrewMDMPreauthorisationHandoffOutcome: String, Equatable, Sendable 
     case refused
 }
 
-package struct DarwinBrewMDMPreauthorisationHandoff {
+package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
     package static let stagingPath =
         "/private/var/db/brewmdm-bootstrap/pre-authorisation.v1"
     package static let daemonPath = DarwinBrewMDMPreauthorisationConsumer.daemonPath
