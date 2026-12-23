@@ -37,7 +37,10 @@ struct ScriptRunnerRun {
 
     /// `record` writes down the process. The script is let go only when that worked. The caller
     /// adds the times and removes the run's directory.
-    func execute(record: (ManagedScriptProcessIdentifier) throws -> Void) -> ScriptWorkRunV1 {
+    ///
+    /// Nil when the script certainly never began and nobody is signed in any more: it can wait for
+    /// the next person.
+    func execute(record: (ManagedScriptProcessIdentifier) throws -> Void) -> ScriptWorkRunV1? {
         guard let interpreter = ScriptRunnerInterpreter.find(
             entry.interpreter, shellStartupFile: configuration.shellStartupFile,
             pythonSites: configuration.pythonSites, owner: configuration.root
@@ -48,7 +51,7 @@ struct ScriptRunnerRun {
                 .error("interpreter-unavailable: \(entry.interpreter, privacy: .public)")
             return identity.result(outcome: Vocabulary.outcomeInterpreterUnavailable)
         }
-        guard let child = try? prepare(interpreter) else { return identity.result(outcome: Vocabulary.outcomeStartFailed) }
+        guard let child = try? prepare(interpreter) else { return neverBegan() }
         do {
             guard let process = ManagedScriptProcessIdentifier.current(child.processIdentifier) else {
                 throw ScriptRunnerFileError.unavailable
@@ -56,9 +59,15 @@ struct ScriptRunnerRun {
             try record(process)
         } catch {
             child.abandon()
-            return identity.result(outcome: Vocabulary.outcomeStartFailed)
+            return neverBegan()
         }
         return finish(child)
+    }
+
+    private var userIsGone: Bool { user != nil && configuration.signedInUser() == nil }
+
+    private func neverBegan() -> ScriptWorkRunV1? {
+        userIsGone ? nil : identity.result(outcome: Vocabulary.outcomeStartFailed)
     }
 
     /// Everything is made new, through the open directory, before anything can run. The directory
@@ -111,7 +120,7 @@ struct ScriptRunnerRun {
         return environment
     }
 
-    private func finish(_ child: ScriptRunnerChild) -> ScriptWorkRunV1 {
+    private func finish(_ child: ScriptRunnerChild) -> ScriptWorkRunV1? {
         var run = ManagedScriptProcessRun(
             leader: child.processIdentifier, standardOutputRead: child.standardOutputRead,
             standardErrorRead: child.standardErrorRead, outputBytes: Int(entry.outputBytesPerStream),
@@ -124,19 +133,23 @@ struct ScriptRunnerRun {
         let (waitStatus, nothingLeft) = run.endEverything()
 
         // For a user, the process is first launchctl and then the second half. An exit before the
-        // script began is theirs, not the script's.
-        let began = user == nil
-            || ScriptRunnerBeginMark.isSet(in: runs, runId: identity.runId, owner: configuration.root)
-        if end == .exited, !began, nothingLeft {
-            Logger(subsystem: "app.brewmdm", category: "script-runner")
-                .error("user-start-failed: \(waitStatus ?? -1, privacy: .public)")
-            return identity.result(outcome: Vocabulary.outcomeStartFailed)
+        // script began is theirs, not the script's. The mark is read last, when nothing can set it.
+        let mark: ScriptRunnerBeginMark.Reading = user == nil
+            ? .begun : ScriptRunnerBeginMark.read(in: runs, runId: identity.runId, owner: configuration.root)
+        if mark == .notBegun, nothingLeft {
+            // A sign-out, a stop or the time-out can all end the start before the script.
+            if userIsGone { return nil }
+            if end == .exited {
+                Logger(subsystem: "app.brewmdm", category: "script-runner")
+                    .error("user-start-failed: \(waitStatus ?? -1, privacy: .public)")
+                return identity.result(outcome: Vocabulary.outcomeStartFailed)
+            }
         }
         var result = identity.result(outcome: Vocabulary.outcomeInterrupted)
         switch (end, waitStatus) {
         case (.timedOut, _):
             result.outcome = Vocabulary.outcomeTimedOut
-        case (.exited, _) where !began:
+        case (.exited, _) where mark != .begun:
             break
         case (.exited, let status?) where status & 0x7f == 0:
             result.outcome = Vocabulary.outcomeExited

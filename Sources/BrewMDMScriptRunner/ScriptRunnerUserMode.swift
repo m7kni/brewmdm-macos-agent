@@ -128,11 +128,25 @@ struct ScriptRunnerBeginMark {
     @discardableResult
     func clear() -> Bool { pwrite(descriptor, [UInt8(0x30)], 1, 0) == 1 }
 
-    static func isSet(in runs: ScriptRunnerDirectory, runId: String, owner: ScriptRunnerOwner) -> Bool {
+    enum Reading: Equatable {
+        case begun
+        /// Proof only once nothing of the run is left that could still set the mark.
+        case notBegun
+        /// The script may have begun, so it must not run again.
+        case unclear
+    }
+
+    static func read(in runs: ScriptRunnerDirectory, runId: String, owner: ScriptRunnerOwner) -> Reading {
         var status = stat()
-        return fstatat(
+        guard fstatat(
             runs.descriptor, runId + "/" + ScriptRunnerRunPaths.markFileName, &status, AT_SYMLINK_NOFOLLOW
-        ) == 0 && (status.st_mode & S_IFMT) == S_IFREG && status.st_uid == owner.userID && status.st_size == 0
+        ) == 0 else { return errno == ENOENT ? .notBegun : .unclear }
+        guard (status.st_mode & S_IFMT) == S_IFREG, status.st_uid == owner.userID else { return .unclear }
+        switch status.st_size {
+        case 0: return .begun
+        case 1: return .notBegun
+        default: return .unclear
+        }
     }
 }
 

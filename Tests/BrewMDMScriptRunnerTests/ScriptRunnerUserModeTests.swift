@@ -210,17 +210,18 @@ struct ScriptRunnerUserModeTests {
         let runId = "60000000-0000-4000-8000-000000000001"
         _ = try pass.runs.newChild(runId, owner: ScriptRunnerFixture.owner, mode: 0o711)
         let path = ScriptRunnerRunPaths(stateDirectory: mac.stateDirectory, runId: runId).mark
-        func isSet(owner: ScriptRunnerOwner = ScriptRunnerFixture.owner) -> Bool {
-            ScriptRunnerBeginMark.isSet(in: pass.runs, runId: runId, owner: owner)
+        func reading(owner: ScriptRunnerOwner = ScriptRunnerFixture.owner) -> ScriptRunnerBeginMark.Reading {
+            ScriptRunnerBeginMark.read(in: pass.runs, runId: runId, owner: owner)
         }
-        #expect(!isSet())
+        #expect(reading() == .notBegun)
         let mark = try #require(ScriptRunnerBeginMark(path: path))
-        #expect(!isSet())
+        #expect(reading() == .notBegun)
         #expect(mark.set())
-        #expect(isSet())
-        #expect(!isSet(owner: ScriptRunnerOwner(userID: geteuid() + 1, groupID: getegid())))
+        #expect(reading() == .begun)
+        // What cannot be explained counts as a script that may have begun.
+        #expect(reading(owner: ScriptRunnerOwner(userID: geteuid() + 1, groupID: getegid())) == .unclear)
         #expect(mark.clear())
-        #expect(!isSet())
+        #expect(reading() == .notBegun)
         // A mark that is already there is never taken over.
         #expect(ScriptRunnerBeginMark(path: path) == nil)
     }

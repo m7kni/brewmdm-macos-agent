@@ -109,10 +109,11 @@ struct ScriptRunnerPass: Sendable {
     }
 
     /// The directory is walked by descriptor and no link is followed. The next start tries again.
-    private func removeRun(_ name: String) {
-        if !ManagedScriptDirectory.remove(name, from: runs.descriptor, repairsPermissions: false) {
-            Self.logger.error("run-directory-removal-failed")
-        }
+    @discardableResult
+    private func removeRun(_ name: String) -> Bool {
+        let isGone = ManagedScriptDirectory.remove(name, from: runs.descriptor, repairsPermissions: false)
+        if !isGone { Self.logger.error("run-directory-removal-failed") }
+        return isGone
     }
 
     // MARK: - Between scripts
@@ -161,12 +162,19 @@ struct ScriptRunnerPass: Sendable {
         // The start is on disk before anything runs. A failure here means the script does not run.
         try state.save(history, as: ScriptRunnerPaths.history)
 
-        var run = ScriptRunnerRun(
+        let ended = ScriptRunnerRun(
             configuration: configuration, runs: runs, entry: entry, identity: identity, user: user
         ).execute { process in
             history.running?.process = process
             try state.save(history, as: ScriptRunnerPaths.history)
         }
+        // The script is gone with the directory, so this start can never run it. Only then does the
+        // entry wait again as if it had not been chosen. A crash before the save leaves it spent.
+        if ended == nil, removeRun(identity.runId) {
+            Self.logger.notice("user-signed-out-before-start")
+            return try state.save(planned, as: ScriptRunnerPaths.history)
+        }
+        var run = ended ?? identity.result(outcome: Vocabulary.outcomeStartFailed)
         run.startedAt = startedAt
         let finishedAt = max(configuration.nowMilliseconds(), startedAt)
         run.finishedAt = finishedAt

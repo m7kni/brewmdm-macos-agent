@@ -54,7 +54,8 @@ above describes the whole runtime.
   installed for everyone. If another account can change any file there, no Python script runs.
 - A script runs as root, or as the person whose session is on the screen when an administrator
   chooses that. The job joins that session, gives root up and checks that it cannot get it back
-  before the script starts. Such a script waits while nobody is signed in. If it cannot start, the
+  before the script starts. Such a script waits while nobody is signed in. If that person signs
+  out before the script begins, it waits again. If it cannot start while they are signed in, the
   result says so and is not taken for the script's own exit status.
 - It writes each start to disk before the script runs, so a crash can lose a result but cannot
   repeat a script.
