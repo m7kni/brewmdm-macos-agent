@@ -54,12 +54,9 @@ public struct DeviceFactsReportClient: Sendable {
   }
 
   public func report() async throws {
-    let body: Data
-    do {
-      body = try makeBody()
-    } catch {
-      throw DeviceFactsReportError.invalidFacts
-    }
+    // Built once, when the first session is in hand, so that a Mac with no session runs no
+    // probe and a retry sends the same bytes.
+    var collected: Data?
     var rejectedCredential = false
     for attempt in 0 ..< 2 {
       if Task.isCancelled { throw DeviceFactsReportError.cancelled }
@@ -71,6 +68,14 @@ public struct DeviceFactsReportClient: Sendable {
       } catch {
         throw DeviceFactsReportError.unavailable
       }
+      let body: Data
+      do {
+        body = try collected ?? makeBody()
+      } catch {
+        throw DeviceFactsReportError.invalidFacts
+      }
+      collected = body
+      if Task.isCancelled { throw DeviceFactsReportError.cancelled }
       let response: AgentHTTPResponse
       do {
         response = try await transport.deviceFacts(body: body, credential: credential)

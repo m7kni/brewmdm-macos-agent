@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import Darwin
 import Foundation
 import IOKit
+import Synchronization
 
 public enum MacOSDeviceFactsCollectorError: Error, Equatable, Sendable {
     case unavailable
@@ -85,10 +86,15 @@ package struct DeviceFactsHostProbe: Sendable {
 }
 
 public struct MacOSDeviceFactsCollector: Sendable {
-    private let probe: DeviceFactsHostProbe
+    /// A probe for one collection, so that nothing one pass read is reused by the next.
+    private let makeProbe: @Sendable () -> DeviceFactsHostProbe
 
-    public init() { probe = .live }
-    package init(probe: DeviceFactsHostProbe) { self.probe = probe }
+    public init() { makeProbe = { .live(command: { fixedCommand($0, $1) }) } }
+    package init(probe: DeviceFactsHostProbe) { makeProbe = { probe } }
+    /// The live probes, with the commands they run answered by the caller.
+    package init(command: @escaping @Sendable (String, [String]) -> String?) {
+        makeProbe = { .live(command: command) }
+    }
 
     public func collect() throws -> DeviceFactsV1 {
         let payload = try collectPayload(hashRevision: "brewmdm.device-facts/v1")
@@ -104,7 +110,7 @@ public struct MacOSDeviceFactsCollector: Sendable {
         let payload = try collectPayload(
             hashRevision: "brewmdm.device-facts/v4",
             platform: .macos,
-            commandLineTools: { probe.commandLineTools().fleetFacts }
+            commandLineTools: { $0.commandLineTools().fleetFacts }
         )
         do {
             return try DeviceFactsProtocolV4.decode(JSONEncoder().encode(payload))
@@ -116,8 +122,9 @@ public struct MacOSDeviceFactsCollector: Sendable {
     private func collectPayload(
         hashRevision: String,
         platform: DeviceFactsPlatformV4? = nil,
-        commandLineTools: () -> CommandLineToolsV4? = { nil }
+        commandLineTools: (DeviceFactsHostProbe) -> CommandLineToolsV4? = { _ in nil }
     ) throws -> DeviceFactsPayload {
+        let probe = makeProbe()
         let now = try probe.now()
         let os = try probe.operatingSystem()
         let storage = try probe.storage()
@@ -145,7 +152,7 @@ public struct MacOSDeviceFactsCollector: Sendable {
                 xprotectVersion: try probe.xprotectVersion(), daemonPrivacyGrants: try probe.daemonPrivacyGrants()
             ),
             configurationProfiles: try probe.configurationProfiles()?.map(DeviceFactsPayload.ConfigurationProfile.init),
-            commandLineTools: commandLineTools()
+            commandLineTools: commandLineTools(probe)
         )
     }
 
@@ -246,18 +253,37 @@ private struct DeviceFactsPayload: Encodable {
     }
 }
 
+/// Runs its command for the first caller and gives the later ones the same answer.
+private final class OncePerPass: Sendable {
+    private let answer = Mutex<String??>(nil)
+
+    func value(_ run: @Sendable () -> String?) -> String? {
+        answer.withLock { answer in
+            if let answer { return answer }
+            let value = run()
+            answer = .some(value)
+            return value
+        }
+    }
+}
+
 private extension DeviceFactsHostProbe {
-    static var live: Self {
-        Self(
+    static func live(command: @escaping @Sendable (String, [String]) -> String?) -> Self {
+        // The model name and the chip come from one report.
+        let hardwareReport = OncePerPass()
+        let hardware: @Sendable () -> String? = {
+            hardwareReport.value { command("/usr/sbin/system_profiler", ["SPHardwareDataType", "-detailLevel", "mini"]) }
+        }
+        return Self(
             now: { Date() },
             operatingSystem: {
                 let version = ProcessInfo.processInfo.operatingSystemVersion
                 let versionText = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
-                guard let build = fixedCommand("/usr/bin/sw_vers", ["-buildVersion"]) else { throw MacOSDeviceFactsCollectorError.unavailable }
+                guard let build = command("/usr/bin/sw_vers", ["-buildVersion"]) else { throw MacOSDeviceFactsCollectorError.unavailable }
                 return (versionText, build)
             },
             modelIdentifier: { sysctlString("hw.model") },
-            marketingName: { field("Model Name", in: fixedCommand("/usr/sbin/system_profiler", ["SPHardwareDataType", "-detailLevel", "mini"])) },
+            marketingName: { field("Model Name", in: hardware()) },
             architecture: {
                 #if arch(arm64)
                 return .arm64
@@ -268,7 +294,7 @@ private extension DeviceFactsHostProbe {
                 #endif
             },
             chip: {
-                let output = fixedCommand("/usr/sbin/system_profiler", ["SPHardwareDataType", "-detailLevel", "mini"])
+                let output = hardware()
                 return field("Chip", in: output) ?? field("Processor Name", in: output)
             },
             physicalMemoryBytes: { ProcessInfo.processInfo.physicalMemory },
@@ -280,12 +306,12 @@ private extension DeviceFactsHostProbe {
             locale: { nonempty(Locale.current.identifier) },
             timeZone: { nonempty(TimeZone.current.identifier) },
             serialNumber: { platformSerialNumber() },
-            systemIntegrityProtectionEnabled: { DeviceFactsSecurityStatus.sip.parse(fixedCommand("/usr/bin/csrutil", ["status"])) },
-            fileVaultEnabled: { DeviceFactsSecurityStatus.fileVault.parse(fixedCommand("/usr/bin/fdesetup", ["status"])) },
-            gatekeeperEnabled: { DeviceFactsSecurityStatus.gatekeeper.parse(fixedCommand("/usr/sbin/spctl", ["--status"])) },
-            firewallEnabled: { DeviceFactsSecurityStatus.firewall.parse(fixedCommand("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])) },
+            systemIntegrityProtectionEnabled: { DeviceFactsSecurityStatus.sip.parse(command("/usr/bin/csrutil", ["status"])) },
+            fileVaultEnabled: { DeviceFactsSecurityStatus.fileVault.parse(command("/usr/bin/fdesetup", ["status"])) },
+            gatekeeperEnabled: { DeviceFactsSecurityStatus.gatekeeper.parse(command("/usr/sbin/spctl", ["--status"])) },
+            firewallEnabled: { DeviceFactsSecurityStatus.firewall.parse(command("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"])) },
             secureBoot: {
-                DeviceFactsSecurityStatus.secureBoot(field("Secure Boot", in: fixedCommand("/usr/sbin/system_profiler", ["SPiBridgeDataType", "-detailLevel", "mini"])))
+                DeviceFactsSecurityStatus.secureBoot(field("Secure Boot", in: command("/usr/sbin/system_profiler", ["SPiBridgeDataType", "-detailLevel", "mini"])))
             },
             xprotectVersion: {
                 for path in ["/Library/Apple/System/Library/CoreServices/XProtect.bundle", "/System/Library/CoreServices/XProtect.bundle"] {
@@ -342,18 +368,13 @@ package enum DeviceFactsSecurityStatus {
     }
 }
 
-func fixedCommand(_ executable: String, _ arguments: [String]) -> String? {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    process.standardOutput = pipe
-    process.standardError = pipe
-    do { try process.run() } catch { return nil }
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { return nil }
-    guard let data = try? pipe.fileHandleForReading.readToEnd() ?? Data(),
-        let text = String(bytes: data, encoding: .utf8)
+/// Runs one probe and reads its output, standard error included, while it runs. A probe that
+/// takes too long, or prints too much, leaves its fact unknown.
+func fixedCommand(_ executable: String, _ arguments: [String], timeout: TimeInterval = 30) -> String? {
+    guard let result = DarwinAppObservationProcessRunner(mergesStandardError: true).run(
+        executablePath: executable, arguments: arguments, maximumBytes: 1 << 20, timeout: timeout
+    ), result.exitStatus == 0, !result.truncated, !result.timedOut,
+        let text = String(bytes: result.stdout, encoding: .utf8)
     else { return nil }
     return nonempty(text.trimmingCharacters(in: .whitespacesAndNewlines))
 }

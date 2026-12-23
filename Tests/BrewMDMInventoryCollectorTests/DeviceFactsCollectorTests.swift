@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 import Testing
 @testable import BrewMDMInventoryCollector
 
@@ -115,5 +116,56 @@ func liveDeviceFactsCollectorReadsHost() throws {
         #expect(facts.runtime.timeZone != nil)
     } matching: { issue in
         (issue.error as? MacOSDeviceFactsCollectorError) == .unavailable
+    }
+}
+
+@Test("one collection asks for the hardware report once, and the next one asks again")
+func hardwareReportIsReadOncePerCollection() throws {
+    let commands = CommandLog()
+    let collector = MacOSDeviceFactsCollector(command: { executable, arguments in
+        commands.record(executable, arguments)
+    })
+
+    let facts = try collector.collect()
+
+    #expect(facts.hardware.marketingName == "Synthetic Mac")
+    #expect(facts.hardware.chip == "Synthetic Chip")
+    let pass = [
+        "sw_vers -buildVersion", "system_profiler SPHardwareDataType -detailLevel mini", "csrutil status",
+        "fdesetup status", "spctl --status", "socketfilterfw --getglobalstate",
+        "system_profiler SPiBridgeDataType -detailLevel mini",
+    ]
+    #expect(commands.seen.sorted() == pass.sorted())
+    _ = try collector.collect()
+    #expect(commands.seen.sorted() == (pass + pass).sorted())
+}
+
+@Test("a probe reads more output than a pipe holds, from both streams")
+func probeDrainsWhileItRuns() {
+    let script = #"for stream in 1 2; do /usr/bin/head -c 200000 /dev/zero | /usr/bin/tr '\0' a >&$stream; done"#
+    #expect(fixedCommand("/bin/sh", ["-c", script])?.utf8.count == 400_000)
+}
+
+@Test("a probe that outlives its time limit, or fails, gives nothing")
+func probeIsBounded() {
+    let clock = ContinuousClock()
+    let started = clock.now
+    #expect(fixedCommand("/bin/sh", ["-c", "echo partial; exec /bin/sleep 60"], timeout: 1) == nil)
+    #expect(clock.now - started < .seconds(20))
+    #expect(fixedCommand("/bin/sh", ["-c", "echo partial; exit 1"]) == nil)
+}
+
+private final class CommandLog: Sendable {
+    private let lines = Mutex<[String]>([])
+    var seen: [String] { lines.withLock { $0 } }
+
+    func record(_ executable: String, _ arguments: [String]) -> String? {
+        let name = URL(filePath: executable).lastPathComponent
+        lines.withLock { $0.append(([name] + arguments).joined(separator: " ")) }
+        switch (name, arguments.first ?? "") {
+        case ("sw_vers", _): return "26A100"
+        case ("system_profiler", "SPHardwareDataType"): return "Model Name: Synthetic Mac\nChip: Synthetic Chip"
+        default: return nil
+        }
     }
 }
