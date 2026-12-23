@@ -40,8 +40,8 @@ enum ScriptRunnerFile {
         of descriptor: Int32, maximumBytes: Int, owner: uid_t, group: gid_t?, mode: mode_t?
     ) throws -> Data {
         var status = stat()
-        guard Darwin.fstat(descriptor, &status) == 0,
-              (status.st_mode & S_IFMT) == S_IFREG,
+        guard Darwin.fstat(descriptor, &status) == 0 else { throw ScriptRunnerFileError.unavailable }
+        guard (status.st_mode & S_IFMT) == S_IFREG,
               status.st_nlink == 1,
               status.st_uid == owner,
               group.map({ status.st_gid == $0 }) ?? true,
@@ -148,7 +148,8 @@ final class ScriptRunnerDirectory: Sendable {
         let failure = errno
         guard file >= 0 else {
             if failure == ENOENT { return nil }
-            throw ScriptRunnerFileError.unsafe
+            // A link here is damage. Anything else may pass.
+            throw failure == ELOOP ? ScriptRunnerFileError.unsafe : ScriptRunnerFileError.unavailable
         }
         defer { _ = Darwin.close(file) }
         return try ScriptRunnerFile.contents(
@@ -165,8 +166,11 @@ final class ScriptRunnerDirectory: Sendable {
         else { throw ScriptRunnerFileError.unavailable }
     }
 
-    /// Fails when the name is already there, whatever it is.
-    func create(_ name: String, with data: Data, owner: ScriptRunnerOwner, mode: mode_t) throws {
+    /// Fails when the name is already there, whatever it is. `reader` is one more account that may
+    /// read the file and not change it.
+    func create(
+        _ name: String, with data: Data, owner: ScriptRunnerOwner, mode: mode_t, reader: uid_t? = nil
+    ) throws {
         let output = Darwin.openat(
             descriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR
         )
@@ -175,8 +179,16 @@ final class ScriptRunnerDirectory: Sendable {
         try ScriptRunnerFile.write(data, to: output)
         guard fchown(output, owner.userID, owner.groupID) == 0,
               fchmod(output, mode) == 0,
+              reader.map({ Self.allowReading(output, by: $0) }) ?? true,
               ScriptRunnerFile.flush(output)
         else { throw ScriptRunnerFileError.unavailable }
+    }
+
+    /// An access control list, because a group would let in more than one person.
+    private static func allowReading(_ descriptor: Int32, by reader: uid_t) -> Bool {
+        guard let list = acl_from_text("!#acl 1\nuser:::\(reader):allow:read\n") else { return false }
+        defer { _ = acl_free(UnsafeMutableRawPointer(list)) }
+        return acl_set_fd(descriptor, list) == 0
     }
 
     /// Succeeds when nothing of that name is left.

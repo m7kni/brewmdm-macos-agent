@@ -4,6 +4,7 @@ import Foundation
 
 enum ScriptRunnerStateReading<Value: Sendable>: Sendable {
     case absent
+    /// Damaged: it was read and makes no sense, or it is not a file of this job's.
     case unreadable
     /// Written by a newer version. Guessing at it could run a script twice.
     case unknownVersion
@@ -28,9 +29,11 @@ struct ScriptRunnerState: Sendable {
         return try encoder.encode(value)
     }
 
+    /// Throws when the file cannot be read now. That says nothing about what is in it, so nobody may
+    /// take it for damaged and write over it.
     func load<Value: Decodable & Sendable>(
         _ file: ScriptRunnerFileName, as type: Value.Type, version: Int
-    ) -> ScriptRunnerStateReading<Value> {
+    ) throws -> ScriptRunnerStateReading<Value> {
         do {
             guard let data = try directory.read(
                 file.name, maximumBytes: Self.maximumBytes, owner: owner.userID
@@ -39,6 +42,8 @@ struct ScriptRunnerState: Sendable {
                 return .unknownVersion
             }
             return .value(try JSONDecoder().decode(type, from: data))
+        } catch ScriptRunnerFileError.unavailable {
+            throw ScriptRunnerFileError.unavailable
         } catch {
             return .unreadable
         }

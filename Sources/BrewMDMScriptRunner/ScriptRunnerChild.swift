@@ -38,12 +38,6 @@ struct ScriptRunnerChild {
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { throw ScriptRunnerFileError.unavailable }
         defer { posix_spawnattr_destroy(&attributes) }
-        // This job ignores SIGTERM and may block signals. The script must do neither.
-        var defaults = sigset_t()
-        sigemptyset(&defaults)
-        for signal in [SIGHUP, SIGINT, SIGTERM, SIGPIPE, SIGCHLD] { sigaddset(&defaults, signal) }
-        var unblocked = sigset_t()
-        sigemptyset(&unblocked)
         let flags = Int16(POSIX_SPAWN_START_SUSPENDED) | Int16(POSIX_SPAWN_SETSID)
             | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) | Int16(POSIX_SPAWN_SETSIGDEF) | Int16(POSIX_SPAWN_SETSIGMASK)
         // Every descriptor that is not named here is closed in the child.
@@ -52,8 +46,7 @@ struct ScriptRunnerChild {
                   ?? posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)) == 0,
               posix_spawn_file_actions_adddup2(&actions, pipes[1], STDOUT_FILENO) == 0,
               posix_spawn_file_actions_adddup2(&actions, pipes[3], STDERR_FILENO) == 0,
-              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
-              posix_spawnattr_setsigmask(&attributes, &unblocked) == 0,
+              setCleanSignals(&attributes),
               posix_spawnattr_setflags(&attributes, flags) == 0
         else { throw ScriptRunnerFileError.unavailable }
 
@@ -69,6 +62,18 @@ struct ScriptRunnerChild {
         return ScriptRunnerChild(
             processIdentifier: child, standardOutputRead: pipes[0], standardErrorRead: pipes[2]
         )
+    }
+
+    /// This job ignores SIGTERM, and its threads block most signals. A program that it starts must do
+    /// neither. Counts only with `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`.
+    static func setCleanSignals(_ attributes: inout posix_spawnattr_t?) -> Bool {
+        var defaults = sigset_t()
+        sigemptyset(&defaults)
+        for signal in 1..<Int32(32) where signal != SIGKILL && signal != SIGSTOP { sigaddset(&defaults, signal) }
+        var unblocked = sigset_t()
+        sigemptyset(&unblocked)
+        return posix_spawnattr_setsigdefault(&attributes, &defaults) == 0
+            && posix_spawnattr_setsigmask(&attributes, &unblocked) == 0
     }
 
     func resume() {

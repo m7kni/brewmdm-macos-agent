@@ -130,6 +130,10 @@ restart_system_service "$identifier_prefix.containment"
 # running. That script may be this installation. Then the job stays as it is and
 # the new program starts next time, so no answer here fails the update.
 "$script_runner" reload || echo "postinstall: the script job was not restarted (exit $?)" >&2
+# A reload can stop the job and then fail to start it. This is the last try before
+# the next restart of the Mac. It leaves a job that is loaded alone.
+ensure_system_service "$identifier_prefix.scripts" >/dev/null 2>&1 \
+    || echo "postinstall: the script job is not loaded, and no script runs until the next update or restart" >&2
 
 if [ "$console_uid" -ne 0 ]; then
     if /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1; then

@@ -70,14 +70,15 @@ struct ScriptRunnerRun {
         userIsGone ? nil : identity.result(outcome: Vocabulary.outcomeStartFailed)
     }
 
-    /// Everything is made new, through the open directory, before anything can run. The directory
-    /// stays root's, so a user can change their own script but no name that root uses.
+    /// Everything is made new, through the open directory, before anything can run. The directory and
+    /// the script stay root's, so a user can change neither the text that runs nor a name that root
+    /// uses.
     private func prepare(_ interpreter: ScriptRunnerInterpreter) throws -> ScriptRunnerChild {
         let root = configuration.root
         let paths = Paths(stateDirectory: configuration.stateDirectory, runId: identity.runId)
         let directory = try runs.newChild(identity.runId, owner: root, mode: user == nil ? 0o700 : 0o711)
         try directory.create(
-            Paths.scriptFileName, with: Data(entry.body.utf8), owner: user?.owner ?? root, mode: 0o400
+            Paths.scriptFileName, with: Data(entry.body.utf8), owner: root, mode: 0o400, reader: user?.userID
         )
         let temporary = try directory.newChild(Paths.temporaryDirectoryName, owner: root, mode: 0o700)
         let environment = self.environment(temporaryDirectory: paths.temporary)

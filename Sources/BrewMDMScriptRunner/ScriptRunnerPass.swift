@@ -78,7 +78,7 @@ struct ScriptRunnerPass: Sendable {
 
     /// Ends what an earlier start left behind and reports it once.
     func recover() throws {
-        if case .value(var history) = state.load(
+        if case .value(var history) = try state.load(
             ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion
         ), let active = history.running {
             // With a result on disk the script and all it started had already been ended.

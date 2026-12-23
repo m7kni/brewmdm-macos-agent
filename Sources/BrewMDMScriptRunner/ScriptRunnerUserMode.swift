@@ -83,8 +83,9 @@ struct ScriptRunnerUserMode: Sendable {
         return EX_OSERR
     }
 
-    /// This process becomes the program, so it returns only when that failed. A test passes no
-    /// flags and gets a child instead.
+    /// This process becomes the program, so it returns only when that failed. Signals change in the
+    /// same step: `execve` would keep those that this thread blocks. A test passes no flags and gets
+    /// a child instead.
     @discardableResult
     static func start(
         _ command: [String], environment: [String: String], flags: Int32 = POSIX_SPAWN_SETEXEC
@@ -92,7 +93,11 @@ struct ScriptRunnerUserMode: Sendable {
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { return nil }
         defer { posix_spawnattr_destroy(&attributes) }
-        guard posix_spawnattr_setflags(&attributes, Int16(flags)) == 0 else { return nil }
+        guard ScriptRunnerChild.setCleanSignals(&attributes),
+              posix_spawnattr_setflags(
+                  &attributes, Int16(flags | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
+              ) == 0
+        else { return nil }
         var process: pid_t = 0
         let variables = environment.map { "\($0.key)=\($0.value)" }.sorted()
         let result = withManagedScriptCStrings(command) { arguments in

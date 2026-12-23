@@ -10,6 +10,15 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     static let shellStartupFile = "/private/etc/zshenv"
     static let python = "/Library/Developer/CommandLineTools/usr/bin/python3"
 
+    /// The path is set again, because the start-up file ran first. zsh would also look for functions
+    /// in /usr/local/share first, which another account may own. Exported, so that a zsh that the
+    /// script starts does not look there either. With -c, the next argument becomes $0.
+    private static let zshStart = """
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    export FPATH=/usr/share/zsh/site-functions:/usr/share/zsh/$ZSH_VERSION/functions
+    . "$0"
+    """
+
     let path: String
     /// Come before the script's path. The script's text is never an argument.
     let arguments: [String]
@@ -26,11 +35,7 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
         switch name {
         case ScriptWorkVocabularyV1.interpreterZsh:
             guard shellStartupIsSafe(shellStartupFile, owner: owner) else { return nil }
-            // The path is set again, because the start-up file ran first. With -c, the next
-            // argument becomes $0.
-            interpreter = Self(
-                path: "/bin/zsh", arguments: ["-f", "-c", "PATH=/usr/bin:/bin:/usr/sbin:/sbin; . \"$0\""]
-            )
+            interpreter = Self(path: "/bin/zsh", arguments: ["-f", "-c", zshStart])
         case ScriptWorkVocabularyV1.interpreterBash:
             interpreter = Self(path: "/bin/bash", arguments: ["--noprofile", "--norc"])
         case ScriptWorkVocabularyV1.interpreterPython3:

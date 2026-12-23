@@ -11,6 +11,7 @@ struct ScriptRunnerReload: Sendable {
     /// Runs launchctl with these arguments and returns its exit status, or nil when it did not
     /// end before the given uptime.
     let launchctl: @Sendable ([String], UInt64) -> Int32?
+    /// For the stop, and again for the start.
     var limitNanoseconds: UInt64 = 60_000_000_000
 
     static func system() -> ScriptRunnerReload {
@@ -30,19 +31,18 @@ struct ScriptRunnerReload: Sendable {
     }
 
     private func restart() -> Int32 {
-        let deadline = DispatchTime.now().uptimeNanoseconds + limitNanoseconds
-        if isLoaded(until: deadline) {
-            _ = launchctl(["bootout", "system/\(label)"], deadline)
-            while isLoaded(until: deadline) {
-                guard DispatchTime.now().uptimeNanoseconds < deadline else { return EX_SOFTWARE }
-                usleep(100_000)
-            }
+        let stopped = DispatchTime.now().uptimeNanoseconds + limitNanoseconds
+        if isLoaded(until: stopped) {
+            _ = launchctl(["bootout", "system/\(label)"], stopped)
+            while isLoaded(until: stopped), DispatchTime.now().uptimeNanoseconds < stopped { usleep(100_000) }
         }
+        // The job may be gone by now or go soon, so the start is always tried and has its own time.
         // launchd can refuse a label for a moment after it let the job go.
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if launchctl(["bootstrap", "system", propertyListPath], deadline) == 0 { return EXIT_SUCCESS }
+        let started = DispatchTime.now().uptimeNanoseconds + limitNanoseconds
+        repeat {
+            if launchctl(["bootstrap", "system", propertyListPath], started) == 0 { return EXIT_SUCCESS }
             usleep(100_000)
-        }
+        } while DispatchTime.now().uptimeNanoseconds < started
         return EX_SOFTWARE
     }
 

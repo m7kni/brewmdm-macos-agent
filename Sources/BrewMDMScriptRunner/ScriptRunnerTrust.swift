@@ -139,7 +139,7 @@ struct ScriptRunnerTrust: Sendable {
     func current() async throws -> ScriptRunnerTrustAnswer {
         let stored: PolicyRootV1?
         var recordIsUsable = true
-        switch state.load(ScriptRunnerPaths.trust, as: ScriptRunnerTrustRecord.self, version: ScriptRunnerTrustRecord.currentVersion) {
+        switch try state.load(ScriptRunnerPaths.trust, as: ScriptRunnerTrustRecord.self, version: ScriptRunnerTrustRecord.currentVersion) {
         case .absent:
             stored = nil
         case .unknownVersion:

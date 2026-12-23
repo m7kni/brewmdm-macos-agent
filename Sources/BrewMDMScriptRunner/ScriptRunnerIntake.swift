@@ -34,7 +34,7 @@ struct ScriptRunnerIntakeReader: Sendable {
         let root = key.root
 
         var history: ScriptRunnerHistory
-        switch state.load(ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion) {
+        switch try state.load(ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion) {
         case .unknownVersion:
             return ScriptRunnerIntake(
                 trustState: Vocabulary.trustStateReady, key: key, lastRefusal: Vocabulary.refusalStateVersionUnknown

@@ -35,7 +35,9 @@ enum ScriptRunnerMain {
                 guard let pass = try ScriptRunnerPass.begin(configuration) else { return EX_TEMPFAIL }
                 try await pass.run()
             case ["reload"]:
-                return ScriptRunnerReload.system().run(in: try ScriptRunnerPass.stateDirectory(configuration))
+                let status = ScriptRunnerReload.system().run(in: try ScriptRunnerPass.stateDirectory(configuration))
+                if status == EX_SOFTWARE { logger.error("reload-failed: the job may not be loaded") }
+                return status
             case ["reset-trust"]:
                 guard let pass = try ScriptRunnerPass.begin(configuration, waitingAtMost: nil) else {
                     return EX_SOFTWARE
