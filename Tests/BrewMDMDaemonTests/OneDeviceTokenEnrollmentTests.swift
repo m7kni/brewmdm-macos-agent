@@ -227,6 +227,32 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(!mac.custodyHolds("pre-authorisation.v1"))
     }
 
+    @Test("a token replaced as its claim is about to be held is claimed instead of the earlier one")
+    func tokenReplacedBeforeTheHoldTakesOver() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try mac.stage(newerToken)
+        let transport = ClaimRouteTransport(tokens: [stagedToken, newerToken])
+        let locks = Mutex(0)
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, whenInteractive: {},
+            beforeTokenLock: { [handoff = mac.handoff] in
+                // The first lock reads the token to claim with. The second holds it for the proof.
+                let isHold = locks.withLock { count in
+                    count += 1
+                    return count == 2
+                }
+                if isHold { try handoff.install() }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await transport.steps == ["claim", "claim", "proof", "challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("an enrolled Mac that still holds retired files and configuration starts normally")
     func enrolledMacWithRetiredStateResumes() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -362,7 +388,8 @@ private final class EnrollingMac: Sendable {
         _ transport: ClaimRouteTransport,
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() },
         profileToken: @escaping @Sendable () -> Data? = { nil },
-        whenInteractive: (@Sendable () throws -> Void)? = nil
+        whenInteractive: (@Sendable () throws -> Void)? = nil,
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
             configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
@@ -374,7 +401,7 @@ private final class EnrollingMac: Sendable {
             preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(
                 testPath: custody.appending(path: "pre-authorisation.v1").path,
                 parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
-                fileOwner: geteuid(), fileGroup: getegid()
+                fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
             statusUpdater: DiscardedStatus(), sleep: sleep,

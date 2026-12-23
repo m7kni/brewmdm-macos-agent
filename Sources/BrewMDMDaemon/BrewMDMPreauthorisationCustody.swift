@@ -61,6 +61,8 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
     private let fileOwner: uid_t
     private let fileGroup: gid_t
     private let beforeCapabilityUnlink: @Sendable () throws -> Void
+    /// Runs between opening the token's file and locking it. Tests replace the file here.
+    private let beforeTokenLock: @Sendable () throws -> Void
 
     package init() {
         let account = getpwnam("brewmdm")?.pointee
@@ -71,6 +73,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         fileOwner = account?.pw_uid ?? uid_t.max
         fileGroup = account?.pw_gid ?? gid_t.max
         beforeCapabilityUnlink = {}
+        beforeTokenLock = {}
     }
 
     package init(
@@ -80,7 +83,8 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         parentMode: mode_t,
         fileOwner: uid_t,
         fileGroup: gid_t,
-        beforeCapabilityUnlink: @escaping @Sendable () throws -> Void = {}
+        beforeCapabilityUnlink: @escaping @Sendable () throws -> Void = {},
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
     ) {
         self.testPath = testPath
         self.parentOwner = parentOwner
@@ -89,6 +93,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         self.fileOwner = fileOwner
         self.fileGroup = fileGroup
         self.beforeCapabilityUnlink = beforeCapabilityUnlink
+        self.beforeTokenLock = beforeTokenLock
     }
 
     package func consume() throws -> Data? {
@@ -119,8 +124,9 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
             mode: parentMode
         )
         var status = stat()
-        guard fstat(descriptor, &status) == 0,
-              flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+        guard fstat(descriptor, &status) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        try beforeTokenLock()
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
               status.st_uid == fileOwner,
               status.st_gid == fileGroup,
@@ -156,6 +162,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         let hold = BrewMDMPreauthorisationHold(descriptor)
+        try beforeTokenLock()
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
               (try? readExactly43(from: descriptor)) == Array(
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(expected).utf8
@@ -185,6 +192,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         defer { _ = close(descriptor) }
 
         var opened = stat()
+        try beforeTokenLock()
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
               fstat(descriptor, &opened) == 0,
               (opened.st_mode & S_IFMT) == S_IFREG,
@@ -250,6 +258,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
     private let targetParentMode: mode_t
     private let targetOwner: uid_t
     private let targetGroup: gid_t
+    /// Runs between opening the token already in custody and locking it. Tests change it here.
+    private let beforeTokenLock: @Sendable () throws -> Void
 
     package init() {
         let account = getpwnam("brewmdm")?.pointee
@@ -265,6 +275,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         targetParentMode = DarwinBrewMDMPreauthorisationCustodyContract.daemonParentMode
         targetOwner = account?.pw_uid ?? uid_t.max
         targetGroup = account?.pw_gid ?? gid_t.max
+        beforeTokenLock = {}
     }
 
     package init(
@@ -279,7 +290,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         targetParentGroup: gid_t,
         targetParentMode: mode_t,
         targetOwner: uid_t,
-        targetGroup: gid_t
+        targetGroup: gid_t,
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
     ) {
         sourcePath = testSourcePath
         targetPath = testTargetPath
@@ -293,6 +305,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         self.targetParentMode = targetParentMode
         self.targetOwner = targetOwner
         self.targetGroup = targetGroup
+        self.beforeTokenLock = beforeTokenLock
     }
 
     /// Prepare custody on every install, whether or not the deployment tool staged a file.
@@ -514,6 +527,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         )
         let retained = try openRetainedToken(targetParent, targetName)
         defer { if let retained { _ = close(retained) } }
+        if retained != nil { try beforeTokenLock() }
         // Held until the replacement is published, so the daemon cannot claim with the old
         // token in between.
         if let retained, flock(retained, LOCK_EX | LOCK_NB) != 0 {

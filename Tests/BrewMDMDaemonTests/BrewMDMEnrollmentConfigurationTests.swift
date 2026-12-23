@@ -619,6 +619,58 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(FileManager.default.fileExists(atPath: fixture.source.path))
     }
 
+    // Each step below runs exactly between opening the token's file and locking it.
+    @Test("a token replaced before its lock is taken is not held")
+    func replacedBeforeLockIsNotHeld() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+        let consumer = fixture.consumer(beforeTokenLock: { try handoff.install() })
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try consumer.hold(Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        }
+        #expect(try fixture.consumer().consume() == newer)
+    }
+
+    @Test("a token replaced before its lock is taken reads as the newer one")
+    func replacedBeforeLockReadsAsNewer() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+
+        #expect(try fixture.consumer(beforeTokenLock: { try handoff.install() }).consume() == newer)
+    }
+
+    @Test("a token staged again before its lock is taken is still removed")
+    func replacedBeforeLockIsRemoved() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let same = try fixture.stage(0x31)
+
+        #expect(throws: Never.self) {
+            try fixture.consumer(beforeTokenLock: { try handoff.install() }).remove(same)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.target.path))
+    }
+
+    @Test("a token the daemon removes before the installer's lock is not reported as replaced")
+    func removedBeforeInstallerLockIsNotReplaced() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        try fixture.handoff(targetParentMode: 0o1770).install()
+        let newer = try fixture.stage(0x32)
+        let consumer = fixture.consumer()
+        let handoff = fixture.handoff(targetParentMode: 0o1770, beforeTokenLock: {
+            try consumer.remove(Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        })
+
+        #expect(try handoff.install() == .stored)
+        #expect(try consumer.consume() == newer)
+    }
+
     @Test("handoff removes malformed staged one-shot material")
     func handoffRemovesMalformedSource() throws {
         let fixture = try PreauthorisationHandoffFixture(
@@ -899,7 +951,10 @@ private final class PreauthorisationHandoffFixture {
         return material
     }
 
-    func handoff(targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid()) -> DarwinBrewMDMPreauthorisationHandoff {
+    func handoff(
+        targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid(),
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+    ) -> DarwinBrewMDMPreauthorisationHandoff {
         DarwinBrewMDMPreauthorisationHandoff(
             testSourcePath: source.path,
             testTargetPath: target.path,
@@ -912,14 +967,17 @@ private final class PreauthorisationHandoffFixture {
             targetParentGroup: getegid(),
             targetParentMode: targetParentMode,
             targetOwner: geteuid(),
-            targetGroup: getegid()
+            targetGroup: getegid(),
+            beforeTokenLock: beforeTokenLock
         )
     }
 
-    func consumer() -> DarwinBrewMDMPreauthorisationConsumer {
+    func consumer(
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+    ) -> DarwinBrewMDMPreauthorisationConsumer {
         DarwinBrewMDMPreauthorisationConsumer(
             testPath: target.path, parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
-            fileOwner: geteuid(), fileGroup: getegid()
+            fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
         )
     }
 }
