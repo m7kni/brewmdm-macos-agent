@@ -75,11 +75,14 @@ package struct ManagedScriptRunPlan: Sendable {
         let records = try ledger.records()
         let startedAt = now()
         let scripts = try authority.scripts(in: policy)
-        let candidate = scripts.first { script in
+        // The one that has waited longest goes first, so that a pass which ends
+        // early cannot keep a later entry from ever starting. Ties keep the
+        // signed order.
+        let candidate = scripts.filter { script in
             !attempted.contains(script.identity) && script.schedule.isDue(
                 revision: script.revision, lastStart: records[script.replayKey], now: startedAt
             )
-        }
+        }.min { (records[$0.replayKey]?.startedAt ?? 0) < (records[$1.replayKey]?.startedAt ?? 0) }
         guard let candidate else { return nil }
         guard let admission = provider as? any ScriptAdmissionProviding else {
             throw HomebrewContainmentCoordinatorError.invalidState
@@ -129,6 +132,10 @@ package struct ManagedScriptRunPlan: Sendable {
 /// coordinator. Each run takes the cross-process containment lease and reads
 /// the policy again, so a script withdrawn between two runs does not start.
 package struct ManagedScriptContainmentAdapter: Sendable {
+    /// A pass runs on the policy fetched before it began. Past this age it
+    /// starts nothing more, and the next convergence cycle reads policy again.
+    private static let maximumPassSeconds: UInt64 = 300
+
     private let invocationGate: any HomebrewContainmentInvocationGating
     private let coordinator: HomebrewContainmentCoordinator
     private let plan: ManagedScriptRunPlan
@@ -162,8 +169,11 @@ package struct ManagedScriptContainmentAdapter: Sendable {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
         var attempted: Set<String> = []
+        let began = plan.now()
         while !Task.isCancelled {
             try await ledger.deliverPending(gate: invocationGate, send: send)
+            let instant = plan.now()
+            guard instant >= began, instant - began < Self.maximumPassSeconds else { return }
             let lease = try invocationGate.acquire()
             defer { lease.release() }
             guard let run = try await coordinator.executeNextManagedScript(plan, excluding: attempted) else { return }

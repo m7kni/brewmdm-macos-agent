@@ -15,10 +15,12 @@ The agent reads the [script authority contract](https://github.com/m7kni/brewmdm
 managed script v3 entries in signed effective policy v11 or v12, negotiated
 with `managed-scripts-reader/v3`. There is no new signing purpose. On its device
 session the daemon offers the v10 reader set, whose policy is v12, and falls
-back to the v9 set, whose policy is v11, when the server cannot use v10. It
-reads the original signed bytes of each online policy response, runs the due
-entries through the containment coordinator and reports each run on the
-authenticated result route.
+back to the v9 set, whose policy is v11, when the server cannot use v10. Only
+the daemon's periodic convergence refresh runs due entries, after script
+readiness and the delivery of any pending result have succeeded. It reads the
+original signed bytes of that online policy response, runs the due entries
+through the containment coordinator and reports each run on the authenticated
+result route.
 
 ## One non-root runtime
 
@@ -46,6 +48,9 @@ authenticated result route.
   `issuedAt <= now < expiresAt` holds, both when it reserves the start and
   again just before launch, and only while the policy it read is still the
   accepted head.
+- One pass over the due entries starts nothing once it is five minutes old. The
+  next convergence reads the policy again and takes up the rest, the longest
+  waiting first.
 - The signature covers the instance and device. A policy for another device,
   another instance or another signing epoch is refused before any entry is
   read.
@@ -60,7 +65,8 @@ design blocks or filters network access.
 Every run has a fixed timeout and output cap. The numbers live in the
 protocol's limits manifest, not here. Attribute collection has its own
 limits, separate from those for admin scripts (macos-agent#90). A timeout ends
-the script and the processes it started before the result is recorded.
+the script and the processes it started before the result is recorded, except
+one that detached within an observation interval (see [Runtime](#runtime)).
 
 ## Results
 
@@ -71,21 +77,26 @@ the script and the processes it started before the result is recorded.
   bound and with no control character except tab and line feed. An integer is
   one plain decimal number within the protocol's magnitude. A boolean is
   `true` or `false` in any case. A date-time is a whole-second RFC 3339 time
-  with an offset, in 1583 or later, and is reported in UTC. Nothing is
+  with an offset, in 1583 or later, and is reported in UTC. No value is
   shortened, rounded or guessed.
-- A string that holds U+FFFD has no value. The runner hands over masked text, in
-  which that character stands for bytes that were not UTF-8.
+- The parser reads masked text, not raw output. Terminal escape sequences are
+  dropped and CR and CRLF line ends become line feeds. A masked value carries
+  `[REDACTED]`, and the server records it as a failure.
+- A string that holds U+FFFD has no value. In that text the character stands for
+  bytes that were not UTF-8 and for other control characters.
 - An admin result stays separate per-device evidence. It never supplies an
   attribute attempt, even if its output would parse as the right type.
-- Current values can be used as data in dynamic groups, export and supported
-  profile variables. They never become paths, commands, executable identifiers
-  or inputs to trust, admission or authorisation.
+- Current values can be used as data in dynamic groups and export. A group rule
+  on a value also decides what is assigned to the group's members. Among profile
+  variables, a script value fills only a profile's display name. Values never
+  become paths, commands or executable identifiers.
 
 ## Replay
 
-The agent records each start durably before launch, keyed by purpose, script
-ID and script revision. A once-only start is never reopened by renewal,
-withdrawal, restart or a schedule edit. A recurring start is due again only
+The agent records each start durably before launch, keyed by purpose and script
+ID. The record holds the latest revision started. A new revision is due at once.
+For the recorded revision, a once-only start is never reopened by renewal,
+withdrawal, restart or a schedule edit, and a recurring start is due again only
 after the signed interval has passed since the recorded start. A clock moved
 backwards cannot lower a recorded start; it holds the script until the clock
 passes that start again. Because an entry expires within a day of issue, a
@@ -93,10 +104,11 @@ clock moved forwards cannot record a start more than a day ahead.
 
 The agent keeps one pending result at a time and resends the exact bytes with
 the same run ID until the server returns a receipt. When the server refuses the
-record itself as invalid or conflicting, for example a result that arrives
-after its signed entry expired, the agent drops it rather than resend it for
-ever. The recorded start stays, so the run does not repeat. A session,
-availability or transport failure keeps the record pending.
+record itself as invalid or conflicting, the agent drops it rather than resend
+it for ever. Only the start has to come before the entry's expiry: the server
+accepts a result that arrives later. The recorded start stays, so the run does
+not repeat. A session, availability or transport failure keeps the record
+pending.
 
 ## Observation replay and revocation
 
@@ -106,12 +118,13 @@ attempt time, not its receipt time. A retry with the same run ID and identical
 bytes returns the original receipt without applying the result again. A
 conflicting result for that run ID is rejected.
 
-A new attempt can update inventory only while the exact signed policy issuance,
-script revision, definition and type still match. A newer policy head, expiry
-or a replaced or withdrawn script can make a result ineligible. Rejected or
-older results cannot replace a value or mark it stale. Publishing a new script
-revision or retiring a script marks its previous values stale without waiting
-for a result.
+A new attempt updates inventory only if it matches the signed policy it started
+under and the script's current revision, definition and type. A newer policy
+head or the entry's expiry does not make it ineligible. A replaced or withdrawn
+script, a changed definition, a start outside the entry's lifetime or an attempt
+older than one already recorded does. Rejected or older results cannot replace a
+value or mark it stale. Publishing a new script revision or retiring a script
+marks its previous values stale without waiting for a result.
 
 A newly accepted failed attempt records the reason, such as a non-zero exit,
 timeout or truncation. It marks any last good value stale without changing its
@@ -119,7 +132,7 @@ original observation time. Without a last good value, the value is unknown.
 Neither stale nor unknown is a current value for group or profile evaluation.
 See the [observation contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-14-custom-attribute-observations.md)
 for the result-v1 vocabulary. Its policy projection is v6-only; the current
-server checks policy v11 without converting it to v6.
+server checks policy v11 or v12 without converting it to v6.
 
 ## Standalone values
 
@@ -194,8 +207,8 @@ A script runs as the service account, with no isolation from it:
   accepts only code-signed agent clients.
 
 For that reason the server limits who may author one. An Owner or Admin writes
-and approves admin scripts. An Owner, or an agent credential acting for one,
-writes an attribute script.
+and approves admin scripts and writes attribute scripts. An agent credential can
+write an attribute script when its issuing Owner holds that authority.
 
 ## Evidence before release
 
