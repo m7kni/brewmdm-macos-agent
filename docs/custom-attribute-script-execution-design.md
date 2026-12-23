@@ -60,6 +60,11 @@ above describes the whole runtime.
 - It writes each start to disk before the script runs, so a crash can lose a result but cannot
   repeat a script.
 - It keeps a result until the server would no longer take it, and counts the ones it drops.
+- When the server answers that it has no work for this Mac, the daemon removes the work it holds.
+  That happens when the server may no longer sign with the key that the job trusts. The job then
+  starts nothing more. A script that has begun goes on, every result is kept, and work that comes
+  back runs nothing twice. If the server gives no answer, or refuses for now, the work stays and
+  ends within a day.
 - While the server offers signed script work, the daemon runs no script from the policy. A server
   without that route keeps the behaviour above.
 

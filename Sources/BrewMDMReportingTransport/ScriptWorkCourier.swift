@@ -122,6 +122,9 @@ package struct ScriptWorkCourier: Sendable {
       let floor = status?.issuedAtFloor ?? 0
       let answer = try await withSession { try await transport.scriptWork(after: floor, credential: $0) }
       if answer.statusCode == 404 { return true }
+      // The server offers this Mac nothing now, so work from an earlier answer must not start. A
+      // script that has begun goes on, and its result is another file.
+      if answer.statusCode == 204 { try work.remove() }
       if answer.statusCode == 200, !answer.body.isEmpty, (try? work.read()) != answer.body {
         // The runner starts when this file changes, so the same work is not written again.
         try work.replace(answer.body)
