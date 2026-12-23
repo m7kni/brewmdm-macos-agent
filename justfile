@@ -137,8 +137,8 @@ lint-workflows:
 
 # sweep the lines this branch adds for identifiers that must not be published
 [group('check')]
-privacy:
-    python3 .github/privacy/sweep
+privacy base="":
+    python3 .github/privacy/sweep {{ if base == "" { "" } else { "--base " + quote(base) } }}
 
 # run the platform-portable policy checkers and their mutation suites
 [group('check')]
@@ -225,7 +225,7 @@ packaging-check:
 [group('check')]
 check: fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check
 
-# the fast pre-push tier: the portable legs of the gate, with no Swift build and no macOS tool
+# the portable legs of the gate, with no Swift build and no macOS tool; run by hand (takes minutes)
 [group('check')]
 check-fast: fmt-check lint-workflows policy uninstall-check
 

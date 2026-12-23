@@ -65,9 +65,10 @@ rg --hidden -io -F <sha> . | wc -l
 
 - `just check` is the complete gate (`brew install just`). SwiftPM builds are a mutex: one at a
   time; concurrent lanes run focused tests and one owner runs the gate.
-- `just setup` installs `.githooks/pre-push`, which runs `just privacy` and then `just check-fast` (justfile format, actionlint,
-  the portable policy suites and the uninstaller check; no Swift build) before every push. It does
-  not replace the gate.
+- `just setup` installs `.githooks/pre-push`, which runs `just privacy` and then `just fmt-check lint-workflows`
+  before every push. It runs while the connection to the remote is open, so keep anything slow out of it.
+  `just check-fast` (adds the portable policy suites and the uninstaller check) is run by hand. Neither
+  replaces the gate.
 - The packaging checks find the pinned checkouts through `Scripts/resolve-protocol-root.sh` and
   `Scripts/resolve-agent-core-root.sh` when no override is supplied. In workflows, **set
   `BREWMDM_PROTOCOL_ROOT` only where a test reads protocol vectors from the mirrored checkout (the

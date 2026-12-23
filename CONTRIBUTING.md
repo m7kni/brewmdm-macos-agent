@@ -27,6 +27,12 @@ boundary is established. Discuss material design changes in a GitHub issue befor
   released `m7kni/brewmdm-protocol` dependency; raw Homebrew source normalization is owned here.
 - Never place credentials, recovery codes, inventory contents, signing material or other secrets
   in source, fixtures, logs, issues or workflow configuration.
+- The pre-push hook that `just setup` installs does not run `just check-fast`, whatever the general
+  section below says. It runs only quick checks, because a server drops the connection while a slow
+  hook runs: `just privacy` (the sweep for identifiers that must not be published), `just fmt-check`
+  (the `justfile` format and whitespace errors in uncommitted changes) and `just lint-workflows`
+  (`actionlint`). The policy suites, the uninstaller check, SwiftLint, the build and the Swift tests
+  run in hosted CI. `just check-fast` is there to run by hand.
 <!-- vended:repo-facts:end -->
 
 ## Get set up

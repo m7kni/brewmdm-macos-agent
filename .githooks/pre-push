@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
-# The fast local tier: the portable legs of the gate, no Swift build. See `just check-fast`.
+# Git runs this while the connection to the remote is open, and a server drops an idle one. Keep it to
+# checks that finish quickly: the privacy sweep, the justfile format and actionlint. The policy suites,
+# the uninstaller check, the Swift lint, build and tests run in hosted CI.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-# Git exports GIT_DIR to a hook run from a linked worktree. Tests that build their own repositories
+# Git exports GIT_DIR to a hook run from a linked worktree. A command that builds its own repository
 # would then write into this one: its config, its identity and its current branch.
 # shellcheck disable=SC2046 # one variable name per word
 unset $(git rev-parse --local-env-vars)
-if ! just privacy </dev/null; then
-  echo "pre-push: just privacy failed; run 'just privacy </dev/null' to see the findings" >&2
+# Name the sweep's base here: left to itself it asks the GitHub API in a clone with only `origin`, and
+# refuses every push without a signed-in gh. A fork's `upstream` comes first, then the repository gh
+# recorded as the base, then the remote being pushed to ($1), then `origin`.
+resolved=$(git config --get-regexp '^remote\..*\.gh-resolved$' '^base$' | sed -n '1s/^remote\.\(.*\)\.gh-resolved .*/\1/p') || resolved=''
+base=''
+for remote in upstream "$resolved" "${1:-}" origin; do
+    for ref in "refs/remotes/$remote/HEAD" "refs/remotes/$remote/main"; do
+        if [[ -n "$remote" ]] && git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then
+            base=$ref
+            break 2
+        fi
+    done
+done
+if ! just privacy "$base" </dev/null; then
+  echo "pre-push: just privacy failed; run 'just privacy $base </dev/null' to see the findings" >&2
   exit 1
 fi
-if ! just check-fast </dev/null; then
-  echo "pre-push: just check-fast failed; run 'just check-fast </dev/null' to see the failure (git push --no-verify skips this hook)" >&2
+if ! just fmt-check lint-workflows </dev/null; then
+  echo "pre-push: a quick check failed; run 'just fmt-check lint-workflows </dev/null' to see it (git push --no-verify skips this hook)" >&2
   exit 1
 fi
