@@ -472,7 +472,8 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
             client: server.client,
             committer: fixture.committer,
             runner: fixture.adapter(for: operation, expecting: pending, delivery: server.acceptReport),
-            commandWorker: RemoteCommandRecorder(events: server.events)
+            commandWorker: RemoteCommandRecorder(events: server.events),
+            reportWaiting: server.recordWaiting
         )
         let retry = HomebrewRemoteOperationWorkerCycleOutcome.recoveryRetry(
             afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds
@@ -483,12 +484,14 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
 
         #expect(server.events.values == ["command-poll", "command", "command-poll", "command"])
         #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
+        #expect(server.waiting == [true, true])
 
         server.accept()
         #expect(await worker.runCycle() == .immediateRepoll)
 
         #expect(server.events.values.suffix(2) == ["command-poll", "offer-poll"])
         #expect(try fixture.latch.pendingRecord() == nil)
+        #expect(server.waiting == [true, true, false])
     }
 }
 
@@ -500,6 +503,11 @@ private final class RemoteWaitingServer: Sendable {
     init(command: CommandOfferV1) {
         self.command = (try? JSONEncoder().encode(command)) ?? Data()
     }
+
+    private let reported = OSAllocatedUnfairLock(initialState: [Bool]())
+
+    var waiting: [Bool] { reported.withLock { $0 } }
+    @Sendable func recordWaiting(_ value: Bool) { reported.withLock { $0.append(value) } }
 
     func accept() { accepting.withLock { $0 = true } }
 

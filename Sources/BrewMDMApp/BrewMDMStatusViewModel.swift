@@ -553,7 +553,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
         recordAgentVersion(installedVersion)
       }
       guard generation == refreshGeneration else { return }
-      if refreshedSnapshot.state == .enrolled {
+      if refreshedSnapshot.state == .enrolled
+        || refreshedSnapshot.blockingReason == .reportDeliveryWaiting
+      {
         await refreshCatalogue(generation: generation)
       } else {
         cataloguePresentation = .unavailable(

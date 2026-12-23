@@ -1,4 +1,7 @@
+import BrewMDMDeviceIdentity
+import BrewMDMLogging
 import BrewMDMMacOSProcess
+import BrewMDMProtocol
 import BrewMDMReportingTransport
 
 extension HomebrewRemoteAuthenticatedTransport {
@@ -7,6 +10,23 @@ extension HomebrewRemoteAuthenticatedTransport {
     func confirmSession() async throws {
         _ = try await authenticatedRequest { transport, credential in
             try await transport.longPollOperationOffer(credential: credential)
+        }
+    }
+
+    /// As `authenticatedRequest`, for a route that also answers 401 about one
+    /// report. A 401 is passed on as a refusal only once a poll with a new
+    /// session is answered.
+    func confirmedRequest<Result: Sendable>(
+        _ request: @escaping @Sendable (
+            URLSessionAgentHTTPTransport,
+            DeviceSessionCredential
+        ) async throws -> Result
+    ) async throws -> Result {
+        do {
+            return try await authenticatedRequest(request)
+        } catch AgentOperationAuthenticationError.unauthorized {
+            try await confirmSession()
+            throw UpgradeSafetyStatusRefusedError()
         }
     }
 
@@ -22,5 +42,33 @@ extension HomebrewRemoteAuthenticatedTransport {
             return HomebrewRemoteOperationClientError.unauthorized
         }
         return error
+    }
+}
+
+extension HomebrewRemoteOperationComposition {
+    /// Shows in the Mac's status that package work waits, and logs when it starts to.
+    static func reportWaiting(
+        statusStore: BrewMDMDaemonStatusStore,
+        logger: any BrewMDMEndpointLogging
+    ) -> @Sendable (Bool) -> Void {
+        { waiting in
+            guard statusStore.recordReportWaiting(waiting), waiting else { return }
+            logger.record(.init(component: .daemon, event: .convergenceBlocked, disposition: .reportPending))
+        }
+    }
+}
+
+// The command worker and the telemetry reporter for its offers travel together
+// into the production worker assembly.
+package struct HomebrewRemoteCommandAssembly: Sendable {
+    package let worker: any HomebrewRemoteCommandWorkerRunning
+    package let telemetryReporter: @Sendable (CommandOfferV1) async -> Void
+
+    package init(
+        worker: any HomebrewRemoteCommandWorkerRunning,
+        telemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void
+    ) {
+        self.worker = worker
+        self.telemetryReporter = telemetryReporter
     }
 }

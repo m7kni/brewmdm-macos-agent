@@ -368,6 +368,14 @@ enum BrewMDMNativePresentation {
           "Policy still applies. Your administrator cannot see what is installed here until this clears.",
         tone: .warning
       )
+    case .reportDeliveryWaiting:
+      return BrewMDMStatusHeroPresentation(
+        symbol: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90",
+        title: "Software changes are waiting",
+        detail:
+          "Your organisation's server has not yet accepted this Mac's last change report. Changes resume when it does.",
+        tone: .warning
+      )
     }
   }
 

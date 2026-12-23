@@ -264,21 +264,6 @@ package struct HomebrewInventoryPublicationTrigger: Sendable {
     }
 }
 
-// The command worker and the telemetry reporter for its offers travel together
-// into the production worker assembly.
-package struct HomebrewRemoteCommandAssembly: Sendable {
-    package let worker: any HomebrewRemoteCommandWorkerRunning
-    package let telemetryReporter: @Sendable (CommandOfferV1) async -> Void
-
-    package init(
-        worker: any HomebrewRemoteCommandWorkerRunning,
-        telemetryReporter: @escaping @Sendable (CommandOfferV1) async -> Void
-    ) {
-        self.worker = worker
-        self.telemetryReporter = telemetryReporter
-    }
-}
-
 package struct HomebrewRemoteOperationComposition: Sendable {
     private let worker: HomebrewRemoteOperationWorker
     private let recoveryLogger: any BrewMDMEndpointLogging
@@ -411,7 +396,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 ),
                 scriptWork: { await Self.exchangeScriptWork(custodian: custodian) }
             ),
-            upgradeSafetyDrainer: upgradeSafetyCoordinator
+            upgradeSafetyDrainer: upgradeSafetyCoordinator,
+            reportWaiting: Self.reportWaiting(statusStore: statusStore, logger: logger)
         )
     }
 
@@ -493,7 +479,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         runner: any HomebrewRemoteOperationWorkerRunning,
         command: HomebrewRemoteCommandAssembly,
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing,
-        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer()
+        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer(),
+        reportWaiting: @escaping @Sendable (Bool) -> Void = { _ in }
     ) -> HomebrewRemoteOperationWorker {
         HomebrewRemoteOperationWorker(
             client: client,
@@ -502,7 +489,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             commandWorker: command.worker,
             commandTelemetryReporter: command.telemetryReporter,
             policyConvergenceRefresher: policyConvergenceRefresher,
-            upgradeSafetyDrainer: upgradeSafetyDrainer
+            upgradeSafetyDrainer: upgradeSafetyDrainer,
+            reportWaiting: reportWaiting
         )
     }
 
@@ -959,7 +947,7 @@ extension HomebrewRemoteAuthenticatedTransport: UpgradeSafetyStatusReporting {
     package func reportUpgradeSafetyStatus(
         _ body: Data
     ) async throws -> UpgradeSafetyStatusDeliveryOutcome {
-        let result = try await authenticatedRequest { transport, credential in
+        let result = try await confirmedRequest { transport, credential in
             try await transport.reportUpgradeSafetyStatus(body, credential: credential)
         }
         switch result {

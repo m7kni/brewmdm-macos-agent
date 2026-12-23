@@ -223,7 +223,8 @@ public struct BrewMDMDoctorCLI: Sendable {
             )
         }
         let enrolled = snapshot?.state == .enrolled
-        let policyTrust = snapshot?.state == .enrolled
+            || snapshot?.blockingReason == .reportDeliveryWaiting
+        let policyTrust = enrolled
             && snapshot?.blockingReason != .policyTrustUnavailable
             && snapshot?.blockingReason != .policyAuthorityChanged
         return [

@@ -98,6 +98,7 @@ package actor UpgradeSafetyDeferralCoordinator:
     let localMinuteOfDay: @Sendable (UInt64, String) -> UInt64?
     let makeDeferralID: @Sendable () -> UUID
     let makePresentationID: @Sendable () -> UUID
+    private let statusRefusals = HomebrewReportRefusals()
 
     package init(
         retrySeconds: UInt64 = UInt64(
@@ -139,7 +140,7 @@ package actor UpgradeSafetyDeferralCoordinator:
         }
         while let pending = state.pendingDeliveries.first {
             do {
-                let outcome = try await reporter.reportUpgradeSafetyStatus(pending.wireBytes)
+                let outcome = try await deliver(pending.wireBytes)
                 switch outcome {
                 case .accepted, .expired:
                     state.pendingDeliveries.removeFirst()
@@ -153,6 +154,18 @@ package actor UpgradeSafetyDeferralCoordinator:
             }
         }
         return true
+    }
+
+    /// A status refused often enough over time is dropped like a conflict,
+    /// so that it cannot hold up every later offer.
+    private func deliver(_ status: Data) async throws -> UpgradeSafetyStatusDeliveryOutcome {
+        do {
+            return try await reporter.reportUpgradeSafetyStatus(status)
+        } catch is UpgradeSafetyStatusRefusedError
+            where statusRefusals.refused(status.base64EncodedString(), at: now())
+        {
+            return .conflict
+        }
     }
 
     package func syncPolicy(_ policy: PolicyEnforcementContext) async {
