@@ -630,6 +630,23 @@ struct ScriptRunnerRunTests {
         #expect(try mac.results().count == 1)
     }
 
+    @Test("a start is forgotten ninety days after its script was last offered")
+    func oldStartsAreForgotten() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let day: UInt64 = 24 * 3_600_000
+        let old = mac.entry()
+        let other = mac.entry(script: Self.otherScript)
+        try await mac.run(old, from: server)
+
+        mac.advance(milliseconds: 89 * day)
+        try await mac.run(other, from: server)
+        #expect(try Set(mac.history().starts.keys) == [old.historyKey, other.historyKey])
+
+        mac.advance(milliseconds: day)
+        try await mac.run(other, from: server)
+        #expect(try Set(mac.history().starts.keys) == [other.historyKey])
+    }
+
     @Test("a script does not run when the history would grow past what can be read back")
     func fullHistoryRunsNothing() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
