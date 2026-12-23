@@ -292,6 +292,10 @@ BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
 test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --package-path "$test_package_root" \
     --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
+# Each compiled daemon must have taken the branch its variant implies. Read the
+# two binaries built above rather than building either of them again.
+"$repo_root/Scripts/check-build-variant-consistency.sh" "$repo_root/Package.swift" "$release_artifacts/brewmdmd" production
+"$repo_root/Scripts/check-build-variant-consistency.sh" "$repo_root/Package.swift" "$test_release_artifacts/brewmdmd" test
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
     exit 1
