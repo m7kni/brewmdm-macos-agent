@@ -562,7 +562,10 @@ reject_lint_mutation lint-secret 's/^    steps:\n/    env:\n      FIXTURE: \x24\
 reject_lint_mutation lint-renamed 's/name: Trusted workflow lint/name: Workflow lint/'
 reject_lint_mutation lint-persisted-credentials 's/persist-credentials: false/persist-credentials: true/'
 reject_lint_mutation lint-floating-zizmor 's/(zizmor-action)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/'
-reject_lint_mutation lint-without-collector 's/^          bash "\$RUNNER_TEMP\/collect-workflow-policy"\n//m'
+reject_lint_mutation lint-without-collector 's/^        run: ruby "\$RUNNER_TEMP\/workflow-policy\/collect\.rb"\n//m'
+reject_lint_mutation lint-unchecked-merge 's/ \|\| \[ "\$head" != "\$HEAD_SHA" \]//'
+reject_lint_mutation lint-event-base 's/^    steps:\n/    env:\n      BASE: \x24\x7b\x7b github.event.pull_request.base.sha \x7d\x7d\n    steps:\n/m'
+reject_lint_mutation lint-engine-from-checkout 's/cat-file blob "\$BASE:/cat-file blob "HEAD:/'
 reject_lint_mutation lint-without-self-test 's/^      - name: Prove independent pull request workflow policy\n.*//ms'
 
 # Exercise the qualification fence on inert copies. No test runs the proof.
