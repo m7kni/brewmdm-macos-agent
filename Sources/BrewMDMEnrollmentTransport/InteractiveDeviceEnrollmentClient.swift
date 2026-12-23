@@ -305,6 +305,8 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     default:
       throw EnrollmentTransportError.terminal
     }
+    // For a token claim the server accepts the same proof bytes again after a commit.
+    let proofIsRepeatable = claim.approvalProvenance == .organisationalAuthorisation
 
     do {
       let submission: Data
@@ -324,7 +326,7 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
       )
       // The server refuses a second interactive proof, so a 502 or 504, which may
       // follow a commit, ends this claim.
-      if [429, 503].contains(response.statusCode) {
+      if [429, 503].contains(response.statusCode) || (proofIsRepeatable && (500...599).contains(response.statusCode)) {
         phase = .awaitingPreapproval(claim)
         throw EnrollmentTransportError.retryable(.preapproval)
       }
@@ -345,6 +347,10 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
         throw EnrollmentTransportError.cancelled
       case .responseTooLarge, .invalidResponse, .transportFailedPostDispatch,
         .cancelledPostDispatch:
+        if proofIsRepeatable {
+          phase = .awaitingPreapproval(claim)
+          throw EnrollmentTransportError.retryable(.preapproval)
+        }
         phase = .awaitingCompletion(claim)
         throw EnrollmentTransportError.preapprovalOutcomeUnknown
       default:

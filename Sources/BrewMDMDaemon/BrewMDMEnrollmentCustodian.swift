@@ -1111,12 +1111,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             }
             settleToken(token, source: source)
             return pending
-        } catch let error as EnrollmentTransportError {
-            switch error {
-            case .retryable, .cancelled: break
-            default: settleToken(token, source: source)
-            }
-            throw error
+        } catch EnrollmentTransportError.tokenRefused {
+            settleToken(token, source: source)
+            throw EnrollmentTransportError.tokenRefused
         }
     }
 
@@ -1495,7 +1492,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         if let transportError = error as? EnrollmentTransportError {
             return switch transportError {
             case .invalidInput: .enrollmentInvalidInput
-            case .terminal: .enrollmentTerminal
+            case .terminal, .tokenRefused: .enrollmentTerminal
             case .splitOriginInteractiveClaimNotFound: .enrollmentSplitOriginClaimNotFound
             case .cancelled: .cancelled
             case .retryable(.preapproval): .enrollmentRetryablePreapproval

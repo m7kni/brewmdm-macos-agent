@@ -42,10 +42,10 @@ struct EnrollmentTokenClaimTests {
   }
 
   @Test("only the server's own refusal message ends a pre-authorised claim", arguments: [
-    (#"{"messageType":"preauthorized-claim-refused","protocolVersion":2,"reason":"authorization-refused"}"#, .terminal),
+    (#"{"messageType":"preauthorized-claim-refused","protocolVersion":2,"reason":"authorization-refused"}"#, .tokenRefused),
     ("<html>blocked by a proxy</html>", .retryable(.preapproval)), ("", .retryable(.preapproval)),
   ] as [(String, EnrollmentTransportError)])
-  func refusalMessageIsTerminal(_ body: String, _ expected: EnrollmentTransportError) async throws {
+  func onlyTheRefusalMessageRefusesTheToken(_ body: String, _ expected: EnrollmentTransportError) async throws {
     await #expect(throws: expected) {
       _ = try await begin(transport: TokenClaimTransport(status: 403, responseBody: Data(body.utf8)))
     }

@@ -2761,7 +2761,7 @@ private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPre
             return events
         }
         if let failure = claimFailure(soFar) { throw failure }
-        guard let managed else { throw EnrollmentTransportError.terminal }
+        guard let managed else { throw EnrollmentTransportError.tokenRefused }
         return managed
     }
 

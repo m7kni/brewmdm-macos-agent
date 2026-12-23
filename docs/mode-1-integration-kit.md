@@ -184,10 +184,10 @@ Choose one source before installing.
   The daemon removes the file when the server accepts or refuses the claim,
   or when the Mac is enrolled another way.
 
-The daemon repeats a lost or temporarily refused request up to five times in
-all, with growing waits. On missing or refused material, or when those attempts
-fail, it starts an interactive claim. A token that the server accepted or
-refused is not offered again by the same process. A token that got no clear
+The daemon tries a claim, proof or completion up to five times when it gets no
+clear answer, with growing waits. On missing or refused material, or when those
+attempts fail, it starts an interactive claim. A token that the server accepted
+or refused is not offered again by the same process. A token that got no clear
 answer stays in place and is offered again with the next claim or after a
 restart. Each time the daemon replaces an interactive claim it reads the
 configuration again, so a token or a source that arrives during the wait is
