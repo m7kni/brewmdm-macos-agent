@@ -544,13 +544,10 @@ test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
-# The packaging job runs the build-variant check once per variant, after the packaging gate.
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Check the compiled build variant')" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '          for variant in production test; do')" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '            BREWMDM_BUILD_VARIANT="$variant" just variant-check')" -eq 1 || fail
-gate_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just packaging-check' | head -n 1 | cut -d: -f1)
-variant_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just variant-check' | head -n 1 | cut -d: -f1)
-test -n "$gate_line" && test -n "$variant_line" && test "$gate_line" -lt "$variant_line" || fail
+# The packaging gate checks the compiled branch of both daemons it builds, so CI builds neither again.
+for compiled in '"$release_artifacts/brewmdmd" production' '"$test_release_artifacts/brewmdmd" test'; do
+  test "$(grep -Fxc "\"\$repo_root/Scripts/check-build-variant-consistency.sh\" \"\$repo_root/Package.swift\" $compiled" "$package_skeleton")" -eq 1 || fail
+done
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail
