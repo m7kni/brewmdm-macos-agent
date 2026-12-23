@@ -67,7 +67,7 @@ private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
 
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
-    @Test("managed file is removed once the claim is settled and failures use a new interactive claim",
+    @Test("managed file is removed once the token is settled and failures use a new interactive claim",
           arguments: ["success", "initiation", "proof", "completion"])
     func managedFileEnrollment(_ outcome: String) async throws {
         let issued = try issuedResult()
@@ -98,14 +98,20 @@ struct BrewMDMEnrollmentCustodianTests {
         )
         try await custodian.establishSession()
         let success = outcome == "success"
-        #expect(starter.events.withLock { $0 } == (success ? ["managed", "remove"] : ["managed", "remove", "interactive"]))
+        // A refused proof ends that claim only: the token stays until the Mac is enrolled.
+        let events = switch outcome {
+        case "success": ["managed", "remove"]
+        case "proof": ["managed", "interactive", "remove"]
+        default: ["managed", "remove", "interactive"]
+        }
+        #expect(starter.events.withLock { $0 } == events)
         #expect(managed.preapprovalCount == (outcome == "initiation" ? 0 : 1))
         #expect(interactive.preapprovalCount == (success ? 0 : 1))
         #expect(statuses.snapshots.compactMap(\.locatorCode) == (success ? [] : ["12HJKMNP"]))
         #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
     }
 
-    @Test("a token enrolment retries each lost step and removes the file once the claim is held")
+    @Test("a token enrolment retries each lost step and removes the file once the proof is accepted")
     func tokenEnrolmentSurvivesLostResponses() async throws {
         let managed = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
@@ -160,6 +166,43 @@ struct BrewMDMEnrollmentCustodianTests {
         let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token)
         #expect(!logger.records.isEmpty)
         #expect(!logger.records.contains { $0.message.contains(encoded) })
+    }
+
+    @Test("an outage after the claim is held does not lose the token", arguments: ["proof", "lapsed claim", "completion"])
+    func outageAfterTheClaimResumesIt(_ step: String) async throws {
+        let outage = [Result<Void, Error>](repeating: .failure(EnrollmentTransportError.retryable(.preapproval)), count: 5)
+        let lostCompletions = [Result<EnrollmentResult, Error>](
+            repeating: .failure(EnrollmentTransportError.retryable(.completion)), count: 5
+        )
+        let proofs: [Result<Void, Error>] = switch step {
+        case "proof": outage + [.success(())]
+        // The outage outlived the claim, so the server refuses its proof.
+        case "lapsed claim": outage + [.failure(EnrollmentTransportError.terminal), .success(())]
+        default: [.success(())]
+        }
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP", preapprovalResults: proofs,
+            completionResults: (step == "completion" ? lostCompletions : []) + [.success(try issuedResult())]
+        )
+        // The server is back, but nobody approves this claim before it ends.
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [
+                .failure(EnrollmentTransportError.terminal), .success(try issuedResult()),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let custodian = try tokenCustodian(starter, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        let events = switch step {
+        case "proof": ["managed", "interactive", "remove"]
+        case "lapsed claim": ["managed", "interactive", "managed", "remove"]
+        default: ["managed", "remove", "interactive"]
+        }
+        #expect(starter.events.withLock { $0 } == events)
+        #expect(interactive.completionCount == 1)
+        #expect(await custodian.hasActiveSession())
     }
 
     @Test("an interactive enrolment removes a token that was never settled")

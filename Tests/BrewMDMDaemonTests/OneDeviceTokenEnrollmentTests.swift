@@ -77,6 +77,24 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(binding.approvalProvenance == .organisationalAuthorisation)
     }
 
+    @Test("a token enrolment that stopped during a proof outage goes on after a restart")
+    func proofOutageSurvivesARestart() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let outage = ClaimRouteTransport(proofFailures: 1)
+
+        // The fixture stops at the first wait, as a daemon that is told to stop does.
+        await #expect(throws: CancellationError.self) { try await mac.custodian(outage).establishSession() }
+
+        #expect(await outage.steps == ["claim", "proof"])
+        try #require(mac.custodyHolds("pre-authorisation.v1"))
+
+        let restored = ClaimRouteTransport()
+        try await mac.custodian(restored).establishSession()
+
+        #expect(await restored.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("an enrolled Mac that still holds retired files and configuration starts normally")
     func enrolledMacWithRetiredStateResumes() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -230,9 +248,12 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
 private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     private(set) var steps = [String]()
     private var firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
+    /// How many proofs get a 503 before one is accepted.
+    private var proofFailures: Int
 
-    init(firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil) {
+    init(firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil, proofFailures: Int = 0) {
         self.firstClaimAnswer = firstClaimAnswer
+        self.proofFailures = proofFailures
     }
 
     func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
@@ -273,6 +294,10 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     ) async throws -> EnrollmentHTTPResponse {
         steps.append("proof")
         try EnrollmentApplicationModels.validateProofSubmission(body)
+        if proofFailures > 0 {
+            proofFailures -= 1
+            return EnrollmentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+        }
         return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
     }
 
