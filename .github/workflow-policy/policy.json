@@ -1,0 +1,22 @@
+{
+  "audited_workflows": {
+    "ac-evidence.yml": [
+      "82b4a9f12ec2f2c58d470017861dd7dd0522c7ef",
+      "14dba52b2ba38ed9e4f02999ec4815e6e8a7336d"
+    ],
+    "pr-metadata.yml": [
+      "2f92715ca43a2476eede0abc39b891b50b40d89e",
+      "4c4a8b7a915428ef37b8714983e467e69580cf0f"
+    ]
+  },
+  "runners": {
+    ".github/workflows/ci.yml": {
+      "installer": "xcode-27",
+      "packaging": "xcode-27",
+      "swift-test": "xcode-27"
+    },
+    ".github/workflows/red-proof.yml": {
+      "red-proof": "xcode-27"
+    }
+  }
+}
