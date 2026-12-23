@@ -41,8 +41,17 @@ above describes the whole runtime.
   connection to the managed server address. It never takes one from the daemon. A profile or file
   that names another server than the managed address blocks scripts. The job reports which key it
   trusts.
+- It cannot yet follow a planned change of the policy key by itself. A Mac with the managed trust
+  profile gets the new key from that profile. A Mac without device management runs no scripts under
+  the new key until an administrator places the pin file
+  `/private/etc/brewmdm/policy-trust.v1.json`, or runs `brewmdm-script-runner reset-trust` as root.
+  Until then it still trusts the old key, so do not count a leaked key as retired on such a Mac.
+- What the server signed holds for good. What the Mac's own clock said holds only until the server
+  signs something newer or, before the first document, until the clock goes back. So setting the
+  clock back stops scripts and does not prolong old work.
 - It runs only `/bin/zsh`, `/bin/bash` and the Command Line Tools `python3`, and only while root
-  alone can change them. It runs no Homebrew command.
+  alone can change them. It runs no Homebrew command. Python may load packages that an administrator
+  installed for everyone. If another account can change any file there, no Python script runs.
 - A script runs as root, or as the person whose session is on the screen when an administrator
   chooses that. The job joins that session, gives root up and checks that it cannot get it back
   before the script starts. Such a script waits while nobody is signed in. If it cannot start, the

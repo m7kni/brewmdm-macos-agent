@@ -55,7 +55,9 @@ struct ScriptRunnerTrustTests {
         try await mac.pass()
         #expect(try mac.history().issuedAtFloor == mac.now)
         try mac.deliver(mac.document(from: first, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
+        let status = try await mac.pass()
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
     }
 
     @Test("the same address with another key is refused and never pinned again")
@@ -164,7 +166,9 @@ struct ScriptRunnerTrustTests {
 
         mac.managedPin.withLock { $0 = .pin(new.root) }
         try mac.deliver(mac.document(from: old, issuedAt: mac.now + 2_000))
-        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
+        let status = try await mac.pass()
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
         #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
 
         try mac.deliver(mac.document(from: new, issuedAt: mac.now + 2_000))
@@ -294,34 +298,46 @@ struct ScriptRunnerTrustTests {
         #expect(ScriptRunnerPin.file(path: path, owner: ScriptRunnerFixture.owner) != .malformed)
     }
 
-    @Test("a key that the daemon stored changes nothing")
-    func runnerIgnoresDaemonTrust() async throws {
-        let mac = try ScriptRunnerFixture()
-        let server = FixtureServer()
-        let forger = FixtureServer(epoch: server.epoch)
-        mac.trust(server)
-        // Beside the work file, where the service account can write whatever it likes.
-        for name in ["policy-trust-state.v2", "trust.v1.json"] {
-            try mac.place(ScriptRunnerState.encode(ScriptRunnerTrustRecord(root: forger.root)), at: mac.path + "/" + name)
-        }
-        try mac.deliver(mac.document(from: forger, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().lastRefusal == Vocabulary.refusalSignatureInvalid)
-        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().lastRefusal == nil)
-    }
-
-    @Test("a signed key change that the service account offers is not read")
-    func changeFromServiceAccountIsIgnored() async throws {
+    @Test("without a pin a planned key change holds scripts, and TLS does not bring the new key")
+    func unpinnedKeyChangeHoldsWork() async throws {
         let mac = try ScriptRunnerFixture()
         let old = FixtureServer()
         let new = old.rotated()
         mac.trust(old)
         try await mac.pass()
-        try mac.place(ScriptRunnerState.encode(new.root), at: mac.path + "/policy-trust-transition.v2.json")
-        try mac.deliver(mac.document(from: new, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
+        mac.trust(new)
+        let entry = mac.entry(body: "touch '\(mac.path)/ran'")
+        try mac.deliver(mac.document([entry], from: new, issuedAt: mac.now + 1_000))
+        let status = try await mac.pass()
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
+        #expect(status.keyEpoch == old.epoch)
+        #expect(mac.text("ran") == nil)
+        #expect(mac.requests.withLock { $0 } == [old.address])
+
+        // Until then the Mac still trusts the old key, also after the server has retired it.
         try mac.deliver(mac.document(from: old, issuedAt: mac.now + 1_000))
         #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
+
+        // A pin is one of the two ways on. The other is to forget the server.
+        try mac.deliver(mac.document([entry], from: new, issuedAt: mac.now + 2_000))
+        mac.managedPin.withLock { $0 = .pin(new.root) }
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
+        #expect(mac.text("ran") != nil)
+    }
+
+    @Test("the key request follows no redirect")
+    func redirectIsRefused() async throws {
+        func fetch() async throws -> Data {
+            try await ScriptRunnerPolicyRootClient.fetch(
+                address: "https://mdm.example.test", protocolClasses: [PolicyRootStub.self]
+            )
+        }
+        // The control: a direct answer arrives.
+        #expect(try await fetch() == Data("key".utf8))
+        PolicyRootStub.redirects.withLock { $0 = true }
+        await #expect(throws: (any Error).self) { try await fetch() }
+        #expect(PolicyRootStub.hosts.withLock { $0 } == ["mdm.example.test", "mdm.example.test"])
     }
 
     @Test("forgetting the server starts a new history and keeps results")
@@ -340,7 +356,9 @@ struct ScriptRunnerTrustTests {
         let rebuilt = FixtureServer(epoch: old.epoch)
         mac.trust(rebuilt)
         mac.advance(milliseconds: 5_000)
-        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
+        let status = try await mac.pass()
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
         #expect(try mac.history().issuedAtFloor == mac.now)
         try mac.deliver(mac.document(from: rebuilt, issuedAt: mac.now + 1_000))
         #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
@@ -367,5 +385,33 @@ struct ScriptRunnerTrustTests {
         try mac.place(Data("{".utf8), at: mac.stateDirectory + "/trust.v1.json")
         #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(mac.requests.withLock { $0.count } == 1)
+    }
+}
+
+/// Stands in for the server. It can send the first host on to another one, which would answer.
+private final class PolicyRootStub: URLProtocol {
+    static let redirects = Mutex(false)
+    static let hosts = Mutex<[String]>([])
+
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host() else { return }
+        Self.hosts.withLock { $0.append(host) }
+        let isRedirect = host == "mdm.example.test" && Self.redirects.withLock { $0 }
+        guard let other = URL(string: "https://other.example.test/agent/v1/policy/root"),
+              let response = HTTPURLResponse(
+                  url: url, statusCode: isRedirect ? 302 : 200, httpVersion: "HTTP/1.1",
+                  headerFields: isRedirect ? ["Location": other.absoluteString] : nil
+              )
+        else { return }
+        if isRedirect {
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: other), redirectResponse: response)
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("key".utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

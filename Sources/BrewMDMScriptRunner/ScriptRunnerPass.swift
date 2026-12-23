@@ -46,12 +46,14 @@ struct ScriptRunnerPass: Sendable {
     }
 
     func run() async throws {
+        // Nothing else mentions the lock, so without this the compiler may let it go early.
+        defer { withExtendedLifetime(lock) {} }
         try recover()
         while !configuration.shouldStop() {
             // Read again before every script, so a withdrawal counts at once.
             let intake = try await ScriptRunnerIntakeReader(configuration: configuration, state: state).read()
             guard let accepted = intake.history else { return try report(intake) }
-            let history = try settle(accepted, intake.payload)
+            let history = try settle(intake, accepted)
             let user = configuration.signedInUser()
             let plan = ScriptRunnerPlan(
                 intake, history: history, now: configuration.nowMilliseconds(), someoneIsSignedIn: user != nil
@@ -66,6 +68,7 @@ struct ScriptRunnerPass: Sendable {
     /// Forgets the server and everything accepted from it. Finished results stay. The next start
     /// makes a new record, and a new history whose floor is that moment.
     func resetTrust() throws {
+        defer { withExtendedLifetime(lock) {} }
         try recover()
         try state.remove(ScriptRunnerPaths.history)
         try state.remove(ScriptRunnerPaths.trust)
@@ -116,11 +119,12 @@ struct ScriptRunnerPass: Sendable {
 
     /// Brings the records up to date with the newest work and reports the requests that ended.
     private func settle(
-        _ accepted: ScriptRunnerHistory, _ payload: ScriptWorkPayloadV1?
+        _ intake: ScriptRunnerIntake, _ accepted: ScriptRunnerHistory
     ) throws -> ScriptRunnerHistory {
         let now = configuration.nowMilliseconds()
         var history = accepted
-        history.note(payload, now: now)
+        // Under a clock that is behind, everything waits and no time is corrected to it.
+        history.note(intake.clockIsBehind ? nil : intake.payload, now: now)
         for (key, request) in history.requests where request.hasEnded(now) {
             if try !results.contains(runId: request.identity.runId) {
                 try results.save(

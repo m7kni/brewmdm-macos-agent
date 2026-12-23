@@ -48,6 +48,11 @@ struct ScriptRunnerIntakeReader: Sendable {
             try state.save(history, as: ScriptRunnerPaths.history)
         }
 
+        let now = configuration.nowMilliseconds()
+        let stored = history
+        history.see(nowMilliseconds: now)
+        if history != stored { try state.save(history, as: ScriptRunnerPaths.history) }
+
         var intake = ScriptRunnerIntake(trustState: Vocabulary.trustStateReady, key: key, history: history)
         guard let publicKey = try? await configuration.devicePublicKey(),
               let device = try? ScriptWorkProtocolV1.deviceKeySHA256(
@@ -70,29 +75,24 @@ struct ScriptRunnerIntakeReader: Sendable {
             return intake
         }
 
-        let now = configuration.nowMilliseconds()
-        intake.clockIsBehind = history.clockIsBehind(nowMilliseconds: now)
+        let trust = ScriptWorkTrustV1(
+            instanceId: root.instanceId, signingKeyEpoch: root.signingKeyEpoch,
+            publicKey: root.publicKey, deviceKeySha256: device
+        )
         do {
-            let accepted = try ScriptWorkProtocolV1.authenticate(
-                document,
-                trust: ScriptWorkTrustV1(
-                    instanceId: root.instanceId, signingKeyEpoch: root.signingKeyEpoch,
-                    publicKey: root.publicKey, deviceKeySha256: device
-                ),
-                // Work that waits for the clock is still listed in the status.
-                nowMilliseconds: intake.clockIsBehind ? history.issuedAtFloor : now
-            )
+            let accepted = try Self.authenticate(document, trust, history, now)
             let payload = accepted.payload
             let digest = accepted.payloadSha256
             guard history.admits(issuedAt: payload.issuedAt, digest: digest) else {
                 throw ScriptWorkRefusalV1(code: Vocabulary.refusalOlderThanAccepted)
             }
-            if history.issuedAtFloor != payload.issuedAt || history.payloadDigest != digest {
-                history.issuedAtFloor = payload.issuedAt
-                history.payloadDigest = digest
-                try state.save(history, as: ScriptRunnerPaths.history)
-            }
+            history.accept(issuedAt: payload.issuedAt, digest: digest, nowMilliseconds: now)
+            if history != intake.history { try state.save(history, as: ScriptRunnerPaths.history) }
             intake.history = history
+            guard max(now, history.newestClock) < payload.expiresAt else {
+                throw ScriptWorkRefusalV1(code: Vocabulary.refusalExpired)
+            }
+            intake.clockIsBehind = history.clockIsBehind(nowMilliseconds: now)
             intake.payload = payload
         } catch let refusal as ScriptWorkRefusalV1 {
             intake.lastRefusal = refusal.code
@@ -101,5 +101,21 @@ struct ScriptRunnerIntakeReader: Sendable {
             }
         }
         return intake
+    }
+
+    /// The document already held is accepted under a clock that is behind it. It is then listed in
+    /// the status as waiting, and starts nothing.
+    private static func authenticate(
+        _ document: Data, _ trust: ScriptWorkTrustV1, _ history: ScriptRunnerHistory, _ now: UInt64
+    ) throws -> AuthenticatedScriptWorkV1 {
+        do {
+            return try ScriptWorkProtocolV1.authenticate(document, trust: trust, nowMilliseconds: now)
+        } catch let refusal as ScriptWorkRefusalV1 where refusal.code == Vocabulary.refusalIssuedInFuture {
+            let held = try ScriptWorkProtocolV1.authenticate(
+                document, trust: trust, nowMilliseconds: history.issuedAtFloor
+            )
+            guard held.payloadSha256 == history.payloadDigest else { throw refusal }
+            return held
+        }
     }
 }

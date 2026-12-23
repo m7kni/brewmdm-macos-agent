@@ -264,6 +264,7 @@ lifecycle has succeeded or proved it already succeeded.
 | Any prefix of the shell list already removed | the rest is removed; absent rows are already done |
 | Only a lock or a temporary remains | it is removed |
 | Receipt already forgotten | step 4 is done |
+| A volume is mounted in the script runner's directory | everything else is removed, the volume is left alone, and the run ends with `exit 74` and says what to unmount and delete by hand |
 
 The already-complete rule for the lifecycle is a read-only check under the
 existing lock: install state absent, service account absent,

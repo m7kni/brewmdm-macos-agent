@@ -20,13 +20,21 @@ struct BrewMDMSystemRootHelperPeerIdentitySource: BrewMDMRootHelperPeerIdentityS
     }
 }
 
+/// How a listener checks who signed a peer. Apple calls it an error to set a requirement on one
+/// connection twice, so a listener uses one of these and never both.
+enum BrewMDMRootHelperPeerRequirement: Sendable {
+    /// The OS checks each peer before it calls the delegate.
+    case everyPeer(String)
+    /// Chosen by the account that the kernel reports for the peer. Nil refuses the peer. The OS
+    /// checks every message against it before the message arrives.
+    case byAccount(@Sendable (BrewMDMTrustedPeerIdentity) -> String?)
+}
+
 public final class BrewMDMRootHelperListener: NSObject, NSXPCListenerDelegate {
     private let listener: NSXPCListener
     private let deviceIdentityService: Bool
     private let peerIdentitySource: any BrewMDMRootHelperPeerIdentitySourcing
-    /// The code signing requirement for one peer, or nil to refuse it. The listener's own
-    /// requirement has already passed.
-    private let peerRequirement: @Sendable (BrewMDMTrustedPeerIdentity) -> String?
+    private let requirement: BrewMDMRootHelperPeerRequirement
     private let exportedObject: @Sendable (BrewMDMTrustedPeerIdentity) -> AnyObject
 
     public convenience init(
@@ -36,18 +44,16 @@ public final class BrewMDMRootHelperListener: NSObject, NSXPCListenerDelegate {
     ) {
         self.init(
             validatedMachServiceName: machServiceName.rawValue,
-            clientRequirement: clientIdentity.designatedRequirement,
+            requirement: .everyPeer(clientIdentity.designatedRequirement),
             peerIdentitySource: BrewMDMSystemRootHelperPeerIdentitySource(),
-            peerRequirement: { _ in clientIdentity.designatedRequirement },
             exportedObject: exportedObject
         )
     }
 
-    /// The service account may connect as one of its programs, and root only as `rootIdentity`.
+    /// The service account may connect as one of `clientIdentities`, and root only as `rootIdentity`.
     public convenience init(
         machServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName,
         clientIdentities: BrewMDMCodeSigningIdentitySet,
-        serviceAccountIdentities: BrewMDMCodeSigningIdentitySet,
         rootIdentity: BrewMDMCodeSigningIdentity,
         expectedUserIdentifier: uid_t,
         expectedGroupIdentifier: gid_t,
@@ -55,16 +61,15 @@ public final class BrewMDMRootHelperListener: NSObject, NSXPCListenerDelegate {
     ) {
         self.init(
             validatedMachServiceName: machServiceName.rawValue,
-            clientRequirement: clientIdentities.designatedRequirement,
-            peerIdentitySource: BrewMDMSystemRootHelperPeerIdentitySource(),
-            peerRequirement: { peer in
+            requirement: .byAccount { peer in
                 Self.deviceIdentityRequirement(
                     for: peer,
                     serviceAccount: (expectedUserIdentifier, expectedGroupIdentifier),
-                    serviceAccountRequirement: serviceAccountIdentities.designatedRequirement,
+                    serviceAccountRequirement: clientIdentities.designatedRequirement,
                     rootRequirement: rootIdentity.designatedRequirement
                 )
             },
+            peerIdentitySource: BrewMDMSystemRootHelperPeerIdentitySource(),
             exportedObject: exportedObject
         )
     }
@@ -77,30 +82,29 @@ public final class BrewMDMRootHelperListener: NSObject, NSXPCListenerDelegate {
     ) {
         self.init(
             validatedMachServiceName: machServiceName.rawValue,
-            clientRequirement: clientIdentity.designatedRequirement,
+            requirement: .everyPeer(clientIdentity.designatedRequirement),
             peerIdentitySource: peerIdentitySource,
-            peerRequirement: { _ in clientIdentity.designatedRequirement },
             exportedObject: exportedObject
         )
     }
 
     init(
         validatedMachServiceName machServiceName: String,
-        clientRequirement: String,
+        requirement: BrewMDMRootHelperPeerRequirement,
         peerIdentitySource: any BrewMDMRootHelperPeerIdentitySourcing,
-        peerRequirement: @escaping @Sendable (BrewMDMTrustedPeerIdentity) -> String?,
         exportedObject: @escaping @Sendable (BrewMDMTrustedPeerIdentity) -> AnyObject
     ) {
         listener = NSXPCListener(machServiceName: machServiceName)
         deviceIdentityService =
             machServiceName == BrewMDMRootHelperDeviceIdentityContract.machServiceName
         self.peerIdentitySource = peerIdentitySource
-        self.peerRequirement = peerRequirement
+        self.requirement = requirement
         self.exportedObject = exportedObject
         super.init()
-        // The OS checks this before it calls the delegate. A peer cannot select the
-        // signer/team requirement through an XPC message.
-        listener.setConnectionCodeSigningRequirement(clientRequirement)
+        // A peer cannot select the signer/team requirement through an XPC message.
+        if case let .everyPeer(clientRequirement) = requirement {
+            listener.setConnectionCodeSigningRequirement(clientRequirement)
+        }
         listener.delegate = self
     }
 
@@ -126,8 +130,10 @@ public final class BrewMDMRootHelperListener: NSObject, NSXPCListenerDelegate {
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
         let peer = peerIdentitySource.identity(for: connection)
-        guard let requirement = peerRequirement(peer) else { return false }
-        connection.setCodeSigningRequirement(requirement)
+        if case let .byAccount(choose) = requirement {
+            guard let own = choose(peer) else { return false }
+            connection.setCodeSigningRequirement(own)
+        }
         if deviceIdentityService {
             connection.exportedInterface = NSXPCInterface(
                 with: BrewMDMRootHelperDeviceIdentityXPCProtocol.self

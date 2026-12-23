@@ -33,6 +33,10 @@ struct ScriptRunnerIntakeTests {
         #expect(forged.payload == nil)
         #expect(forged.lastRefusal == Vocabulary.refusalSignatureInvalid)
 
+        // The right key for another key epoch.
+        try mac.deliver(mac.document([mac.entry()], from: FixtureServer(epoch: 2, key: server.key)))
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalWrongServer)
+
         // The control: the same entry, signed by the server.
         try mac.deliver(mac.document([mac.entry()], from: server))
         #expect(try await intake(mac).payload?.entries.count == 1)
@@ -134,15 +138,106 @@ struct ScriptRunnerIntakeTests {
         #expect(try await mac.pass(configuration).lastRefusal == nil)
     }
 
-    @Test("a file that is swapped after it was read changes nothing")
+    @Test("a file that is swapped after it was read changes nothing that runs")
     func swapAfterReadChangesNothing() async throws {
         let (mac, server) = try await enrolledMac()
+        let body = "touch '\(mac.path)/accepted'"
+        try mac.deliver(mac.document([mac.entry(body: body)], from: server))
+        let swapped = try mac.document(
+            [mac.entry(revision: 2, body: "touch '\(mac.path)/swapped'")], from: FixtureServer(epoch: server.epoch)
+        )
+        var configuration = mac.configuration()
+        // The job asks who is signed in after it read the work and before it starts a script.
+        configuration.signedInUser = {
+            try? mac.deliver(swapped)
+            return nil
+        }
+        let status = try await mac.pass(configuration)
+        #expect(mac.text("accepted") != nil)
+        #expect(mac.text("swapped") == nil)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
+    }
+
+    @Test("a history made under a fast clock takes work again once the clock is right")
+    func fastClockAtTheStartIsForgotten() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        let year: UInt64 = 365 * 24 * 3_600_000
+        mac.trust(server)
+        mac.advance(milliseconds: year)
+        try await mac.pass()
+        mac.clock.withLock { $0 -= year }
+        // Work from before the correction stays refused, as after a reinstall.
         try mac.deliver(mac.document([mac.entry()], from: server))
-        let accepted = try await intake(mac)
-        try mac.deliver(Data("swapped".utf8))
-        #expect(accepted.payload?.entries.count == 1)
+        mac.advance(milliseconds: 1_000)
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalOlderThanAccepted)
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([mac.entry()], from: server))
+        #expect(try await intake(mac).payload != nil)
         #expect(try mac.history().issuedAtFloor == mac.now)
-        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalMalformed)
+    }
+
+    @Test("a wrong clock ends the work it held for good, and not the work that comes next")
+    func fastClockEndsOnlyHeldWork() async throws {
+        let (mac, server) = try await enrolledMac()
+        let year: UInt64 = 365 * 24 * 3_600_000
+        try mac.deliver(mac.document([mac.entry()], from: server))
+        #expect(try await intake(mac).payload != nil)
+        mac.advance(milliseconds: year)
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalExpired)
+        mac.clock.withLock { $0 -= year }
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalExpired)
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([mac.entry()], from: server))
+        let next = try await intake(mac)
+        #expect(next.payload != nil)
+        #expect(!next.clockIsBehind)
+    }
+
+    @Test("a start that a fast clock recorded holds its script back for one interval at most")
+    func futureStartIsCorrected() async throws {
+        let (mac, server) = try await enrolledMac()
+        let hour: UInt64 = 3_600_000
+        try mac.deliver(mac.document([mac.entry(interval: 300, notAfter: mac.now + 24 * hour)], from: server))
+        mac.advance(milliseconds: 20 * hour)
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
+        mac.clock.withLock { $0 -= 20 * hour - 1_000 }
+        try mac.deliver(mac.document([mac.entry(interval: 300, notAfter: mac.now + 24 * hour)], from: server))
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
+        mac.advance(milliseconds: 300_000)
+        try await mac.pass()
+        #expect(try mac.results().count == 2)
+    }
+
+    @Test("setting the clock back does not prolong withheld work")
+    func clockSetBackStopsWithheldWork() async throws {
+        let (mac, server) = try await enrolledMac()
+        let hour: UInt64 = 3_600_000
+        func waiting() -> ScriptWorkEntryV1 {
+            mac.entry(runAs: Vocabulary.runAsSignedInUser, notAfter: mac.now + ScriptWorkLimitsV1.lifetimeMilliseconds)
+        }
+        let entry = waiting()
+        try mac.deliver(mac.document([entry], from: server))
+        try await mac.pass()
+        mac.advance(milliseconds: 20 * hour)
+        try await mac.pass()
+        // Still later than the document, so only what the clock showed before can stop the script.
+        mac.clock.withLock { $0 -= 10 * hour }
+        mac.signedInUser.withLock {
+            $0 = ScriptRunnerUser(userID: geteuid(), groupID: getegid(), name: "person", home: "/Users/person")
+        }
+        #expect(try await mac.pass().waiting == [
+            ScriptWorkWaitingV1(entryId: entry.entryId, reason: Vocabulary.waitingReasonClockBehind),
+        ])
+        #expect(try mac.results().isEmpty)
+
+        // The control: the server's next document is not held back by the old reading.
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([waiting()], from: server))
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
     }
 
     @Test("without the helper's answer no work is accepted")

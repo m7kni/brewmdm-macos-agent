@@ -25,13 +25,6 @@ struct BrewMDMRootHelperTests {
             configuration.deviceIdentityClientIdentities.bundleIdentifiers == [
                 BrewMDMExecutableContract.daemonBundleIdentifier,
                 BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
-                BrewMDMExecutableContract.scriptRunnerBundleIdentifier,
-            ]
-        )
-        #expect(
-            configuration.serviceAccountClientIdentities.bundleIdentifiers == [
-                BrewMDMExecutableContract.daemonBundleIdentifier,
-                BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
             ]
         )
         #expect(

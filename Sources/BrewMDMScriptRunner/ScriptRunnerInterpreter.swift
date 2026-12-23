@@ -8,6 +8,7 @@ import Foundation
 struct ScriptRunnerInterpreter: Equatable, Sendable {
     /// Every zsh reads this file first, and no option stops it.
     static let shellStartupFile = "/private/etc/zshenv"
+    static let python = "/Library/Developer/CommandLineTools/usr/bin/python3"
 
     let path: String
     /// Come before the script's path. The script's text is never an argument.
@@ -18,7 +19,9 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     }
 
     /// Nil when this Mac cannot run such a script safely.
-    static func find(_ name: String, shellStartupFile: String, owner: ScriptRunnerOwner) -> Self? {
+    static func find(
+        _ name: String, shellStartupFile: String, pythonSites: () -> [String]?, owner: ScriptRunnerOwner
+    ) -> Self? {
         let interpreter: ScriptRunnerInterpreter
         switch name {
         case ScriptWorkVocabularyV1.interpreterZsh:
@@ -31,7 +34,11 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
         case ScriptWorkVocabularyV1.interpreterBash:
             interpreter = Self(path: "/bin/bash", arguments: ["--noprofile", "--norc"])
         case ScriptWorkVocabularyV1.interpreterPython3:
-            interpreter = Self(path: "/Library/Developer/CommandLineTools/usr/bin/python3", arguments: ["-I"])
+            guard let sites = pythonSites(),
+                  sites.allSatisfy({ ScriptRunnerPythonSite.isClosed($0, owner: owner.userID) })
+            else { return nil }
+            // -I leaves out the user's own packages and every PYTHON variable.
+            interpreter = Self(path: python, arguments: ["-I"])
         default:
             return nil
         }
@@ -52,13 +59,13 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     }
 
     /// True when root owns the program and everything on the way to it, links included, and
-    /// nobody else can write to any of it.
-    static func belongsToRoot(_ path: String) -> Bool {
+    /// nobody else can write to any of it. A test names its own account beside root.
+    static func belongsToRoot(_ path: String, kind: mode_t = S_IFREG, owner: uid_t = 0) -> Bool {
         guard path.hasPrefix("/") else { return false }
         var remaining = path.split(separator: "/").map(String.init)
         var current = "/"
         var links = 0
-        guard isClosed(current, S_IFDIR) else { return false }
+        guard isClosed(current, S_IFDIR, owner) else { return false }
         while !remaining.isEmpty {
             let component = remaining.removeFirst()
             if component == "." { continue }
@@ -68,7 +75,7 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
             }
             let next = (current as NSString).appendingPathComponent(component)
             var status = stat()
-            guard lstat(next, &status) == 0, status.st_uid == 0 else { return false }
+            guard lstat(next, &status) == 0, status.st_uid == 0 || status.st_uid == owner else { return false }
             if (status.st_mode & S_IFMT) == S_IFLNK {
                 links += 1
                 guard links <= 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else {
@@ -78,15 +85,16 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
                 remaining = target.split(separator: "/").map(String.init) + remaining
                 continue
             }
-            guard isClosed(next, remaining.isEmpty ? S_IFREG : S_IFDIR) else { return false }
+            guard isClosed(next, remaining.isEmpty ? kind : S_IFDIR, owner) else { return false }
             current = next
         }
-        return isClosed(current, S_IFREG) && access(current, X_OK) == 0
+        return isClosed(current, kind, owner) && access(current, X_OK) == 0
     }
 
-    private static func isClosed(_ path: String, _ kind: mode_t) -> Bool {
+    private static func isClosed(_ path: String, _ kind: mode_t, _ owner: uid_t) -> Bool {
         var status = stat()
-        return lstat(path, &status) == 0 && (status.st_mode & S_IFMT) == kind && status.st_uid == 0
+        return lstat(path, &status) == 0 && (status.st_mode & S_IFMT) == kind
+            && (status.st_uid == 0 || status.st_uid == owner)
             && (status.st_mode & (S_IWGRP | S_IWOTH)) == 0
     }
 }

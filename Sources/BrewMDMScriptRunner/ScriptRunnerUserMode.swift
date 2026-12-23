@@ -67,7 +67,8 @@ struct ScriptRunnerUserMode: Sendable {
               let user = uid_t(userID).flatMap({ ScriptRunnerUser.account($0) }),
               let start = try? Self.readStart(from: STDIN_FILENO, owner: configuration.root),
               let interpreter = ScriptRunnerInterpreter.find(
-                  start.interpreter, shellStartupFile: configuration.shellStartupFile, owner: configuration.root
+                  start.interpreter, shellStartupFile: configuration.shellStartupFile, pythonSites: configuration.pythonSites,
+                  owner: configuration.root
               )
         else { return EX_CONFIG }
         let paths = ScriptRunnerRunPaths(stateDirectory: configuration.stateDirectory, runId: runId)
@@ -100,10 +101,12 @@ struct ScriptRunnerUserMode: Sendable {
     private static func closeInheritedFiles() -> Bool {
         let empty = open("/dev/null", O_RDONLY)
         guard empty >= 0, dup2(empty, STDIN_FILENO) == STDIN_FILENO else { return false }
-        for descriptor in (STDERR_FILENO + 1)..<max(getdtablesize(), STDERR_FILENO + 2) {
-            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-        }
+        closeOnStart((STDERR_FILENO + 1)..<max(getdtablesize(), STDERR_FILENO + 2))
         return true
+    }
+
+    static func closeOnStart(_ descriptors: Range<Int32>) {
+        for descriptor in descriptors { _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC) }
     }
 }
 

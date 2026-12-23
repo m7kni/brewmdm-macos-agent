@@ -109,6 +109,19 @@ struct ScriptRunnerUserModeTests {
         #expect(ScriptRunnerBeginMark(path: path) == nil)
     }
 
+    @Test("the second half marks what it has open to close when the script starts")
+    func secondHalfClosesItsFiles() throws {
+        let file = open("/dev/null", O_RDONLY)
+        try #require(file >= 0)
+        defer { _ = close(file) }
+        let inherited = fcntl(file, F_DUPFD, 60)
+        try #require(inherited >= 60)
+        defer { _ = close(inherited) }
+        #expect(fcntl(inherited, F_GETFD) & FD_CLOEXEC == 0)
+        ScriptRunnerUserMode.closeOnStart(inherited..<inherited + 1)
+        #expect(fcntl(inherited, F_GETFD) & FD_CLOEXEC != 0)
+    }
+
     @Test("the second half takes its input only from a file that root closed to others")
     func startComesFromRootAlone() throws {
         let mac = try ScriptRunnerFixture()

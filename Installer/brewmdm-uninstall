@@ -156,12 +156,14 @@ remove_app_bundle_and_prove_absent() {
 
 # The script runner's own directory. It holds its records, its results and what
 # a stopped script left behind, so it goes as a whole. A user can mount a volume
-# in their own run's directory, and -x keeps out of it.
+# in their own run's directory, and -x keeps out of it. No user may stop an
+# uninstall that way, so the rest goes on and the failure is reported at the end.
+scripts_directory_remains=0
 remove_scripts_bundle_and_prove_absent() {
     asset="/private/var/db/brewmdm-scripts"
-    /bin/rm -rfx -- "$asset"
+    /bin/rm -rfx -- "$asset" || true
     if [ -e "$asset" ] || [ -L "$asset" ]; then
-        exit 74
+        scripts_directory_remains=1
     fi
 }
 
@@ -247,3 +249,8 @@ remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-li
 prune_empty_directory "/private/var/db/brewmdm-installer"
 remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-uninstall"
 prune_empty_directory "/Library/Application Support/BrewMDM"
+
+if [ "$scripts_directory_remains" -ne 0 ]; then
+    echo 'brewmdm-uninstall: everything was removed except /private/var/db/brewmdm-scripts; unmount any volume in it, then delete that directory' >&2
+    exit 74
+fi

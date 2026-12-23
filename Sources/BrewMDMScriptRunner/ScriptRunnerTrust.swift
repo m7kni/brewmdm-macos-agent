@@ -200,7 +200,8 @@ struct ScriptRunnerTrust: Sendable {
 enum ScriptRunnerPolicyRootClient {
     enum Failure: Error { case address, answer }
 
-    static func fetch(address: String) async throws -> Data {
+    /// Only a test names `protocolClasses`, to stand in for the server.
+    static func fetch(address: String, protocolClasses: [AnyClass] = []) async throws -> Data {
         guard EffectivePolicyProtocolV2.isCanonicalHTTPSOrigin(address),
               let url = URL(string: address + "/agent/v1/policy/root")
         else { throw Failure.address }
@@ -210,6 +211,7 @@ enum ScriptRunnerPolicyRootClient {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
+        if !protocolClasses.isEmpty { configuration.protocolClasses = protocolClasses }
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 30
         let session = URLSession(

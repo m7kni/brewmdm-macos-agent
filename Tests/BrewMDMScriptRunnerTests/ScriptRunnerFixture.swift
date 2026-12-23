@@ -104,6 +104,7 @@ final class ScriptRunnerFixture: Sendable {
             },
             nowMilliseconds: { [self] in clock.withLock { $0 } },
             shellStartupFile: path + "/zshenv",
+            pythonSites: { [path = self.path] in [path + "/site-packages"] },
             signedInUser: { [self] in signedInUser.withLock { $0 } },
             // Only root can join a session and change user, so this records what it was given. It ends
             // with a status that the second half uses as well.
@@ -196,7 +197,10 @@ final class ScriptRunnerFixture: Sendable {
         return try JSONSerialization.data(withJSONObject: [
             "schemaVersion": 1,
             "payload": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(payload),
-            "signature": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(signature.rawRepresentation),
+            // CryptoKit gives the high form of S about half the time, and the protocol takes only the low one.
+            "signature": try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+                DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(signature.rawRepresentation)
+            ),
         ])
     }
 

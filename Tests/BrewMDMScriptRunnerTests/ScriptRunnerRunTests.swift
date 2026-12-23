@@ -20,6 +20,7 @@ struct ScriptRunnerRunTests {
         let entry = mac.entry(body: "touch '\(mac.path)/ran'")
         #expect(try await mac.run(entry, from: FixtureServer(epoch: server.epoch)).isEmpty)
         #expect(mac.text("ran") == nil)
+        #expect(try mac.status().lastRefusal == Vocabulary.refusalSignatureInvalid)
 
         // The control: the same entry, signed by the server.
         #expect(try await mac.run(entry, from: server).map(\.outcome) == [Vocabulary.outcomeExited])
@@ -177,9 +178,68 @@ struct ScriptRunnerRunTests {
         #expect(ScriptRunnerInterpreter.belongsToRoot("/bin/bash"))
 
         let found = ScriptRunnerInterpreter.find(
-            Vocabulary.interpreterPython3, shellStartupFile: mac.path + "/zshenv", owner: ScriptRunnerFixture.owner
+            Vocabulary.interpreterPython3, shellStartupFile: mac.path + "/zshenv", pythonSites: { [] },
+            owner: ScriptRunnerFixture.owner
         )
         #expect(found == nil || found?.path == "/Library/Developer/CommandLineTools/usr/bin/python3")
+    }
+
+    @Test("Python's package directories count only while root alone can change them", arguments: [
+        ("missing", true), ("packages", true), ("inner path", true), ("code in a path file", true),
+        ("open file", false), ("open directory", false), ("link out", false), ("path to an open directory", false),
+        ("another owner", false),
+    ] as [(String, Bool)])
+    func pythonPackagesAreChecked(change: String, isClosed: Bool) throws {
+        let mac = try ScriptRunnerFixture()
+        let site = mac.path + "/site-packages"
+        let outside = mac.path + "/outside"
+        #expect(mkdir(outside, 0o755) == 0)
+        #expect(chmod(outside, 0o777) == 0)
+        var owner = ScriptRunnerFixture.owner.userID
+        if change != "missing" {
+            #expect(mkdir(site, 0o755) == 0)
+            #expect(mkdir(site + "/package", 0o755) == 0)
+            try mac.place(Data("x = 1\n".utf8), at: site + "/package/__init__.py")
+        }
+        switch change {
+        case "inner path": try mac.place(Data("# note\npackage\n".utf8), at: site + "/a.pth")
+        case "code in a path file": try mac.place(Data("import sys\n".utf8), at: site + "/a.pth")
+        case "open file": #expect(chmod(site + "/package/__init__.py", 0o664) == 0)
+        case "open directory": #expect(chmod(site + "/package", 0o775) == 0)
+        case "link out": #expect(symlink(outside, site + "/linked") == 0)
+        case "path to an open directory": try mac.place(Data("\(outside)\n".utf8), at: site + "/a.pth")
+        case "another owner": owner += 1
+        default: break
+        }
+        #expect(ScriptRunnerPythonSite.isClosed(site, owner: owner) == isClosed)
+    }
+
+    @Test("Python's package directories follow the version that runs")
+    func pythonPackagesFollowTheVersion() throws {
+        let mac = try ScriptRunnerFixture()
+        let version = mac.path + "/Python3.framework/Versions/3.9"
+        try FileManager.default.createDirectory(atPath: version + "/bin", withIntermediateDirectories: true)
+        try mac.place(Data("x".utf8), at: version + "/bin/python3.9", mode: 0o755)
+        #expect(symlink(version + "/bin/python3.9", mac.path + "/python3") == 0)
+        #expect(ScriptRunnerPythonSite.directories(program: mac.path + "/python3") == [
+            "/Library/Python/3.9/site-packages", version + "/lib/python3.9/site-packages",
+        ])
+        #expect(ScriptRunnerPythonSite.directories(program: "/bin/bash") == nil)
+    }
+
+    @Test("a script gets no file that the job has open")
+    func scriptInheritsNoFile() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let file = open(mac.path, O_RDONLY)
+        try #require(file >= 0)
+        defer { _ = close(file) }
+        // A number that nothing else uses, and one that would survive an ordinary start.
+        let inherited = fcntl(file, F_DUPFD, 60)
+        try #require(inherited >= 60)
+        defer { _ = close(inherited) }
+        #expect(fcntl(inherited, F_GETFD) & FD_CLOEXEC == 0)
+        let body = "if { : <&\(inherited); } 2>/dev/null; then echo open; else echo closed; fi"
+        #expect(try await mac.run(mac.entry(body: body), from: server).first?.stdout == "closed\n")
     }
 
     @Test("zsh runs only without a start-up file, or with the agent's own", arguments: [
@@ -397,7 +457,10 @@ struct ScriptRunnerRunTests {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         let entry = mac.entry(body: "echo x >> '\(mac.path)/count'", interval: 300)
         try await mac.run(entry, from: server)
-        mac.advance(milliseconds: 300_000)
+        // The clock's reading is saved now and not again within a minute, so the start is the next write.
+        mac.advance(milliseconds: 299_999)
+        try await mac.pass()
+        mac.advance(milliseconds: 1)
         // A directory cannot be replaced like the temporary file that belongs here.
         let blocked = mac.stateDirectory + "/.history.v1.json.tmp"
         #expect(mkdir(blocked, 0o700) == 0)

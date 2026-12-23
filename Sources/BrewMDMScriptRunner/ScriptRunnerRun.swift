@@ -39,9 +39,11 @@ struct ScriptRunnerRun {
     /// adds the times and removes the run's directory.
     func execute(record: (ManagedScriptProcessIdentifier) throws -> Void) -> ScriptWorkRunV1 {
         guard let interpreter = ScriptRunnerInterpreter.find(
-            entry.interpreter, shellStartupFile: configuration.shellStartupFile, owner: configuration.root
+            entry.interpreter, shellStartupFile: configuration.shellStartupFile,
+            pythonSites: configuration.pythonSites, owner: configuration.root
         ) else {
-            // The result has no room for a reason. For zsh it is most often another /etc/zshenv.
+            // The result has no room for a reason. For zsh it is most often another /etc/zshenv,
+            // and for python3 a package that others can change.
             Logger(subsystem: "app.brewmdm", category: "script-runner")
                 .error("interpreter-unavailable: \(entry.interpreter, privacy: .public)")
             return identity.result(outcome: Vocabulary.outcomeInterpreterUnavailable)

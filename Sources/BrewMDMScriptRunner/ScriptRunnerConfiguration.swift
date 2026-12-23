@@ -49,6 +49,8 @@ struct ScriptRunnerConfiguration: Sendable {
     var devicePublicKey: @Sendable () async throws -> Data
     var nowMilliseconds: @Sendable () -> UInt64
     var shellStartupFile: String
+    /// Where Python looks for packages. Nil when that cannot be told.
+    var pythonSites: @Sendable () -> [String]?
     /// The person at the screen, or nil when nobody is.
     var signedInUser: @Sendable () -> ScriptRunnerUser?
     /// Starts the second half of a run as this user. Nothing but these two values is on it.
@@ -79,6 +81,7 @@ struct ScriptRunnerConfiguration: Sendable {
                 return milliseconds > 0 ? UInt64(milliseconds) : 0
             },
             shellStartupFile: ScriptRunnerInterpreter.shellStartupFile,
+            pythonSites: { ScriptRunnerPythonSite.directories(program: ScriptRunnerInterpreter.python) },
             signedInUser: { ScriptRunnerUser.onScreen() },
             userCommand: { ScriptRunnerUserMode.command(userID: $0, runId: $1) },
             bootSession: bootSession,

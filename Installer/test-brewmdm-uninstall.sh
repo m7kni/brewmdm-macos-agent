@@ -133,8 +133,15 @@ fake_sleep() {
 
 logged_rm() {
   # The rm on Linux has no -x, so the events and the removal leave it out.
-  if [ "$1" = -rfx ]; then shift; set -- -rf "$@"; fi
+  stays_on_volume=0
+  if [ "$1" = -rfx ]; then stays_on_volume=1; shift; set -- -rf "$@"; fi
   printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"
+  # A mount point itself cannot go. Without -x the files on it do.
+  if [ -n "${BREWMDM_TEST_MOUNT:-}" ] && [ "${3:-}" = "${BREWMDM_TEST_MOUNT%%/runs/*}" ]; then
+    if [ "$stays_on_volume" = 0 ]; then /bin/rm -rf -- "$BREWMDM_TEST_MOUNT/file"; fi
+    find "$3" ! -path "$BREWMDM_TEST_MOUNT" ! -path "$BREWMDM_TEST_MOUNT/*" -delete 2>/dev/null || true
+    return 1
+  fi
   /bin/rm "$@"
 }
 logged_rmdir() { printf 'rmdir %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rmdir "$@"; }
@@ -486,10 +493,30 @@ unset BREWMDM_TEST_PRINT_FAILURE BREWMDM_TEST_PRINT_STATUS
 ! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after print failure' >&2; exit 1; }
 ! grep -q '^rm ' "$events" || { echo 'removal ran after print failure' >&2; exit 1; }
 
-# A user can mount a volume inside the script runner's directory. Its removal
-# must not go into that volume.
-grep -A 2 '^remove_scripts_bundle_and_prove_absent()' "$repo_root/Installer/brewmdm-uninstall" |
-  grep -Fx '    /bin/rm -rfx -- "$asset"' >/dev/null || { echo 'the script directory is removed across volumes' >&2; exit 1; }
+# A user can mount a volume inside the script runner's directory. The uninstall
+# must leave the volume alone, remove everything else and then fail.
+: > "$events"
+reset_services
+make_assets
+mounted="$temporary_root/db/brewmdm-scripts/runs/one/tmp/volume"
+/bin/mkdir -p "$mounted"
+printf 'kept\n' > "$mounted/file"
+: > "$temporary_root/db/brewmdm-scripts/history.v1.json"
+set +e
+BREWMDM_TEST_MOUNT="$mounted" run_uninstaller "$uninstaller" 0 2> "$temporary_root/mount-report"
+mount_status=$?
+set -e
+unset BREWMDM_TEST_MOUNT
+[ "$mount_status" -eq 74 ] || { echo "an uninstall with a mounted volume exited $mount_status" >&2; exit 1; }
+[ "$(cat "$mounted/file" 2>/dev/null)" = kept ] || { echo 'the uninstall emptied a mounted volume' >&2; exit 1; }
+[ ! -e "$temporary_root/db/brewmdm-scripts/history.v1.json" ] || { echo 'the script records were left behind' >&2; exit 1; }
+mapped_for shell file > "$temporary_root/mount-files"
+while IFS= read -r mapped; do
+  [ ! -e "$mapped" ] || { echo "a mounted volume stopped the removal of $mapped" >&2; exit 1; }
+done < "$temporary_root/mount-files"
+[ ! -s "$receipts" ] || { echo 'a mounted volume kept the package receipt' >&2; exit 1; }
+grep -F 'brewmdm-scripts; unmount any volume in it' "$temporary_root/mount-report" >/dev/null
+/bin/rm -rf -- "$temporary_root/db/brewmdm-scripts"
 
 # A script job that launchd cannot end within the wait still has a root script
 # running, so nothing may be removed under it.

@@ -12,7 +12,7 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
 
     struct Start: Codable, Equatable, Sendable {
         /// Nil for a request that ended before it could start.
-        let startedAt: UInt64?
+        var startedAt: UInt64?
         /// When the entry was last seen in accepted work, to the day.
         var seenAt: UInt64
     }
@@ -39,8 +39,15 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
 
     let schemaVersion: Int
     let instanceId: String
+    // The time rule: what the server signed holds for good. What this Mac's own clock said holds
+    // only until the server signs something newer or, before the first document, until the clock
+    // goes back.
+
     /// No document issued before this is accepted again.
     var issuedAtFloor: UInt64
+    /// The newest time this Mac's clock showed, to the minute, since the newest document was
+    /// accepted. It ends that document and no other, so one wrong clock cannot block the next.
+    var newestClock: UInt64
     /// Names the newest accepted document. Nil in a new history, which accepts only later ones.
     var payloadDigest: String?
     /// Results deleted for room, and run-once ones deleted for age. The runner cannot know which of
@@ -56,6 +63,7 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
         schemaVersion = Self.currentVersion
         self.instanceId = instanceId
         issuedAtFloor = nowMilliseconds
+        newestClock = nowMilliseconds
         droppedResults = 0
         starts = [:]
         requests = [:]
@@ -65,10 +73,28 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
         issuedAt > issuedAtFloor || (issuedAt == issuedAtFloor && payloadDigest == digest)
     }
 
-    /// The clock is behind the newest accepted document by more than the protocol allows.
+    mutating func see(nowMilliseconds now: UInt64) {
+        if payloadDigest == nil, now < issuedAtFloor {
+            // The clock was ahead when this history was made. Nothing signed says otherwise.
+            issuedAtFloor = now
+            newestClock = now
+        } else if now > newestClock, now - newestClock >= 60_000 {
+            newestClock = now
+        }
+    }
+
+    mutating func accept(issuedAt: UInt64, digest: String, nowMilliseconds: UInt64) {
+        guard issuedAt != issuedAtFloor || digest != payloadDigest else { return }
+        issuedAtFloor = issuedAt
+        payloadDigest = digest
+        newestClock = nowMilliseconds
+    }
+
+    /// The clock is behind the newest document, or behind what it showed since then, by more than
+    /// the protocol allows. Nothing starts, or setting it back would prolong the document.
     func clockIsBehind(nowMilliseconds: UInt64) -> Bool {
-        issuedAtFloor > nowMilliseconds
-            && issuedAtFloor - nowMilliseconds > ScriptWorkLimitsV1.futureSkewMilliseconds
+        let newest = max(issuedAtFloor, newestClock)
+        return newest > nowMilliseconds && newest - nowMilliseconds > ScriptWorkLimitsV1.futureSkewMilliseconds
     }
 
     /// Remembers the requests that wait, forgets the ones the server withdrew, and forgets old starts.
@@ -77,10 +103,10 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
             var waiting = requests.filter { $0.value.hasEnded(now) }
             for entry in payload.entries {
                 if var start = starts[entry.historyKey] {
-                    if now > start.seenAt, now - start.seenAt >= Self.dayMilliseconds {
-                        start.seenAt = now
-                        starts[entry.historyKey] = start
-                    }
+                    // A time in the future came from a wrong clock. The next interval counts from now.
+                    if let startedAt = start.startedAt, startedAt > now { start.startedAt = now }
+                    if start.seenAt > now || now - start.seenAt >= Self.dayMilliseconds { start.seenAt = now }
+                    starts[entry.historyKey] = start
                 } else if !entry.isAssignment {
                     waiting[entry.historyKey] = Request(
                         identity: ScriptRunnerRunIdentity(
@@ -180,7 +206,7 @@ struct ScriptRunnerPlan: Sendable {
     private static func isDue(_ entry: ScriptWorkEntryV1, _ history: ScriptRunnerHistory, _ now: UInt64) -> Bool {
         guard now <= entry.notAfter else { return false }
         guard let start = history.starts[entry.historyKey] else { return true }
-        // A start in the future means the clock went back. The document's own life bounds that wait.
+        // `note` has already corrected a start in the future.
         guard entry.isAssignment, let interval = entry.schedule.intervalSeconds, let last = start.startedAt,
               now >= last
         else { return false }
