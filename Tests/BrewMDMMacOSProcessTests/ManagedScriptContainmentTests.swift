@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMMacOSProcess
@@ -874,15 +875,14 @@ private struct Fixture: Sendable {
     }
 }
 
-private final class AdvancingClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var seconds: UInt64
+private final class AdvancingClock: Sendable {
+    private let seconds: Mutex<UInt64>
 
-    init(_ seconds: UInt64) { self.seconds = seconds }
+    init(_ seconds: UInt64) { self.seconds = Mutex(seconds) }
 
-    var now: UInt64 { lock.withLock { seconds } }
+    var now: UInt64 { seconds.withLock { $0 } }
 
-    func advance(by interval: UInt64) { lock.withLock { seconds += interval } }
+    func advance(by interval: UInt64) { seconds.withLock { $0 += interval } }
 }
 
 private actor Evidence {
