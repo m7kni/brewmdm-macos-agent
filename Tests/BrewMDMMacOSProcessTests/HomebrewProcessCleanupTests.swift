@@ -27,14 +27,41 @@ func cleanupTerminatesClosesAndReaps() throws {
     #expect(elapsed < 10_000_000_000)
 }
 
+@Test("a child that never reports ready is killed and reaped", .timeLimit(.minutes(1)))
+func fixtureReapsAChildThatNeverReportsReady() throws {
+    var processIdentifier: pid_t = 0
+    do {
+        var child = try TestProcessGroup.spawnIgnoringTermination(announcing: "other")
+        child.forceCleanupIfNeeded()
+        Issue.record("the fixture accepted the wrong line")
+    } catch let TestProcessError.childNotReady(identifier) {
+        processIdentifier = identifier
+    }
+    try #require(processIdentifier > 0)
+
+    var status: Int32 = 0
+    errno = 0
+    let waited = waitpid(processIdentifier, &status, WNOHANG)
+    let code = errno
+    #expect(waited == -1)
+    #expect(code == ECHILD)
+}
+
 private struct TestProcessGroup {
     let processIdentifier: pid_t
     var stdoutRead: Int32
     var stderrRead: Int32
 
-    static func spawnIgnoringTermination() throws -> Self {
-        var stdoutPipe: [Int32] = [0, 0]
-        var stderrPipe: [Int32] = [0, 0]
+    static func spawnIgnoringTermination(announcing line: String = "ready") throws -> Self {
+        var stdoutPipe: [Int32] = [-1, -1]
+        var stderrPipe: [Int32] = [-1, -1]
+        // Until a group owns the descriptors, a failure closes the ones that are open.
+        var handedOver = false
+        defer {
+            if !handedOver {
+                for descriptor in stdoutPipe + stderrPipe where descriptor >= 0 { close(descriptor) }
+            }
+        }
         guard pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
             throw TestProcessError.setupFailed
         }
@@ -58,7 +85,7 @@ private struct TestProcessGroup {
         let arguments = [
             "/bin/sh",
             "-c",
-            "trap '' TERM; echo ready; while :; do sleep 1; done",
+            "trap '' TERM; echo \(line); while :; do sleep 1; done",
         ]
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
             withMutableCStringArray(arguments) { argumentPointers in
@@ -78,17 +105,17 @@ private struct TestProcessGroup {
             throw TestProcessError.setupFailed
         }
         close(stdoutPipe[1])
+        stdoutPipe[1] = -1
         close(stderrPipe[1])
+        stderrPipe[1] = -1
+        var group = Self(processIdentifier: processIdentifier, stdoutRead: stdoutPipe[0], stderrRead: stderrPipe[0])
+        handedOver = true
         // A caller sends SIGTERM at once, so the shell must have set its trap first.
         guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]), awaitReadyLine(stdoutPipe[0]) else {
-            _ = kill(-processIdentifier, SIGKILL)
-            throw TestProcessError.setupFailed
+            group.forceCleanupIfNeeded()
+            throw TestProcessError.childNotReady(processIdentifier)
         }
-        return Self(
-            processIdentifier: processIdentifier,
-            stdoutRead: stdoutPipe[0],
-            stderrRead: stderrPipe[0]
-        )
+        return group
     }
 
     mutating func forceCleanupIfNeeded() {
@@ -125,4 +152,5 @@ private struct TestProcessGroup {
 
 private enum TestProcessError: Error {
     case setupFailed
+    case childNotReady(pid_t)
 }

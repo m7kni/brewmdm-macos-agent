@@ -39,11 +39,12 @@ func homebrewChildStartsWithSIGTERMDeliverableWhateverTheParentHas() throws {
 
     let child = try spawn.get()
     defer { _ = close(child.stderrRead) }
-    let output = try FileHandle(fileDescriptor: child.stdoutRead, closeOnDealloc: true).readToEnd() ?? Data()
+    // The child is reaped before a failed read is thrown.
+    let output = Result { try FileHandle(fileDescriptor: child.stdoutRead, closeOnDealloc: true).readToEnd() ?? Data() }
     var status: Int32 = 0
     #expect(waitpid(child.processIdentifier, &status, 0) == child.processIdentifier)
 
-    #expect(String(data: output, encoding: .utf8) == stopped)
+    #expect(String(data: try output.get(), encoding: .utf8) == stopped)
 }
 
 @Test("a managed script child can be stopped")
