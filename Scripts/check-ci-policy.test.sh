@@ -801,6 +801,50 @@ fi
   reject_publisher_mutation publisher-extra-shell-command 's/^(          set -euo pipefail)$/$1\n          printf "extra command\\n"/m'
 )
 
+# release-please earns its secrets and its OIDC token on its exact path only, with its exact bytes.
+(
+  release_repo="$temporary_root/release-please-repo"
+  release_source="$repo_root/.github/workflows/release-please.yml"
+  release_copy="$release_repo/.github/workflows/release-please.yml"
+  mkdir -p "$release_repo/Scripts" "$release_repo/.github/workflows" "$release_repo/other/.github/workflows"
+  cp "$checker" "$release_repo/Scripts/check-ci-policy.sh"
+  checker="$release_repo/Scripts/check-ci-policy.sh"
+  cp "$release_source" "$release_copy"
+  "$checker" "$release_copy"
+  # A Renovate bump of either action still passes.
+  perl -0pe 's/\@[0-9a-f]{40} # v[0-9.]+$/\@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v99.0.0/mg' "$release_source" >"$release_copy"
+  if cmp -s "$release_source" "$release_copy"; then
+    echo 'policy mutation made no change: release-please-action-bump' >&2
+    exit 1
+  fi
+  "$checker" "$release_copy"
+
+  cp "$release_source" "$release_repo/.github/workflows/other-release.yml"
+  expect_failure release-please-wrong-name "$release_repo/.github/workflows/other-release.yml"
+  cp "$release_source" "$release_repo/other/.github/workflows/release-please.yml"
+  expect_failure release-please-wrong-directory "$release_repo/other/.github/workflows/release-please.yml"
+
+  reject_release_please_mutation() {
+    mutation_name=$1
+    perl -0pe "$2" "$release_source" >"$release_copy"
+    if cmp -s "$release_source" "$release_copy"; then
+      echo "policy mutation made no change: $mutation_name" >&2
+      exit 1
+    fi
+    expect_failure "$mutation_name" "$release_copy"
+  }
+
+  reject_release_please_mutation release-please-pr-trigger 's/^on:\n/on:\n  pull_request:\n/m'
+  reject_release_please_mutation release-please-other-ref 's#refs/heads/main#refs/heads/other#'
+  reject_release_please_mutation release-please-write-permission 's/^      contents: read\n/      contents: write\n/m'
+  reject_release_please_mutation release-please-other-runner 's/runs-on: ubuntu-24\.04/runs-on: brewmdm-signing/'
+  reject_release_please_mutation release-please-other-secret 's/secrets\.TS_WIF_AUDIENCE/secrets.FIXTURE_SECRET/'
+  reject_release_please_mutation release-please-other-permission-set 's/(permission-set: ).*/${1}fixture/'
+  reject_release_please_mutation release-please-floating-action 's/(release-please-action)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/'
+  reject_release_please_mutation release-please-extra-step 's/^    steps:\n/    steps:\n      - run: true\n/m'
+  echo 'release-please policy refused all mutations'
+)
+
 # Renovate has to move the policy pins with the workflows. A matcher that reads nothing, or a pin
 # no matcher reads, leaves a bump that fails the policy.
 python3 -I - "$repo_root" <<'PY'

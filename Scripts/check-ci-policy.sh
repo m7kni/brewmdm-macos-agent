@@ -116,6 +116,32 @@ PY
   exit 0
 fi
 
+# release-please holds two repository secrets and an OpenBao identity, which no other workflow may.
+# Only this exact path earns that, and the whole file is pinned: a changed trigger, guard, permission,
+# step or input needs fresh guarded review. Only the releases of its two actions may move.
+if test "${workflow##*/}" = release-please.yml; then
+  repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+  workflow_dir=$(CDPATH= cd -- "$(dirname -- "$workflow")" && pwd -P)
+  test "$#" -eq 1 && test "$workflow_dir" = "$repo_root/.github/workflows" && test ! -L "$workflow" || fail
+  python3 -I - "$workflow" <<'PY' || fail
+from hashlib import sha256
+from pathlib import Path
+import re
+import sys
+
+pinned, count = re.subn(
+    rb"(uses: (?:rknightion/\.github/\.github/actions/broker-token|googleapis/release-please-action))"
+    rb"@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+\n",
+    rb"\1@PIN\n",
+    Path(sys.argv[1]).read_bytes(),
+)
+if count != 2 or sha256(pinned).hexdigest() != "d601b0f5dd7bbba2eff93a45fadad8b8c079482436ccb50668ed97e45237fdfe":
+    sys.exit(1)
+PY
+  echo 'release-please workflow policy passed'
+  exit 0
+fi
+
 # All other workflows pick their existing assertions by the file's first line.
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
