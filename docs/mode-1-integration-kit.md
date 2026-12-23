@@ -202,7 +202,8 @@ or after a restart, so an outage between the claim and the proof does not lose
 it. Each time the daemon replaces an interactive claim it reads the
 configuration again, so a token or a source that arrives during the wait is
 used without a restart. A file without `enrollmentTokenSource` takes no token
-from the profile. The Mac still signs its own proofs. Check `brewmdm status` and confirm the device's group and placement
+from the profile. When the local file leaves a profile's token unused, the
+daemon logs `enrollment-profile-token-unused`. The Mac still signs its own proofs. Check `brewmdm status` and confirm the device's group and placement
 in the console. Remove the token profile through the management service after
 setup or fallback: a profile left installed can be read again after restart
 if the Mac is still unbound. Revoke the token when the rollout ends. Never

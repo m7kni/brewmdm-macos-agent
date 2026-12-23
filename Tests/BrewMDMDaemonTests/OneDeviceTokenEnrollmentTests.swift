@@ -1,5 +1,6 @@
 import BrewMDMBuild
 import BrewMDMDeviceIdentity
+import BrewMDMLogging
 import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
@@ -334,6 +335,34 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(retiredRecords.allSatisfy(mac.custodyHolds))
     }
 
+    // An empty source is a file that takes no token at all.
+    @Test(
+        "a profile token that the local file leaves unused is said once",
+        arguments: [("", 1), (tokenSource, 1), (profileSource, 0)]
+    )
+    func unusedProfileTokenIsSaid(_ tokenKeys: String, _ expected: Int) async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenKeys)
+        let logger = EndpointLogRecorder()
+        let waits = Mutex(0)
+        let custodian = mac.custodian(
+            ClaimRouteTransport(),
+            // Three tries of the interactive claim, then the daemon is told to stop.
+            sleep: { _ in
+                guard waits.withLock({ $0 += 1; return $0 < 3 }) else { throw CancellationError() }
+            },
+            profileToken: { stagedToken }, whenInteractive: {}, logger: logger
+        )
+
+        if tokenKeys.isEmpty {
+            await #expect(throws: CancellationError.self) { try await custodian.establishSession() }
+        } else {
+            try await custodian.establishSession()
+        }
+
+        let said = logger.records.filter { $0.event.rawValue == "enrollment-profile-token-unused" }
+        #expect(said.count == expected)
+    }
+
     @Test("installing the package drops retired custody files and keeps the staged token")
     func installDropsRetiredCustody() throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -375,7 +404,8 @@ private final class EnrollingMac: Sendable {
     func configure(tokenKeys: String) throws {
         let fields = #""origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","#
             + #""proposedPlacement":"engineering/macos""#
-        try Data("{\(fields),\(tokenKeys)}".utf8).write(to: configuration)
+        let entries = [fields, tokenKeys].filter { !$0.isEmpty }.joined(separator: ",")
+        try Data("{\(entries)}".utf8).write(to: configuration)
         try own(configuration, mode: 0o644)
     }
 
@@ -457,7 +487,8 @@ private final class EnrollingMac: Sendable {
         profileToken: @escaping @Sendable () -> Data? = { nil },
         whenInteractive: (@Sendable () throws -> Void)? = nil,
         beforeTokenLock: @escaping @Sendable () throws -> Void = {},
-        waiting: WaitingForApproval? = nil
+        waiting: WaitingForApproval? = nil,
+        logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
             configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
@@ -474,7 +505,7 @@ private final class EnrollingMac: Sendable {
                 fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
-            statusUpdater: DiscardedStatus(), sleep: sleep,
+            statusUpdater: DiscardedStatus(), logger: logger, sleep: sleep,
             managedEnrollmentToken: { _ in profileToken() }
         )
     }

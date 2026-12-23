@@ -33,6 +33,8 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
     case sessionEstablished = "session-established"
     case sessionRetryScheduled = "session-retry-scheduled"
     case enrollmentRefused = "enrollment-refused"
+    /// The profile gives a token, and the local enrolment file does not take one from it.
+    case enrollmentProfileTokenUnused = "enrollment-profile-token-unused"
     case policyReconciliationAttempt = "policy-reconciliation-attempt"
     case policyConverged = "policy-converged"
     case policyReconciliationRefused = "policy-reconciliation-refused"
@@ -78,6 +80,7 @@ package enum BrewMDMEndpointLogEvent: String, Equatable, Sendable {
             .debug
         case .operationRecoveryRefused, .enrollmentRefused, .policyReconciliationRefused, .convergenceBlocked,
              .inventoryCollectionFailed, .inventoryPublicationFailed,
+             .enrollmentProfileTokenUnused,
              .dependencyEdgesPublicationFailed, .customAttributePublicationFailed,
              .catalogueQueryFailed, .catalogueRequestFailed,
              .selfInstallRequestFailed,

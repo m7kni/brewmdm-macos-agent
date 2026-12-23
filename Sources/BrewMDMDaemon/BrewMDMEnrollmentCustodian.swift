@@ -707,6 +707,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let managedEnrollmentToken: @Sendable (String) -> Data?
     /// Set while an unenrolled Mac waits for its configuration, so the wait is logged once.
     private var awaitingConfiguration = false
+    private var reportedUnusedProfileToken = false
 
     /// When the cached session was last handed to a consumer, which is also the
     /// last time the server's idle timer for it was touched -- a consumer that
@@ -1280,6 +1281,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         return latest
     }
 
+    /// A local file wins over the profile. Once for each run of the daemon, say that the profile's
+    /// token is not used.
+    private func reportUnusedProfileToken(_ configuration: BrewMDMEnrollmentConfiguration) {
+        guard !reportedUnusedProfileToken, configuration.enrollmentTokenSource != .profile,
+              managedEnrollmentToken(configuration.origin.url.absoluteString) != nil
+        else { return }
+        reportedUnusedProfileToken = true
+        logger.record(.init(component: .daemon, event: .enrollmentProfileTokenUnused))
+    }
+
     /// Whether the configuration now gives a token that nothing has been claimed with. The newest
     /// configuration wins over a wait for approval. A token already offered or spent does not count,
     /// and neither does any token while a proved claim has still to complete.
@@ -1308,6 +1319,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             try Task.checkCancellation()
             if !isFirstClaim { configuration = try reread(configuration) }
             isFirstClaim = false
+            reportUnusedProfileToken(configuration)
             if let source = configuration.enrollmentTokenSource,
                let result = try await managedEnrollment(source: source, configuration: configuration, signingKey: signingKey) {
                 return (result, configuration)
