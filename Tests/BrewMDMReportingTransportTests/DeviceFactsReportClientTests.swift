@@ -151,6 +151,19 @@ private func macDeviceFactsV4ReportsToolsWithoutRewritingRetry(sample: MacToolsS
     #expect(throws: DeviceInventoryProtocolError.self) { try DeviceFactsProtocolV3.decode(body) }
 }
 
+@Test("a report retried after a 401 collects once")
+private func deviceFactsRetryDoesNotCollectAgain() async throws {
+    let probes = ProbeCounter()
+    let transport = DeviceFactsRecordingTransport(statuses: [401, 200])
+    try await DeviceFactsReportClient(
+        macOSCollector: countingMacCollector(probes), sessionAcquirer: RefreshingFactsSession(), transport: transport
+    ).report()
+
+    #expect(transport.bodies.count == 2)
+    // One collection runs each of the nine counted probes once.
+    #expect(probes.count == 9)
+}
+
 @Test("a schema refusal does not downgrade a Mac V4 report or refresh its session")
 private func macDeviceFactsV4SchemaRefusalDoesNotDowngrade() async throws {
     let transport = DeviceFactsRecordingTransport(statuses: [400])
