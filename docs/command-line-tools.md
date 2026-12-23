@@ -29,6 +29,9 @@ Missing tools do not always stop Homebrew. Its documentation says that on Apple 
 bottles install without developer tools, and that building a formula from source needs the tools
 or Xcode. A posture finding should say that.
 
+Python scripts do need the tools: the agent runs them only with the `python3` that the tools
+install. See [what a Python script needs](custom-attribute-script-execution-design.md#what-a-python-script-needs).
+
 ## Why the agent does not install them
 
 The service account is not root and the root helper runs no commands, so installing the tools is

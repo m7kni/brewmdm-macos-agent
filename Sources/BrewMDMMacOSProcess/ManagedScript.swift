@@ -10,17 +10,16 @@ package enum ManagedScriptInterpreter: String, CaseIterable, Sendable {
     case bash
     case python3
 
-    /// Absolute paths in the order they are tried. `/usr/bin/python3` is
-    /// deliberately absent: without the Command Line Tools it is a stub that
-    /// asks the logged-in user to install them.
+    /// Absolute paths in the order they are tried. Python comes only from the
+    /// Command Line Tools. `/usr/bin/python3` is deliberately absent: without
+    /// the tools it is a stub that asks the logged-in user to install them.
+    /// Homebrew's Python is absent too: the account that owns Homebrew can
+    /// replace it.
     package var executablePaths: [String] {
         switch self {
         case .zsh: ["/bin/zsh"]
         case .bash: ["/bin/bash"]
-        case .python3: [
-            "/Library/Developer/CommandLineTools/usr/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
+        case .python3: ["/Library/Developer/CommandLineTools/usr/bin/python3"]
         }
     }
 
