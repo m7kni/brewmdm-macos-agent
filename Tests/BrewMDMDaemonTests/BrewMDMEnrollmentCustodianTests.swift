@@ -1746,6 +1746,101 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a waiting Mac uses a profile token that arrives after its first claim")
+    func waitingMacUsesALaterToken() async throws {
+        let issued = try issuedResult()
+        let managed = try PendingEnrollmentFixture(locatorCode: "01HJKMNP", completionResults: [.success(issued)])
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [.failure(EnrollmentTransportError.terminal)]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: nil, enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in },
+            // The profile has no token until the Mac has started waiting.
+            managedEnrollmentToken: { _ in starter.events.withLock { $0.contains("interactive") } ? material : nil }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == ["interactive", "managed"])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a waiting Mac reads a configuration that gains a token source")
+    func waitingMacRereadsItsConfiguration() async throws {
+        let issued = try issuedResult()
+        let managed = try PendingEnrollmentFixture(locatorCode: "01HJKMNP", completionResults: [.success(issued)])
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [.failure(EnrollmentTransportError.terminal)]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let later = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: nil, enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: SequencedConfigurationReaderFixture([
+                .success(try configuration()), .success(later),
+            ]),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in },
+            managedEnrollmentToken: { _ in material }
+        )
+
+        try await custodian.establishSession()
+
+        // The first configuration names no source, so its staged file is removed.
+        #expect(starter.events.withLock { $0 } == ["remove", "interactive", "managed"])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a refused token is not offered again however often the claim is replaced")
+    func refusedTokenIsOfferedOnce() async throws {
+        let issued = try issuedResult()
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.terminal),
+                .failure(EnrollmentTransportError.terminal),
+                .success(issued),
+            ]
+        )
+        // No managed capability: the server refuses the token.
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive)
+        let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: nil, enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in },
+            managedEnrollmentToken: { _ in material }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == ["managed", "interactive", "interactive", "interactive"])
+    }
+
     @Test("an enrolled Mac with no configuration starts a session at its bound origin")
     func enrolledMacWithoutConfigurationUsesBinding() async throws {
         let signingKey = SigningKeyFixture()
