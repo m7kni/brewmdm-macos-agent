@@ -20,7 +20,7 @@
       "description": "Both policy scripts assert the exact actions/checkout pin. Bump it in the same PR as the workflows.",
       "managerFilePatterns": ["/^Scripts/check-(ci|release-workflow)-policy\\.sh$/"],
       "matchStrings": [
-        "actions/checkout@(?<currentDigest>[0-9a-f]{40})' # (?<currentValue>v[0-9][0-9.]*)"
+        "actions/checkout@(?<currentDigest>[0-9a-f]{40})'? # (?<currentValue>v[0-9][0-9.]*)"
       ],
       "depNameTemplate": "actions/checkout",
       "datasourceTemplate": "github-tags"

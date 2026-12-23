@@ -29,7 +29,8 @@ LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail "$LINENO"
 
 protocol_revision='7f0642708a1e306bb7ff789448a36340e0367fc6'
 core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
-checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+checkout_pin='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
+checkout_action=${checkout_pin% #*}
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@81621dda098024bcc3b8ef6045fe8117327520ba' # v1.58.0
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4
@@ -221,7 +222,7 @@ read_expected <<EOF
 $join_expected
 
       - name: Check out repository for profile check
-        uses: $checkout_action # v7.0.1
+        uses: $checkout_pin
         with:
           persist-credentials: false
       - name: Check public identity and profile
