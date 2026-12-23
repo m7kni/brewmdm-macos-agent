@@ -66,6 +66,32 @@ struct AgentRequestListTests {
         }
     }
 
+    @Test("a change to a signature's other members is not normalised away")
+    func signatureMembersAreCompared() throws {
+        let other = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 1, count: 64))
+        var names: Set<String> = []
+        for entry in try AgentRequestEntry.current() where entry.body != nil {
+            let listed = try entry.listedBody()
+            guard var signature = listed["signature"] as? [String: Any] else { continue }
+            names.insert(entry.name)
+            signature["value"] = other
+            func matches(_ signature: [String: Any]) -> Bool {
+                var sent = listed
+                sent["signature"] = signature
+                return entry.normalised(sent, as: listed) as NSDictionary == listed as NSDictionary
+            }
+            #expect(matches(signature), "\(entry.name)")
+            for member in signature.keys {
+                var dropped = signature
+                let value = dropped.removeValue(forKey: member)
+                #expect(!matches(dropped), "\(entry.name) without \(member)")
+                dropped["renamed"] = value
+                #expect(!matches(dropped), "\(entry.name) with \(member) renamed")
+            }
+        }
+        #expect(names == ["log-batch", "version-lock-receipt"])
+    }
+
     @Test("every agent path in the source is in the list")
     func listCoversTheSource() throws {
         let listed = Set(try AgentRequestEntry.current().map(\.path))
@@ -163,28 +189,63 @@ struct AgentRequestEntry: Decodable {
         }
         // The order of the members does not matter.
         let bytes = request.body.starts(with: [0x1F, 0x8B]) ? try Self.gunzip(request.body) : request.body
-        var sent = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        let listed = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        // The log stream names each batch itself. Nothing else in the batch depends on the name.
-        if name == "log-batch", sent["batchId"] is String { sent["batchId"] = listed["batchId"] }
-        // No two signatures are equal, but each has the same form.
-        for key in ["signature", "value"] {
-            let holder = key == "value" ? sent["signature"] as? [String: Any] : sent
-            guard let signature = holder?[key] as? String else { continue }
+        let sent = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let signature = (sent["signature"] as? [String: Any])?["value"] ?? sent["signature"]
+        if let signature = signature as? String {
             _ = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(signature, expectedByteCount: 64)
-            sent["signature"] = listed["signature"]
         }
-        // Each build names its own kind, and the tests run in both.
-        if sent["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue {
-            sent["endpointUpdateVariant"] = listed["endpointUpdateVariant"]
+        let listed = try listedBody()
+        #expect(normalised(sent, as: listed) as NSDictionary == listed as NSDictionary, "\(name)")
+    }
+
+    func listedBody() throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    /// `sent`, with the listed text in the few places that differ on each run or in each build.
+    func normalised(_ sent: [String: Any], as listed: [String: Any]) -> [String: Any] {
+        var places: [(path: [String], only: String?)] = [
+            // No two signatures are equal. The other members of a signature are compared.
+            (["signature"], nil), (["signature", "value"], nil),
+            // Each build names its own kind, and the tests run in both.
+            (["endpointUpdateVariant"], BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue),
+        ]
+        // The log stream names each batch itself. Nothing else in the batch depends on the name.
+        if name == "log-batch" { places.append((["batchId"], nil)) }
+        // The list shows the production build. A test build also sends its own product name, and
+        // digests of bodies that name its kind.
+        if BrewMDMAgentBuild.variant != .production, name == "claim-proof" {
+            places.append((["bodyDigest"], nil))
         }
-        // The list shows the production build. In a test build the values of these two also differ,
-        // because they hold that build's product name or a digest of its kind.
-        if BrewMDMAgentBuild.variant != .production, ["claim-proof", "log-batch"].contains(name) {
-            #expect(Set(sent.keys) == Set(listed.keys), "\(name)")
-            return
+        if BrewMDMAgentBuild.variant != .production, name == "log-batch" {
+            places.append((["uncompressedPayloadSha256"], nil))
+            places.append((
+                ["resourceLogs", "0", "resource", "attributes", "1", "value", "stringValue"],
+                BrewMDMAgentBuild.variant.productIdentifierPrefix))
         }
-        #expect(sent as NSDictionary == listed as NSDictionary, "\(name)")
+        let result = places.reduce(sent as Any) { Self.take($1.path[...], only: $1.only, $0, from: listed) }
+        return result as? [String: Any] ?? sent
+    }
+
+    /// Takes one listed string, only where both sides have a string in the same place, so a member
+    /// that is added, dropped, renamed or changes its type still differs.
+    private static func take(_ path: ArraySlice<String>, only: String?, _ sent: Any, from listed: Any) -> Any {
+        guard let key = path.first else {
+            guard let text = sent as? String, listed is String, only == nil || text == only else { return sent }
+            return listed
+        }
+        let rest = path.dropFirst()
+        if var object = sent as? [String: Any], let other = listed as? [String: Any],
+           let one = object[key], let two = other[key] {
+            object[key] = take(rest, only: only, one, from: two)
+            return object
+        }
+        if var array = sent as? [Any], let other = listed as? [Any], let index = Int(key),
+           array.indices.contains(index), other.indices.contains(index) {
+            array[index] = take(rest, only: only, array[index], from: other[index])
+            return array
+        }
+        return sent
     }
 
     private static func gunzip(_ data: Data) throws -> Data {
