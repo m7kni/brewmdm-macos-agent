@@ -643,8 +643,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
     private let now: @Sendable () -> UInt64
-    /// Counts sleep and never steps back, unlike `now`.
-    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
@@ -652,10 +650,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private var settledTokenDigests: Set<Data> = []
     /// A token claim whose proof or completion got no clear answer. The next claim resumes it.
     private var unansweredTokenClaim: TokenClaim?
-    /// The configuration of each token's last claim, by the token's digest, and when its last try
-    /// ended. A server may repeat a pending claim only for the same device name, and refuse the
-    /// token under another. The Mac may be renamed while it waits.
-    private var lastTokenClaims: [Data: (configuration: BrewMDMEnrollmentConfiguration, endedAt: ContinuousClock.Instant)] = [:]
+    /// Digests of the enrolment tokens that a claim has been made or tried with.
+    private var claimedTokenDigests: Set<Data> = []
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -738,7 +734,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
         },
-        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         jitter: @escaping @Sendable (UInt64) -> UInt64 = { ceiling in
             UInt64.random(in: 0 ... ceiling)
         }
@@ -753,7 +748,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.logger = logger
         self.sleep = sleep
         self.now = now
-        self.monotonicNow = monotonicNow
         self.jitter = jitter
         self.managedEnrollmentToken = managedEnrollmentToken ?? { origin in
             ManagedEnrollmentPreference.read(origin: origin)
@@ -1142,11 +1136,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             settleToken(token, source: source)
             return nil
         }
-        let claimed = claimConfiguration(for: digest, current: configuration)
         do {
-            let pending = try await beginTokenClaim(claimed, signingKey: signingKey, token: token, digest: digest)
+            let pending = try await beginTokenClaim(configuration, signingKey: signingKey, token: token, digest: digest)
             return try await finishTokenClaim(TokenClaim(
-                token: token, source: source, configuration: claimed, pending: pending
+                token: token, source: source, configuration: configuration, pending: pending
             ))
         } catch is CancellationError {
             throw CancellationError()
@@ -1157,25 +1150,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    /// The configuration of the last claim while the server may still hold that claim, then the
-    /// current one. A lost answer does not say whether a claim was made, so the time counts from
-    /// the end of the last try. A claim from any earlier try has lapsed by then too, because a
-    /// repeat does not extend it.
-    private func claimConfiguration(
-        for digest: Data, current: BrewMDMEnrollmentConfiguration
-    ) -> BrewMDMEnrollmentConfiguration {
-        guard let last = lastTokenClaims[digest], last.configuration.origin == current.origin,
-              monotonicNow() - last.endedAt
-                <= .seconds(DeviceAuthenticationV2Limits.preauthorizationReservationLifetimeSeconds)
-        else { return current }
-        return last.configuration
-    }
-
     private func beginTokenClaim(
         _ configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey, token: Data, digest: Data
     ) async throws -> any BrewMDMPendingEnrollment {
-        defer { lastTokenClaims[digest] = (configuration, monotonicNow()) }
+        defer { claimedTokenDigests.insert(digest) }
         return try await retryingTokenStep { [enrollmentStarter] in
             try await enrollmentStarter.beginManaged(
                 configuration: configuration, signingKey: signingKey, token: token
@@ -1310,7 +1289,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
               let token = currentToken(source: source, configuration: latest)
         else { return false }
         let digest = Data(SHA256.hash(data: token))
-        return lastTokenClaims[digest] == nil && !settledTokenDigests.contains(digest)
+        return !claimedTokenDigests.contains(digest) && !settledTokenDigests.contains(digest)
     }
 
     // The loop keeps one pending capability alive across every bounded retry. Each replacement
