@@ -111,10 +111,7 @@ struct HomebrewContainmentCoordinatorTests {
         signed: [TapTrustEntryV1],
         installed: HomebrewInstalledTapRemote = .notInstalled,
         mirror: any HomebrewMirrorAdmitting = NoHomebrewMirrorAdmission()
-    ) async throws -> (
-        coordinator: HomebrewContainmentCoordinator, launcher: RecordingCoordinatorTapLauncher,
-        executor: FixedExecutor
-    ) {
+    ) async throws -> TrustedTapFixture {
         var policy = try await makePolicyContext(
             formulae: rules(admission: .open), casks: rules(admission: .open)
         )
@@ -137,7 +134,7 @@ struct HomebrewContainmentCoordinatorTests {
             reportSink: ReportSink(),
             mirrorAdmission: mirror
         )
-        return (coordinator, launcher, executor)
+        return TrustedTapFixture(coordinator: coordinator, launcher: launcher, executor: executor)
     }
 
     @Test("tap launch boundary refuses a changed accepted start pre-state")
@@ -4253,6 +4250,12 @@ private actor PlanPredictor: HomebrewDependencyPlanPredicting {
         guard let plan else { throw TestBoundaryError.unavailable }
         return plan
     }
+}
+
+private struct TrustedTapFixture {
+    let coordinator: HomebrewContainmentCoordinator
+    let launcher: RecordingCoordinatorTapLauncher
+    let executor: FixedExecutor
 }
 
 private actor RecordingCoordinatorTapLauncher: TapOperationLaunching {

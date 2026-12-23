@@ -81,7 +81,7 @@ package struct PolicyEnforcementContext: Sendable {
   package let instanceId: String
   package let deviceId: String
   /// The taps the signed policy trusts, each with the remote it was signed with.
-  package var tapTrust: [TapTrustEntryV1]? = nil
+  package var tapTrust: [TapTrustEntryV1]?
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,

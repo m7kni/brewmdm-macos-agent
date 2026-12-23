@@ -2103,7 +2103,7 @@ package actor HomebrewContainmentCoordinator:
                 )
             }
         }
-        let preState: HomebrewAuthoritativePackageState
+        var preState: HomebrewAuthoritativePackageState
         do {
             preState = try await stateCollector.collect()
         } catch {
@@ -2211,6 +2211,25 @@ package actor HomebrewContainmentCoordinator:
                 operation: remoteOperation,
                 policy: policy
             )
+        }
+
+        // Every refusal above comes first, and a mirrored Mac clones nothing
+        // from a public remote.
+        if networkBoundary == .publicDefault,
+           await addTrustedTapIfAbsent(operation: operation, target: target, policy: policy)
+        {
+            // A new tap can change what Homebrew reports as outdated.
+            do {
+                preState = try await stateCollector.collect()
+            } catch {
+                if activeRemoteOperation != nil {
+                    return try await persistRemotePrelaunchFailure(
+                        .authoritativeStateUnavailable,
+                        outcome: .containmentUnknown
+                    )
+                }
+                throw error
+            }
         }
 
         let plan: HomebrewDependencyPlanV2
@@ -3059,6 +3078,28 @@ package actor HomebrewContainmentCoordinator:
         return HomebrewContainmentExecutionResult(
             outcome: result.outcome, report: result.report, localAnswer: .refusedByPackageMirror
         )
+    }
+
+    /// Homebrew will not dry-run a formula from a tap it does not have. Add a
+    /// tap the signed policy trusts, from the remote that policy signed. Only an
+    /// absent tap: Homebrew refuses to add over an existing repository. A failed
+    /// add is left for the prediction to report. True when an add was tried.
+    private func addTrustedTapIfAbsent(
+        operation: HomebrewPolicyOperationV1,
+        target: HomebrewPackageReferenceV1,
+        policy: PolicyEnforcementContext
+    ) async -> Bool {
+        let components = target.identity.split(separator: "/")
+        guard let tapExecutor, target.kind == .formula, operation == .install || operation == .upgrade,
+              components.count == 3, components[0] != "homebrew"
+        else { return false }
+        let name = "\(components[0])/\(components[1])"
+        guard let entry = policy.tapTrust?.first(where: { $0.identity == name }),
+              tapEligibility.reference(for: entry) != nil,
+              tapEligibility.installedRemote(name) == .notInstalled
+        else { return false }
+        try? await tapExecutor.execute(name: name, remote: entry.remote)
+        return true
     }
 
     private func operationIsAuthorized(
