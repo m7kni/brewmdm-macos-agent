@@ -242,7 +242,7 @@ test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE
 # A public repository must not reach a private or signing runner group at all,
 # so both jobs now run on a fresh GitHub-hosted xcode-27 Mac that is discarded
 # afterwards. The OpenBao roles bind runner_environment=github-hosted and
-# environment=release-signing, which the owner approves on each dispatch.
+# environment=release-signing, which admits only main and asks for no approval.
 test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 2 || fail "$LINENO"
 test "$(grep -Fxc '    environment: release-signing' "$workflow")" -eq 2 || fail "$LINENO"

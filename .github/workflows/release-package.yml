@@ -66,8 +66,9 @@ concurrency:
 jobs:
   # Not guarded by a repository check (privileged job, exception E1): the only
   # trigger is workflow_dispatch, the if: below restricts it to main and one
-  # named actor, the release-signing environment waits for the owner's
-  # approval, and Scripts/check-release-workflow-policy.sh pins its shape.
+  # named actor, the release-signing environment admits only main, and
+  # Scripts/check-release-workflow-policy.sh pins its shape. Nobody approves a
+  # run (owner decision, 2026-12-23).
   package:
     name: Sign and notarise package
     if: github.ref == 'refs/heads/main' && github.actor == 'rknightion' && !inputs.production_signing_preflight
@@ -79,8 +80,8 @@ jobs:
     # node (tag:gha, which reaches only OpenBao on 443) and reads the signing
     # material from OpenBao as before: custody stays there, not in GitHub.
     # The OpenBao roles bind this repository, main, workflow_dispatch,
-    # runner_environment=github-hosted and environment=release-signing, so a
-    # job without the owner's approval is rejected at login.
+    # runner_environment=github-hosted and environment=release-signing, so any
+    # other job is rejected at login.
     environment: release-signing
     runs-on: xcode-27
     # Apple notarization can remain queued for longer than 45 minutes even
