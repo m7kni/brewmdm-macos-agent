@@ -1,10 +1,13 @@
+import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMEndpointUpdate
 import BrewMDMMacOSProcess
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
+import zlib
 @testable import BrewMDMDaemon
 @testable import BrewMDMEnrollmentTransport
 @testable import BrewMDMReportingTransport
@@ -39,6 +42,30 @@ struct AgentRequestListTests {
         }
     }
 
+    /// The transport test above hands over the listed bytes, so it cannot see a change in what makes them.
+    @Test("the agent makes the listed bodies itself")
+    func clientsMakeTheListedBodies() async throws {
+        let sender = try AgentRequestSender()
+        let entries = try AgentRequestEntry.current().filter { $0.body != nil }
+        let unnamed = Set(AgentRequestSender.bodySenders.keys).subtracting(entries.map(\.name))
+        #expect(unnamed.isEmpty, "not in the list: \(unnamed)")
+        for entry in entries {
+            guard let send = AgentRequestSender.bodySenders[entry.name] else {
+                #expect(entry.bodyNote != nil, "\(entry.name): no client makes this body, and the list does not say why")
+                continue
+            }
+            AgentRequestStub.expect(status: try #require(entry.success.first))
+            var failure: (any Error)?
+            // Most clients refuse the stub's empty answer, after the request that counts.
+            do { try await send(sender, entry) } catch { failure = error }
+            guard let request = try entry.find(in: AgentRequestStub.sent()) else {
+                Issue.record("\(entry.name): the client sent no such request, \(String(describing: failure))")
+                continue
+            }
+            try entry.check(request)
+        }
+    }
+
     @Test("every agent path in the source is in the list")
     func listCoversTheSource() throws {
         let listed = Set(try AgentRequestEntry.current().map(\.path))
@@ -56,7 +83,7 @@ struct AgentRequestListTests {
     }
 }
 
-private struct AgentRequestEntry: Decodable {
+struct AgentRequestEntry: Decodable {
     let name: String
     let agents: [String]
     let method: String
@@ -67,6 +94,8 @@ private struct AgentRequestEntry: Decodable {
     let contentType: String?
     let contentEncoding: String?
     let body: String?
+    /// Why no client on this Mac makes the body, or which part of it the test makes itself.
+    let bodyNote: String?
     let lastRelease: String?
     let success: [Int]
 
@@ -101,6 +130,16 @@ private struct AgentRequestEntry: Decodable {
         return try #require(components.queryItems?.first { $0.name == key }?.value)
     }
 
+    /// One path can take several kinds of message, and the message names its kind.
+    func find(in sent: [AgentRequestStub.Request]) throws -> AgentRequestStub.Request? {
+        func kind(_ body: Data) -> String? {
+            let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            return (object?["messageType"] ?? object?["schemaId"]) as? String
+        }
+        let sent = sent.filter { $0.method == method && Self.matches(path, $0.path) }
+        return sent.last { kind($0.body) == kind(data) } ?? sent.last
+    }
+
     func check(_ request: AgentRequestStub.Request) throws {
         #expect(request.method == method, "\(name)")
         #expect(Self.matches(path, request.path), "\(name) went to \(request.path)")
@@ -123,9 +162,49 @@ private struct AgentRequestEntry: Decodable {
             return
         }
         // The order of the members does not matter.
-        let sent = try #require(try JSONSerialization.jsonObject(with: request.body) as? NSDictionary)
-        let listed = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
-        #expect(sent == listed, "\(name)")
+        let bytes = request.body.starts(with: [0x1F, 0x8B]) ? try Self.gunzip(request.body) : request.body
+        var sent = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let listed = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        // The log stream names each batch itself. Nothing else in the batch depends on the name.
+        if name == "log-batch", sent["batchId"] is String { sent["batchId"] = listed["batchId"] }
+        // No two signatures are equal, but each has the same form.
+        for key in ["signature", "value"] {
+            let holder = key == "value" ? sent["signature"] as? [String: Any] : sent
+            guard let signature = holder?[key] as? String else { continue }
+            _ = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(signature, expectedByteCount: 64)
+            sent["signature"] = listed["signature"]
+        }
+        // Each build names its own kind, and the tests run in both.
+        if sent["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue {
+            sent["endpointUpdateVariant"] = listed["endpointUpdateVariant"]
+        }
+        // The list shows the production build. In a test build the values of these two also differ,
+        // because they hold that build's product name or a digest of its kind.
+        if BrewMDMAgentBuild.variant != .production, ["claim-proof", "log-batch"].contains(name) {
+            #expect(Set(sent.keys) == Set(listed.keys), "\(name)")
+            return
+        }
+        #expect(sent as NSDictionary == listed as NSDictionary, "\(name)")
+    }
+
+    private static func gunzip(_ data: Data) throws -> Data {
+        var stream = z_stream()
+        try #require(inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK)
+        defer { inflateEnd(&stream) }
+        // Far more than one batch of a few records needs.
+        var output = Data(count: 1 << 20)
+        var input = data
+        let status = input.withUnsafeMutableBytes { source in
+            output.withUnsafeMutableBytes { destination in
+                stream.next_in = source.bindMemory(to: Bytef.self).baseAddress
+                stream.avail_in = uInt(source.count)
+                stream.next_out = destination.bindMemory(to: Bytef.self).baseAddress
+                stream.avail_out = uInt(destination.count)
+                return inflate(&stream, Z_FINISH)
+            }
+        }
+        try #require(status == Z_STREAM_END)
+        return output.prefix(Int(stream.total_out))
     }
 }
 
@@ -151,7 +230,7 @@ private struct AgentRequestSource {
 }
 
 /// Sends each listed request through the function that the agent uses for it.
-private struct AgentRequestSender: Sendable {
+struct AgentRequestSender: Sendable {
     typealias Send = @Sendable (AgentRequestSender, AgentRequestEntry) async throws -> Void
 
     static let origin = "https://agent.invalid"
@@ -163,6 +242,7 @@ private struct AgentRequestSender: Sendable {
     let session: DeviceSessionCredential
     let claim: DeviceClaimSecret
 
+    var sessions: any DeviceSessionAcquiring { AgentRequestSessions(credential: session) }
     var delivery: EndpointUpdateDeliveryClient { EndpointUpdateDeliveryClient(transport: updates) }
 
     init() throws {
@@ -187,6 +267,33 @@ private struct AgentRequestSender: Sendable {
 
     static let senders = [enrolmentSenders, reportSenders, consoleSenders, workSenders, updateSenders]
         .reduce(into: [String: Send]()) { all, some in all.merge(some) { first, _ in first } }
+
+    /// The clients that make a body, for the entries that have one.
+    static let bodySenders = [
+        AgentRequestEnrolment.senders, AgentRequestReports.senders, AgentRequestConsole.senders, AgentRequestWork.senders,
+        // These two transports make the whole request, body included.
+        updateSenders.filter { $0.key.hasPrefix("brew-configuration-") || $0.key.hasPrefix("agent-update-") }
+            .filter { !["agent-update-resolve", "agent-update-package"].contains($0.key) },
+        enrolmentSenders.filter { $0.key == "reader-selection" },
+    ].reduce(into: [String: Send]()) { all, some in all.merge(some) { first, _ in first } }
+
+    /// The digest that has `byte` in every place.
+    static func digest(_ byte: UInt8) -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: byte, count: 32))
+    }
+
+    static func digest(of data: Data) -> String {
+        DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+    }
+
+    static func withDirectory(_ body: (URL) async throws -> Void) async throws {
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: "brewmdm-agent-requests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await body(directory)
+    }
 
     private static let enrolmentSenders: [String: Send] = [
         "claim-interactive": { _ = try await $0.enrolment.createClaim(body: $1.data) },
@@ -365,13 +472,18 @@ private struct AgentRequestSender: Sendable {
     ]
 }
 
+private struct AgentRequestSessions: DeviceSessionAcquiring {
+    let credential: DeviceSessionCredential
+    func acquireSession() async throws -> DeviceSessionCredential { credential }
+}
+
 private struct AgentRequestWebSocket: AgentWebSocketConnection {
     func receive() async throws -> URLSessionWebSocketTask.Message { throw AgentWebSocketConnectionError.invalidResponse }
     func close(with _: URLSessionWebSocketTask.CloseCode, cancelPendingTasks _: Bool) {}
 }
 
-/// Records one request and answers it with an empty reply.
-private final class AgentRequestStub: URLProtocol {
+/// Records each request. The answer is empty unless the test gave one for the path.
+final class AgentRequestStub: URLProtocol {
     struct Request: Sendable {
         let method: String
         let path: String
@@ -380,12 +492,30 @@ private final class AgentRequestStub: URLProtocol {
         let body: Data
     }
 
-    private static let state = Mutex<(status: Int, sent: [Request])>((200, []))
+    /// The members of a 200 answer, or nil for a 204.
+    typealias Answer = @Sendable (Request) throws -> [String: Any]?
 
-    static func expect(status: Int) { state.withLock { $0 = (status, []) } }
+    private struct State {
+        var status = 200
+        var sent: [Request] = []
+        var answers: [String: (status: Int, make: Answer)] = [:]
+    }
+
+    private static let state = Mutex(State())
+
+    static func expect(status: Int) { state.withLock { $0 = State(status: status) } }
     static func sent() -> [Request] { state.withLock { $0.sent } }
 
-    static func record(_ request: URLRequest) {
+    static func answer(_ path: String, status: Int = 200, _ make: @escaping Answer) {
+        state.withLock { $0.answers[path] = (status, make) }
+    }
+
+    static func answer(_ path: String, with json: String) {
+        answer(path) { _ in try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] }
+    }
+
+    @discardableResult
+    static func record(_ request: URLRequest) -> Request {
         var headers: [String: String] = [:]
         for (name, value) in request.allHTTPHeaderFields ?? [:] { headers[name.lowercased()] = value }
         let record = Request(
@@ -396,6 +526,7 @@ private final class AgentRequestStub: URLProtocol {
             body: body(of: request)
         )
         state.withLock { $0.sent.append(record) }
+        return record
     }
 
     /// URLSession hands a body to a URLProtocol as a stream.
@@ -416,15 +547,32 @@ private final class AgentRequestStub: URLProtocol {
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.record(request)
+        let sent = Self.record(request)
+        let answer: (status: Int, make: Answer)?
+        var status: Int
+        (status, answer) = Self.state.withLock { ($0.status, $0.answers[sent.path]) }
+        var headers = ["Cache-Control": "no-store"]
+        var body = Data()
+        do {
+            if let answer {
+                let object = try answer.make(sent)
+                status = object == nil ? 204 : answer.status
+                if let object {
+                    body = try JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes)
+                    headers["Content-Type"] = "application/json"
+                }
+            }
+        } catch {
+            status = 500
+        }
         guard let url = request.url, let response = HTTPURLResponse(
-            url: url, statusCode: Self.state.withLock { $0.status }, httpVersion: "HTTP/1.1",
-            headerFields: ["Cache-Control": "no-store"]
+            url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers
         ) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
         client?.urlProtocolDidFinishLoading(self)
     }
 
