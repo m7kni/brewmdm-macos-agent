@@ -8,6 +8,9 @@ package enum UpgradeSafetyStatusDeliveryOutcome: Equatable, Sendable {
     case expired
 }
 
+/// The server answers its polls but not this status.
+package struct UpgradeSafetyStatusRefusedError: Error {}
+
 package protocol UpgradeSafetyStatusReporting: Sendable {
     func reportUpgradeSafetyStatus(_ body: Data) async throws -> UpgradeSafetyStatusDeliveryOutcome
 }

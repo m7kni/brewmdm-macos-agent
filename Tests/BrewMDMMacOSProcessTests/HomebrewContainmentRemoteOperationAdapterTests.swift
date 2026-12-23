@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import Darwin
 import Foundation
 import Testing
+import os
 
 @testable import BrewMDMMacOSProcess
 
@@ -458,6 +459,105 @@ struct HomebrewContainmentRemoteOperationAdapterTests {
             "gate-acquire", "journal", "latch-corrupt", "gate-release",
         ])
     }
+
+    @Test("a refused containment report lets read-only commands run and holds package work")
+    func refusedContainmentReportStillRunsCommands() async throws {
+        let fixture = try RemoteJournalFixture()
+        let operation = try fixture.persistOffer()
+        let pending = try await fixture.commitInterruptedExecution(operation)
+        let origin = HomebrewContainmentReportOrigin.remote(operationID: operation.operationID)
+        try fixture.latch.retain(pending, origin: origin)
+        let server = RemoteWaitingServer(command: try remoteCommandOffer())
+        let worker = HomebrewRemoteOperationWorker(
+            client: server.client,
+            committer: fixture.committer,
+            runner: fixture.adapter(for: operation, expecting: pending, delivery: server.acceptReport),
+            commandWorker: RemoteCommandRecorder(events: server.events)
+        )
+        let retry = HomebrewRemoteOperationWorkerCycleOutcome.recoveryRetry(
+            afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds
+        )
+
+        #expect(await worker.runCycle() == retry)
+        #expect(await worker.runCycle() == retry)
+
+        #expect(server.events.values == ["command-poll", "command", "command-poll", "command"])
+        #expect(try fixture.latch.pendingRecord() == .init(report: pending, origin: origin))
+
+        server.accept()
+        #expect(await worker.runCycle() == .immediateRepoll)
+
+        #expect(server.events.values.suffix(2) == ["command-poll", "offer-poll"])
+        #expect(try fixture.latch.pendingRecord() == nil)
+    }
+}
+
+private final class RemoteWaitingServer: Sendable {
+    let events = RemoteEventLog()
+    private let accepting = OSAllocatedUnfairLock(initialState: false)
+    private let command: Data
+
+    init(command: CommandOfferV1) {
+        self.command = (try? JSONEncoder().encode(command)) ?? Data()
+    }
+
+    func accept() { accepting.withLock { $0 = true } }
+
+    @Sendable func acceptReport() throws {
+        guard accepting.withLock({ $0 }) else { throw RemoteTestError.unavailable }
+    }
+
+    var client: HomebrewRemoteOperationClient {
+        HomebrewRemoteOperationClient(
+            ports: HomebrewRemoteOperationHTTPPorts(
+                receiveCommandOffer: { [events, accepting, command] in
+                    events.append("command-poll")
+                    return accepting.withLock { $0 } ? nil : command
+                },
+                receiveOffer: { [events] in
+                    events.append("offer-poll")
+                    return nil
+                },
+                acknowledge: { _ in Data() }, start: { _ in Data() },
+                outputChunk: { _ in Data() }, result: { _ in Data() }
+            ),
+            now: { 100 },
+            wait: { _ in }
+        )
+    }
+}
+
+private struct RemoteCommandRecorder: HomebrewRemoteCommandWorkerRunning {
+    let events: RemoteEventLog
+    func drain() async -> Bool { true }
+    func run(_: CommandOfferV1) async -> Bool {
+        events.append("command")
+        return true
+    }
+}
+
+private func remoteCommandOffer() throws -> CommandOfferV1 {
+    try buildCommandOfferV1(CommandOfferDraftV1(
+        operationId: "10000000-0000-4000-8000-000000000204",
+        deliveryAttemptId: "20000000-0000-4000-8000-000000000204",
+        requestDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x10, count: 32)),
+        targetBinding: TargetBindingV1(
+            endpointId: "30000000-0000-4000-8000-000000000203",
+            deviceKeyId: "40000000-0000-4000-8000-000000000203",
+            deviceKeyFingerprint: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                Data(repeating: 0x20, count: 32)
+            ),
+            authorityVersion: 1
+        ),
+        subcommand: "doctor", mutating: false, target: nil, flags: [],
+        policyIdentity: PolicyIdentityV1(
+            effectiveRevision: 7,
+            authenticatedEnvelopeDigest: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+                Data(repeating: 0x30, count: 32)
+            )
+        ),
+        offeredAt: 100, leaseExpiresAt: 101
+    ))
 }
 
 private final class RemoteEventLog: @unchecked Sendable {
@@ -611,7 +711,8 @@ private final class RemoteJournalFixture {
     func adapter(
         for operation: HomebrewContainmentRemoteOperation,
         expecting report: HomebrewContainmentReportV1,
-        absentWitness: RemoteJournalFixture? = nil
+        absentWitness: RemoteJournalFixture? = nil,
+        delivery: @escaping @Sendable () throws -> Void = {}
     ) -> HomebrewContainmentRemoteOperationAdapter {
         let unexpected = UnexpectedRecoveryExecution()
         let recoveryCommitter: any HomebrewContainmentRemoteExecutionCommitting
@@ -642,6 +743,7 @@ private final class RemoteJournalFixture {
                     } catch {
                         Issue.record("could not read the latch during report delivery")
                     }
+                    try delivery()
                 },
                 reportLatch: latch,
                 mirrorAdmission: NoHomebrewMirrorAdmission()

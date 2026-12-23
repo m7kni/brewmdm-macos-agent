@@ -555,6 +555,28 @@ struct UpgradeSafetyIntegrationTests {
         #expect(attempts[0] == attempts[1])
     }
 
+    @Test("a status the server keeps refusing is dropped, but not at once")
+    func lastingStatusRefusalIsDropped() async throws {
+        let startTime: UInt64 = 1_800_000_000
+        let harness = try await UpgradeSafetyHarness(
+            blockingBehavior: .defer,
+            deadlineAt: startTime + 86_400,
+            initialNow: startTime,
+            initialRunning: []
+        )
+        defer { harness.cleanup() }
+
+        await harness.statusServer.setRefusing(true)
+        _ = await harness.worker.runCycle()
+        for _ in 0 ..< 5 {
+            #expect(await harness.upgradeSafety.drainPendingDeliveries() == false)
+        }
+        harness.clock.set(startTime + 300)
+
+        #expect(await harness.upgradeSafety.drainPendingDeliveries())
+        #expect(await harness.statusServer.statuses().isEmpty)
+    }
+
     @Test("the detector sees an application from a different user's session")
     func productionDetectorFindsUserSessionApplication() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -928,6 +950,7 @@ private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
 
     private let now: @Sendable () -> UInt64
     private var unavailable = false
+    private var refusing = false
     private(set) var attempts: [Data] = []
     private var accepted: [UpgradeSafetyStatusV1] = []
     private var chainHead: [String: UpgradeSafetyStatusV1] = [:]
@@ -937,11 +960,13 @@ private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
     }
 
     func setUnavailable(_ flag: Bool) { unavailable = flag }
+    func setRefusing(_ flag: Bool) { refusing = flag }
     func statuses() -> [UpgradeSafetyStatusV1] { accepted }
 
     func reportUpgradeSafetyStatus(_ body: Data) async throws -> UpgradeSafetyStatusDeliveryOutcome {
         attempts.append(body)
         if unavailable { throw ServerError.unavailable }
+        if refusing { throw UpgradeSafetyStatusRefusedError() }
         let status = try UpgradeSafetyProtocolV1.decodeStatus(body)
         if let head = chainHead[status.deferralId] {
             if status.sequence <= head.sequence {
