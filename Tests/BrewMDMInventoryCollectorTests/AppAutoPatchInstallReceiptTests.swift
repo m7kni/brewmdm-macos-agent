@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMInventoryCollector
@@ -142,6 +143,28 @@ struct AppAutoPatchInstallReceiptTests {
             try Data().write(to: fixture.receipts.appendingPathComponent("other-tool_\(index).json"))
         }
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(result: .unknown))
+    }
+
+    @Test("a refused receipts folder is logged with its reason")
+    func logsARefusedFolder() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        let logged = Mutex<[String]>([])
+        func latest(owner: uid_t) -> AppAutoPatchInstallRecord? {
+            AppAutoPatchInstallReceipts(
+                directoryPath: fixture.receipts.path, maximumFileBytes: InstallReceiptFixture.maximumFileBytes,
+                owner: owner, log: { refusal in logged.withLock { $0.append(refusal.rawValue) } }
+            ).latest(label: "sample-tool", targetVersion: "2.1.0")
+        }
+
+        #expect(latest(owner: getuid()) == nil)
+        #expect(logged.withLock { $0 }.isEmpty)
+        #expect(latest(owner: getuid() + 1) == .undated)
+        for index in 0 ..< 4_100 {
+            try Data().write(to: fixture.receipts.appendingPathComponent("other-tool_\(index).json"))
+        }
+        #expect(latest(owner: getuid()) == .undated)
+        #expect(logged.withLock { $0 } == ["unexpected-owner", "too-many-entries"])
     }
 
     @Test("a download that was cut off leaves the update detected")

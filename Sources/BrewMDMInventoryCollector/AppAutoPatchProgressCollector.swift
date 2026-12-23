@@ -801,9 +801,15 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         return listing.names.sorted().suffix(maximumFiles).map { "\(directoryPath)/\($0)" }
     }
 
+    struct DirectoryListing {
+        let names: [String]
+        let complete: Bool
+        let owner: uid_t
+    }
+
     /// The visible JSON file names in a directory reached without a link, or nil
     /// when it cannot be read. The listing stops at a fixed number of entries.
-    static func jsonFileNames(inDirectory directoryPath: String) -> (names: [String], complete: Bool)? {
+    static func jsonFileNames(inDirectory directoryPath: String) -> DirectoryListing? {
         let descriptor = Darwin.open(
             directoryPath,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
@@ -824,7 +830,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         while let entry = readdir(directoryStream) {
             scannedEntries += 1
             guard scannedEntries <= AppAutoPatchCollectorDefaults.maximumDirectoryEntries else {
-                return (names, false)
+                return DirectoryListing(names: names, complete: false, owner: directoryStatus.st_uid)
             }
             let name = withUnsafePointer(to: entry.pointee.d_name) { pointer in
                 pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN)) { cString in
@@ -835,7 +841,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
                 names.append(name)
             }
         }
-        return (names, true)
+        return DirectoryListing(names: names, complete: true, owner: directoryStatus.st_uid)
     }
 
     private static func defaultHelperRunningProbe() -> Bool? {
