@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMMacOSProcess
@@ -195,6 +196,23 @@ struct ManagedScriptContainmentTests {
         let fixture = try await Fixture(scripts: [script("a", revision: 1, schedule: .every(seconds: 0))])
         #expect(try await fixture.runDueScripts().count == 1)
         #expect(await fixture.runner.ran == ["a"])
+    }
+
+    @Test("a pass starts nothing once it is five minutes old, and the next one takes up what waited longest")
+    func agedPassEnds() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, recurring: true, pair: true)
+        let first = "10000000-0000-4000-8000-000000000001"
+        let second = "10000000-0000-4000-8000-000000000002"
+        let clock = AdvancingClock(start)
+        await fixture.runner.whenRunning { clock.advance(by: 300) }
+        let adapter = fixture.online(original, now: { clock.now })
+
+        try await adapter.runAndDeliver { _ in }
+        #expect(await fixture.runner.ran == [first])
+        try await adapter.runAndDeliver { _ in }
+        #expect(await fixture.runner.ran == [first, second])
     }
 
     @Test("a script withdrawn while another runs does not start")
@@ -851,6 +869,16 @@ private struct Fixture: Sendable {
     }
 }
 
+private final class AdvancingClock: Sendable {
+    private let seconds: Mutex<UInt64>
+
+    init(_ seconds: UInt64) { self.seconds = Mutex(seconds) }
+
+    var now: UInt64 { seconds.withLock { $0 } }
+
+    func advance(by interval: UInt64) { seconds.withLock { $0 += interval } }
+}
+
 private actor Evidence {
     private(set) var values: [Data] = []
     func append(_ body: Data) { values.append(body) }
@@ -1041,10 +1069,12 @@ private actor FixturePolicyStore: PolicyTrustStore {
     }
 
     func publishOnline(
-        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false
+        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false,
+        pair: Bool = false
     ) async throws -> Data {
         let bytes = try ManagedScriptOnlineFixture.response(
-            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined
+            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined,
+            pair: pair
         )
         let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
         let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)
