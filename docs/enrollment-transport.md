@@ -89,8 +89,10 @@ uses the enrolment token only in claim initiation. A token for one Mac and a
 token for many use the same path. The device signs the key-possession proof and
 the enrolment commitment as usual, and the agent verifies no signed server
 response before the claim. The daemon keeps no enrolment state on disk until the
-Mac is bound. A failed attempt falls back to a new interactive claim, never to
-an approved session.
+Mac is bound. The daemon repeats a claim, proof or completion that was lost or
+temporarily refused, a bounded number of times. The server answers a repeated
+claim with the one it already made. After a refusal, or when the retries run out,
+the daemon falls back to a new interactive claim, never to an approved session.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads

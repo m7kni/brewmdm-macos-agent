@@ -48,7 +48,14 @@ enum PreauthorisedDeviceEnrollmentClient {
     _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     let response = try await transport.createClaim(body: body)
     if response.statusCode == 403 || response.isTemporarilyUnavailable {
-      // A public refusal carries no cause, so it settles nothing about the token.
+      // The server's own refusal ends the claim. A 403 without it can come from a proxy, so it
+      // settles nothing about the token.
+      if response.statusCode == 403,
+        let refusal = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body),
+        refusal["messageType"] as? String == "preauthorized-claim-refused"
+      {
+        throw EnrollmentTransportError.terminal
+      }
       throw EnrollmentTransportError.retryable(.preapproval)
     }
     guard [200, 201].contains(response.statusCode) else { throw EnrollmentTransportError.terminal }
