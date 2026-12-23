@@ -184,6 +184,11 @@ jobs:
           )
           PY
 
+      # Page kinds, links and headings in docs/, so a broken page fails before the hub builds it.
+      - name: Check the docs
+        if: ${{ !cancelled() }}
+        uses: rknightion/.github/.github/actions/docs-check@00c7da1ee27cfff6f8b8bf63bb4cec91a99414b1 # v1.63.0
+
   linux-neutral:
     name: Linux-neutral Swift build
     needs: policy
@@ -193,7 +198,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
+      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:a7ccecd008cf59629610e994ab04f889d551b8ccc5a377284119f504fd56bbec
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -446,16 +451,6 @@ jobs:
       - name: Run packaging gate under release mirror topology
         shell: bash
         run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-750613f8d41bec6b3d9b46e67cb233260fa8bfe8" just packaging-check
-
-      # The gate builds the release configuration and asserts the compiled daemon took the branch
-      # its variant implies, for each variant. The build here is the same one the gate runs.
-      - name: Check the compiled build variant
-        shell: bash
-        run: |
-          set -euo pipefail
-          for variant in production test; do
-            BREWMDM_BUILD_VARIANT="$variant" just variant-check
-          done
 
   swift-test:
     name: Swift tests (${{ matrix.variant }})

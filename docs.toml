@@ -48,6 +48,7 @@ Home = "index.md"
     { Setup = "setup.md" },
     { Diagnostics = "endpoint-diagnostics.md" },
     { "Command Line Tools" = "command-line-tools.md" },
+    { "Local brew commands" = "local-brew-commands.md" },
 ]
 
 [[site.nav]]

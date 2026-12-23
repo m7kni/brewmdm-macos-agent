@@ -78,9 +78,8 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         var attempts: [HomebrewContainmentLocalUpgradeAttempt] = []
         for (index, target) in targets.enumerated() {
             // An earlier upgrade may have brought this formula current as a
-            // dependency. The coordinator would refuse it as not outdated and
-            // record a policy denial that never happened, so read the state
-            // again and leave a formula that needs no change alone. A refused
+            // dependency, so read the state again and leave a formula that needs
+            // no change alone. A refused
             // formula is still outdated and goes to the coordinator. If the
             // state cannot be read, the coordinator makes its own decision.
             if index > 0, let latest = try? await stateCollector.collect(),
@@ -93,6 +92,8 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
                 operation: .upgrade,
                 target: target
             )
+            // It became current or was removed since the targets were read.
+            if result.localAnswer == .alreadyCurrent || result.localAnswer == .notInstalled { continue }
             attempts.append(HomebrewContainmentLocalUpgradeAttempt(target: target, result: result))
             if result.localWritesDenied || result.reportDeliveryPending || stopOutcomes.contains(result.outcome) {
                 break
@@ -111,11 +112,14 @@ package struct HomebrewContainmentLocalUpgradeAllRunner: Sendable {
         // recorded results, but cannot replace this retryable stop reason.
         if let stop = attempts.last?.result, stop.outcome == .policyUnavailableOrCorrupt { return stop }
         let completed: Set<HomebrewContainmentOutcomeV1> = [.executedContained, .executedWithAdmittedDivergence]
-        let incomplete = attempts.first { !completed.contains($0.result.outcome) }
+        // A policy or containment refusal speaks before a mirror refusal.
+        let incompletes = attempts.filter { !completed.contains($0.result.outcome) }
+        let incomplete = incompletes.first { $0.result.localAnswer == nil } ?? incompletes.first
         return HomebrewContainmentExecutionResult(
             outcome: incomplete?.result.outcome ?? .executedContained,
             report: nil,
-            reportDeliveryPending: attempts.contains { $0.result.reportDeliveryPending }
+            reportDeliveryPending: attempts.contains { $0.result.reportDeliveryPending },
+            localAnswer: incomplete?.result.localAnswer
         )
     }
 }

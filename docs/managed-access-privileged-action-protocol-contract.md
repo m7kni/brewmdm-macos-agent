@@ -1,4 +1,13 @@
+---
+kind: design
+reader: contributor
+design_status: proposed
+---
+
 # Managed-access and privileged-action protocol contract
+
+This page records a design. For how it works today, see the
+[Homebrew containment boundary](architecture.md#homebrew-containment-boundary).
 
 Status: Wave 70 SECURITY/REVIEW BLOCK for BMA-0061.01 and BMP-0018. This document authorises no schema cut, generated
 binding change, consumer repin, endpoint implementation, release, or activation. It narrows none of

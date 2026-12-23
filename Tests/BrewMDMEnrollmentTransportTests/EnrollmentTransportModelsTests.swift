@@ -167,6 +167,21 @@ struct EnrollmentTransportModelsTests {
     }
   }
 
+  // The token fixes the placement, and the claim's answer does not say what it is.
+  @Test("a token enrolment takes the placement in the receipt", arguments: [nil, "finance"] as [String?])
+  func tokenReceiptSetsThePlacement(_ proposed: String?) throws {
+    let result = try EnrollmentApplicationModels.decodeCompletion(
+      completionResponse(),
+      expected: ExpectedEnrollmentReceipt(
+        instanceId: instanceId, claimId: claimId, deviceId: deviceId, keyId: keyId,
+        deviceName: "Build Mac", placement: proposed, deviceAuthorityVersion: 1,
+        expectedPolicyKeyEpoch: 1, approvalProvenance: .organisationalAuthorisation
+      ),
+      platformPrefix: testPlatformPrefix
+    )
+    #expect(result.receipt.placement == "engineering/macos")
+  }
+
   @Test("public values and capability are Sendable and expose no authority through reflection")
   func publicValuesAndCapabilityAreRedacted() async throws {
     let origin = try EnrollmentOrigin(URL(string: "https://brewmdm.uk")!)
@@ -221,6 +236,7 @@ struct EnrollmentTransportModelsTests {
     let errors: [EnrollmentTransportError] = [
       .invalidInput,
       .terminal,
+      .tokenRefused,
       .cancelled,
       .retryable(.preapproval),
       .retryable(.completion),
@@ -232,6 +248,7 @@ struct EnrollmentTransportModelsTests {
     #expect(errors.map(String.init(describing:)) == [
       "invalid-input",
       "terminal",
+      "token-refused",
       "cancelled",
       "retryable-preapproval",
       "retryable-completion",

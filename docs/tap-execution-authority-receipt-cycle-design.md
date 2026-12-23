@@ -1,4 +1,13 @@
+---
+kind: design
+reader: contributor
+design_status: approved
+---
+
 # Tap execution authority, receipt, and production-cycle design
+
+This page records a design. For how it works today, see [managed tap trust](tap-trust-policy-and-endpoint-contract.md)
+and the [Homebrew containment boundary](architecture.md#homebrew-containment-boundary).
 
 Status: design only. This document is the BMA-0047 implementation contract. It
 does not authorise source work, tap dispatch, server routing, a release, or an

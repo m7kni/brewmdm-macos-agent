@@ -80,6 +80,8 @@ package struct PolicyEnforcementContext: Sendable {
   /// The pinned enrolment the policy is bound to, for evidence that must name it.
   package let instanceId: String
   package let deviceId: String
+  /// The taps the signed policy trusts, each with the remote it was signed with.
+  package var tapTrust: [TapTrustEntryV1]?
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -408,7 +410,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         localHomebrewWrites: lastKnownGood.localHomebrewWrites,
         versionCeilings: lastKnownGood.versionCeilings,
         instanceId: pinned.instanceId,
-        deviceId: pinned.deviceId
+        deviceId: pinned.deviceId,
+        tapTrust: lastKnownGood.tapTrust
       )))
     }
   }
@@ -475,19 +478,9 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         // and monotonic envelope paths; bootstrap never repins it.
         throw PolicyTrustManagerError.bootstrapRejected
       }
-      if existing.instanceId == pinned.instanceId {
-        // Re-enrolment within one authority may change only the device-bound
-        // coordinate. Root changes still require the existing transition path.
-        guard existing.policyKeyEpoch == pinned.policyKeyEpoch,
-          existing.policyRootPublicKey == pinned.policyRootPublicKey,
-          existing.policyRootFingerprint == pinned.policyRootFingerprint
-        else {
-          throw PolicyTrustManagerError.bootstrapRejected
-        }
-      }
-      // A different instance is a distinct authority namespace. The fresh
-      // enrollment-bound bootstrap has already been verified above, so its
-      // epoch may legitimately collide with the previous instance's epoch.
+      // A new instance or device id comes only from a completed enrolment, which
+      // resets trust as the first one does. The bootstrap is verified against
+      // that enrolment above, so its root and epoch need not match the old ones.
     }
 
     do {

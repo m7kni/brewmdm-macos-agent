@@ -139,6 +139,12 @@ package struct AppAutoPatchLocalState: Equatable, Sendable {
 
 package protocol AppAutoPatchStateReading: Sendable {
     func read(expectedRelease: String) -> AppAutoPatchLocalState
+    /// The newest 4.1.0 install receipt of one label at one version, or nil without one.
+    func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord?
+}
+
+extension AppAutoPatchStateReading {
+    package func latestInstall(label _: String, targetVersion _: String) -> AppAutoPatchInstallRecord? { nil }
 }
 
 package enum AppAutoPatchReleaseMatcher {
@@ -269,7 +275,12 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         }
 
         if installedApp.usesShortComplianceVersion {
-            return observeStableCompliance(compliance, target: target, sampledAt: sampledAt)
+            return observeStable(
+                compliance,
+                lastInstall: stateReader.latestInstall(label: target.patcherLabel, targetVersion: target.targetVersion),
+                target: target,
+                sampledAt: sampledAt
+            )
         }
 
         let complianceAge = sampledAt - compliance.modifiedAt
@@ -312,26 +323,56 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         )
     }
 
-    private func observeStableCompliance(
+    /// Combines the last check, from the documented snapshot, with the newest
+    /// install receipt of the label at the scoped version. The newer one says
+    /// where the title stands.
+    private func observeStable(
         _ compliance: AppAutoPatchComplianceSnapshot,
+        lastInstall: AppAutoPatchInstallRecord?,
         target: PatcherProgressScopeTarget,
         sampledAt: UInt64
     ) -> PatcherProgressEvidenceV1 {
-        // The documented snapshot dates discovery, not the last failure of a broken label.
-        // An omitted pending label or a fleet-wide success time is not title evidence.
-        guard let status = compliance.status,
-              ["Pending", "Deadline approaching", "Overdue"].contains(status),
-              let discovered = compliance.lastDiscoveryAt,
-              discovered >= target.issuedAt,
-              discovered <= compliance.modifiedAt,
-              compliance.pendingLabels.contains(where: { $0.utf8.elementsEqual(target.patcherLabel.utf8) }),
-              !compliance.brokenLabels.contains(where: { $0.utf8.elementsEqual(target.patcherLabel.utf8) })
-        else { return PatcherProgressEvidenceV1(result: .unknown) }
-
-        if sampledAt - compliance.modifiedAt >= complianceFreshnessSeconds || sampledAt - discovered > maxEvidenceAgeSeconds {
-            return PatcherProgressEvidenceV1(result: .stale, observedAt: discovered)
+        func names(_ labels: [String]) -> Bool {
+            labels.contains { $0.utf8.elementsEqual(target.patcherLabel.utf8) }
         }
-        return PatcherProgressEvidenceV1(result: .observed, observedAt: discovered, stage: .detected)
+        // The snapshot dates the check, not the last failure of a broken label.
+        // An omitted pending label or a fleet-wide success time is not title evidence.
+        let broken = names(compliance.brokenLabels)
+        var detectedAt: UInt64?
+        if !broken, names(compliance.pendingLabels),
+           let status = compliance.status, ["Pending", "Deadline approaching", "Overdue"].contains(status),
+           let discovered = compliance.lastDiscoveryAt,
+           discovered >= target.issuedAt, discovered <= compliance.modifiedAt
+        {
+            detectedAt = discovered
+        }
+
+        var newestAt = detectedAt
+        var newestStage: PatcherProgressStageV1? = .detected
+        // A skipped install changed nothing, so the update still waits.
+        if let install = lastInstall, install.outcome != .skipped, install.observedAt >= target.issuedAt {
+            guard install.observedAt <= sampledAt else { return PatcherProgressEvidenceV1(result: .unknown) }
+            // A check that failed after the install leaves nothing known.
+            let overtaken = broken && install.observedAt <= (compliance.lastDiscoveryAt ?? .max)
+            if !overtaken, install.observedAt >= (detectedAt ?? 0) {
+                newestAt = install.observedAt
+                newestStage = install.observedAt == detectedAt ? nil : Self.stage(install.outcome)
+            }
+        }
+        guard let observedAt = newestAt, let stage = newestStage else { return PatcherProgressEvidenceV1(result: .unknown) }
+        if sampledAt - compliance.modifiedAt >= complianceFreshnessSeconds || sampledAt - observedAt > maxEvidenceAgeSeconds {
+            return PatcherProgressEvidenceV1(result: .stale, observedAt: observedAt)
+        }
+        return PatcherProgressEvidenceV1(result: .observed, observedAt: observedAt, stage: stage)
+    }
+
+    /// An install that ran to its end is an attempt: only inventory shows a version.
+    private static func stage(_ outcome: AppAutoPatchInstallRecord.Outcome) -> PatcherProgressStageV1? {
+        switch outcome {
+        case .success: .attempted
+        case .failure: .failed
+        case .skipped, .unreadable: nil
+        }
     }
 
     private struct StageCandidate {
@@ -386,10 +427,11 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
     }
 }
 
-/// Reads local state once for each expected release in one pass.
+/// Reads local state once for each expected release, and for each label and version, in one pass.
 private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
     private let source: any AppAutoPatchStateReading
     private let states = Mutex<[String: AppAutoPatchLocalState]>([:])
+    private let installs = Mutex<[[String]: AppAutoPatchInstallRecord?]>([:])
 
     init(source: any AppAutoPatchStateReading) {
         self.source = source
@@ -401,6 +443,16 @@ private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
             let state = source.read(expectedRelease: expectedRelease)
             states[expectedRelease] = state
             return state
+        }
+    }
+
+    func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
+        let key = [label, targetVersion]
+        return installs.withLock { installs in
+            if let known = installs[key] { return known }
+            let install = source.latestInstall(label: label, targetVersion: targetVersion)
+            installs.updateValue(install, forKey: key)
+            return install
         }
     }
 }
@@ -415,6 +467,8 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     private let maximumFileBytes: Int
     private let maximumDeferralFiles: Int
     private let maximumReceiptLines: Int
+    /// Only App Auto-Patch's root helper writes install receipts.
+    private let receiptOwner: uid_t
 
     package init(
         applicationBundlePath: String = AppAutoPatchCollectorDefaults.applicationBundlePath,
@@ -422,7 +476,8 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         helperRunningProbe: (@Sendable () -> Bool?)? = nil,
         maximumFileBytes: Int = AppAutoPatchCollectorDefaults.maximumStateFileBytes,
         maximumDeferralFiles: Int = AppAutoPatchCollectorDefaults.maximumDeferralFiles,
-        maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines
+        maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines,
+        receiptOwner: uid_t = 0
     ) {
         self.applicationBundlePath = applicationBundlePath
         self.supportDirectoryPath = supportDirectoryPath
@@ -430,6 +485,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         self.maximumFileBytes = maximumFileBytes
         self.maximumDeferralFiles = maximumDeferralFiles
         self.maximumReceiptLines = maximumReceiptLines
+        self.receiptOwner = receiptOwner
     }
 
     package func read(expectedRelease: String) -> AppAutoPatchLocalState {
@@ -437,8 +493,9 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
               AppAutoPatchReleaseMatcher.matchesInstalled(expectedRelease: expectedRelease, installedApp: installedApp)
         else { return AppAutoPatchLocalState(installedApp: nil, compliance: nil, events: []) }
 
-        // Stable 4.1.0 only has documented compliance fields. Do not read the
-        // auxiliary files or query the process table for this release.
+        // Stable 4.1.0 only has documented compliance fields and install
+        // receipts (latestInstall). Do not read the other files or query the
+        // process table for this release.
         if installedApp.usesShortComplianceVersion {
             let compliance = hasInstalledExecutable() ? readCompliance(documentedStableFormat: true) : nil
             return AppAutoPatchLocalState(installedApp: installedApp, compliance: compliance, events: [])
@@ -453,6 +510,12 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
             compliance: compliance,
             events: events
         )
+    }
+
+    package func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
+        AppAutoPatchInstallReceipts(
+            directoryPath: "\(supportDirectoryPath)/receipts", maximumFileBytes: maximumFileBytes, owner: receiptOwner
+        ).latest(label: label, targetVersion: targetVersion)
     }
 
     private func hasInstalledExecutable() -> Bool {
@@ -529,7 +592,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
     }
 
-    private static func hasUniqueTopLevelMembers(_ bytes: Data, count: Int) -> Bool {
+    static func hasUniqueTopLevelMembers(_ bytes: Data, count: Int) -> Bool {
         // Foundation validates structure and decodes names but collapses duplicate
         // keys. Count members of the parsed UTF-8 object before trusting its fields.
         guard String(data: bytes, encoding: .utf8) != nil else { return false }
@@ -734,19 +797,25 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         inDirectory directoryPath: String,
         maximumFiles: Int
     ) -> [String] {
-        guard maximumFiles > 0 else { return [] }
+        guard maximumFiles > 0, let listing = jsonFileNames(inDirectory: directoryPath) else { return [] }
+        return listing.names.sorted().suffix(maximumFiles).map { "\(directoryPath)/\($0)" }
+    }
+
+    /// The visible JSON file names in a directory reached without a link, or nil
+    /// when it cannot be read. The listing stops at a fixed number of entries.
+    static func jsonFileNames(inDirectory directoryPath: String) -> (names: [String], complete: Bool)? {
         let descriptor = Darwin.open(
             directoryPath,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
         )
-        guard descriptor >= 0 else { return [] }
+        guard descriptor >= 0 else { return nil }
         var directoryStatus = stat()
         guard fstat(descriptor, &directoryStatus) == 0,
               (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
               let directoryStream = fdopendir(descriptor)
         else {
             _ = Darwin.close(descriptor)
-            return []
+            return nil
         }
         defer { _ = closedir(directoryStream) }
 
@@ -755,7 +824,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         while let entry = readdir(directoryStream) {
             scannedEntries += 1
             guard scannedEntries <= AppAutoPatchCollectorDefaults.maximumDirectoryEntries else {
-                break
+                return (names, false)
             }
             let name = withUnsafePointer(to: entry.pointee.d_name) { pointer in
                 pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN)) { cString in
@@ -766,8 +835,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
                 names.append(name)
             }
         }
-        let selected = names.sorted().suffix(maximumFiles)
-        return selected.map { "\(directoryPath)/\($0)" }
+        return (names, true)
     }
 
     private static func defaultHelperRunningProbe() -> Bool? {

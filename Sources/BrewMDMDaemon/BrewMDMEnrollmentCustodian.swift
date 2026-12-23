@@ -28,6 +28,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     private var endpointLogBootstrapResolved: Bool
     private var snapshot = BrewMDMDaemonStatusSnapshot(state: .starting)
     private var noPolicyAssigned = false
+    /// Why policy is blocked. It outlives a runtime start and ends with the next answered refresh.
+    private var policyBlock: BrewMDMDaemonBlockingReason?
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
@@ -45,50 +47,78 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
 
     package func update(_ snapshot: BrewMDMDaemonStatusSnapshot) {
         lock.withLock {
-            if snapshot.state == .awaitingApproval,
-               let verificationURI = snapshot.verificationURI,
-               let locatorCode = snapshot.locatorCode,
-               let expiresAt = snapshot.expiresAt,
-               let merged = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
-                verificationURI: verificationURI,
-                locatorCode: locatorCode,
-                expiresAt: expiresAt,
-                locatorRotated: snapshot.locatorRotated,
-                endpointLogStream: self.snapshot.endpointLogStream
-               )
-            {
-                self.snapshot = merged
-                return
+            if let reason = snapshot.blockingReason, Self.isPolicyBlock(reason) {
+                policyBlock = reason
             }
-            guard snapshot.state != .awaitingApproval,
-                  snapshot.lastCheckInAt == nil,
-                  snapshot.compliance == .notEvaluated,
-                  snapshot.activeOperation == nil,
-                  snapshot.recentOperation == nil,
-                  let merged = try? BrewMDMDaemonStatusSnapshot.status(
-                    state: snapshot.state,
-                    blockingReason: snapshot.blockingReason,
-                    lastCheckInAt: self.snapshot.lastCheckInAt,
-                    compliance: self.snapshot.compliance,
-                    complianceOutcome: self.snapshot.complianceOutcome,
-                    activeOperation: self.snapshot.activeOperation,
-                    recentOperation: self.snapshot.recentOperation,
-                    operationHistory: self.snapshot.operationHistory,
-                    installedVersions: self.snapshot.installedVersions,
-                    administratorContact: self.snapshot.administratorContact,
-                    endpointLogStream: self.snapshot.endpointLogStream,
-                    enrollmentApprovalSource: snapshot.enrollmentApprovalSource
-                        ?? self.snapshot.enrollmentApprovalSource,
-                    upgradeDeferrals: snapshot.upgradeDeferrals.isEmpty
-                        ? self.snapshot.upgradeDeferrals
-                        : snapshot.upgradeDeferrals
-                  )
-            else {
-                self.snapshot = snapshot
-                return
-            }
-            self.snapshot = merged
+            apply(blockedByPolicy(snapshot))
         }
+    }
+
+    private static func isPolicyBlock(_ reason: BrewMDMDaemonBlockingReason) -> Bool {
+        reason == .policyTrustUnavailable || reason == .policyAuthorityChanged
+    }
+
+    /// "Enrolled" does not hide a policy fault: the runtime also starts during one.
+    private func blockedByPolicy(
+        _ snapshot: BrewMDMDaemonStatusSnapshot
+    ) -> BrewMDMDaemonStatusSnapshot {
+        guard snapshot.state == .enrolled, let policyBlock else { return snapshot }
+        return (try? BrewMDMDaemonStatusSnapshot.status(
+            state: .enrolledNotConverging,
+            blockingReason: policyBlock,
+            lastCheckInAt: nil,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil,
+            enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+        )) ?? snapshot
+    }
+
+    /// The caller holds the lock.
+    private func apply(_ snapshot: BrewMDMDaemonStatusSnapshot) {
+        if snapshot.state == .awaitingApproval,
+           let verificationURI = snapshot.verificationURI,
+           let locatorCode = snapshot.locatorCode,
+           let expiresAt = snapshot.expiresAt,
+           let merged = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: verificationURI,
+            locatorCode: locatorCode,
+            expiresAt: expiresAt,
+            locatorRotated: snapshot.locatorRotated,
+            endpointLogStream: self.snapshot.endpointLogStream
+           )
+        {
+            self.snapshot = merged
+            return
+        }
+        guard snapshot.state != .awaitingApproval,
+              snapshot.lastCheckInAt == nil,
+              snapshot.compliance == .notEvaluated,
+              snapshot.activeOperation == nil,
+              snapshot.recentOperation == nil,
+              let merged = try? BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
+                lastCheckInAt: self.snapshot.lastCheckInAt,
+                compliance: self.snapshot.compliance,
+                complianceOutcome: self.snapshot.complianceOutcome,
+                activeOperation: self.snapshot.activeOperation,
+                recentOperation: self.snapshot.recentOperation,
+                operationHistory: self.snapshot.operationHistory,
+                installedVersions: self.snapshot.installedVersions,
+                administratorContact: self.snapshot.administratorContact,
+                endpointLogStream: self.snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                    ?? self.snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals.isEmpty
+                    ? self.snapshot.upgradeDeferrals
+                    : snapshot.upgradeDeferrals
+              )
+        else {
+            self.snapshot = snapshot
+            return
+        }
+        self.snapshot = merged
     }
 
     /// Notes how the latest policy refresh ended. A refresh that got no answer
@@ -102,6 +132,11 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 break
             case nil, .authorityChanged, .stateUnavailable, .responseRejected:
                 noPolicyAssigned = false
+            }
+            guard failure == nil || failure == .noPolicyAssigned else { return }
+            policyBlock = nil
+            if let reason = snapshot.blockingReason, Self.isPolicyBlock(reason) {
+                apply(BrewMDMDaemonStatusSnapshot(state: .enrolled))
             }
         }
     }
@@ -611,7 +646,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
-    private var attemptedManagedEnrollment = false
+    /// Digests of the enrolment tokens whose claim the server holds or refused. They are not offered again.
+    private var settledTokenDigests: Set<Data> = []
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -768,11 +804,14 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 // The daemon owns a new memory-only claim below.
             }
 
-            let result = try await enroll(
+            let (result, enrolledWith) = try await enroll(
                 configuration: configuration,
                 signingKey: signingKey
             )
-            try await finishEnrollment(result, configuration: configuration, signingKey: signingKey, fingerprint: fingerprint)
+            try await finishEnrollment(result, configuration: enrolledWith, signingKey: signingKey, fingerprint: fingerprint)
+            // An interactive claim can finish while an unused token is still staged. The next
+            // start refuses a file that cannot be removed now.
+            if enrolledWith.enrollmentTokenSource == .file { try? discardStagedToken() }
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
@@ -1058,38 +1097,33 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    // Retire a staged file before dispatch and let the token leave scope before
-    // proof or fallback. No enrolment state is written before the binding.
-    private func managedClaim(
-        source: BrewMDMEnrollmentConfiguration.TokenSource,
-        configuration: BrewMDMEnrollmentConfiguration,
-        signingKey: any DeviceIdentitySigningKey
-    ) async throws -> any BrewMDMPendingEnrollment {
-        let token: Data?
-        switch source {
-        case .profile:
-            token = managedEnrollmentToken(configuration.origin.url.absoluteString)
-        case .file:
-            token = try preauthorisationConsumer.consume()
-            if let token { try preauthorisationConsumer.remove(token) }
-        }
-        guard let token else { throw BrewMDMEnrollmentCustodyError.enrollmentFailed }
-        return try await enrollmentStarter.beginManaged(
-            configuration: configuration, signingKey: signingKey, token: token
-        )
-    }
-
+    /// Enrols with a token, retrying lost and temporary failures a bounded number of times.
+    /// Nil means there is no token left to use, so the caller starts an interactive claim.
+    /// A token stays staged until the server holds its claim or refuses it, so one whose
+    /// retries ran out is offered again with the next claim or after a restart.
     private func managedEnrollment(
         source: BrewMDMEnrollmentConfiguration.TokenSource,
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> EnrollmentResult? {
-        guard !attemptedManagedEnrollment else { return nil }
-        attemptedManagedEnrollment = true
+        let token: Data? = switch source {
+        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
+        case .file: try? preauthorisationConsumer.consume()
+        }
+        guard let token else { return nil }
+        guard !settledTokenDigests.contains(Data(SHA256.hash(data: token))) else {
+            settleToken(token, source: source)
+            return nil
+        }
         do {
-            let pending = try await managedClaim(source: source, configuration: configuration, signingKey: signingKey)
-            try await pending.provePreapproval()
-            return try await pending.complete()
+            let pending = try await claimWithToken(
+                token, source: source, configuration: configuration, signingKey: signingKey
+            )
+            guard try await provePreapproval(pending, maximumAttempts: Self.tokenStepAttempts) else {
+                try Task.checkCancellation()
+                return nil
+            }
+            return try await retryingTokenStep { try await pending.complete() }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1098,20 +1132,89 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    // The loop keeps one pending capability alive across every bounded retry.
-    private func enroll(
+    private func claimWithToken(
+        _ token: Data,
+        source: BrewMDMEnrollmentConfiguration.TokenSource,
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
-    ) async throws -> EnrollmentResult {
-        if let source = configuration.enrollmentTokenSource,
-           let result = try await managedEnrollment(source: source, configuration: configuration, signingKey: signingKey) {
-            return result
+    ) async throws -> any BrewMDMPendingEnrollment {
+        do {
+            let pending = try await retryingTokenStep { [enrollmentStarter] in
+                try await enrollmentStarter.beginManaged(
+                    configuration: configuration, signingKey: signingKey, token: token
+                )
+            }
+            settleToken(token, source: source)
+            return pending
+        } catch EnrollmentTransportError.tokenRefused {
+            settleToken(token, source: source)
+            throw EnrollmentTransportError.tokenRefused
         }
+    }
+
+    /// Stops offering a token and removes its staged file. A file that cannot be removed
+    /// safely is left for the next start to refuse; it does not undo the claim.
+    private func settleToken(_ token: Data, source: BrewMDMEnrollmentConfiguration.TokenSource) {
+        settledTokenDigests.insert(Data(SHA256.hash(data: token)))
+        guard source == .file else { return }
+        do {
+            try preauthorisationConsumer.remove(token)
+        } catch {
+            logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
+        }
+    }
+
+    private static let tokenStepAttempts = Int(OperationTransportLimitsV1.maximumDeliveryAttempts)
+
+    private func retryingTokenStep<Value: Sendable>(
+        _ step: @Sendable () async throws -> Value
+    ) async throws -> Value {
+        var failures = 0
+        while true {
+            do {
+                return try await step()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
+                failures += 1
+                guard case .retryable? = error as? EnrollmentTransportError,
+                      failures < Self.tokenStepAttempts
+                else { throw error }
+                try await errorRetryDelay(failureOrdinal: failures)
+            }
+        }
+    }
+
+    /// The configuration to use for the next claim. A file or profile that changed while the Mac
+    /// waited is adopted. One that is gone or cannot be read now leaves the current one in place.
+    private func reread(
+        _ current: BrewMDMEnrollmentConfiguration
+    ) throws -> BrewMDMEnrollmentConfiguration {
+        guard let latest = try? readConfiguration(), latest != current else { return current }
+        if latest.enrollmentTokenSource == nil { try discardStagedToken() }
+        return latest
+    }
+
+    // The loop keeps one pending capability alive across every bounded retry. Each replacement
+    // claim reads the configuration again, so a token that arrives during the wait is used.
+    private func enroll(
+        configuration initial: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> (EnrollmentResult, BrewMDMEnrollmentConfiguration) {
+        var configuration = initial
+        var isFirstClaim = true
         var hasPresentedLocator = false
         // Consecutive enrolment errors in this run; the run's end resets it.
         var errorFailures = 0
         while true {
             try Task.checkCancellation()
+            if !isFirstClaim { configuration = try reread(configuration) }
+            isFirstClaim = false
+            if let source = configuration.enrollmentTokenSource,
+               let result = try await managedEnrollment(source: source, configuration: configuration, signingKey: signingKey) {
+                return (result, configuration)
+            }
             let pending: any BrewMDMPendingEnrollment
             do {
                 pending = try await enrollmentStarter.begin(
@@ -1193,7 +1296,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     break
                 }
 
-                return result
+                return (result, configuration)
             }
         }
     }
@@ -1285,7 +1388,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private func provePreapproval(_ pending: any BrewMDMPendingEnrollment) async throws -> Bool {
+    private func provePreapproval(
+        _ pending: any BrewMDMPendingEnrollment, maximumAttempts: Int = .max
+    ) async throws -> Bool {
         var retryableFailures = 0
         while true {
             do {
@@ -1300,6 +1405,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     cause: Self.logCause(error)
                 ))
                 retryableFailures += 1
+                guard retryableFailures < maximumAttempts else { return false }
                 try await errorRetryDelay(failureOrdinal: retryableFailures)
             } catch let error as EnrollmentTransportError
                 where error == .preapprovalOutcomeUnknown
@@ -1421,7 +1527,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         if let transportError = error as? EnrollmentTransportError {
             return switch transportError {
             case .invalidInput: .enrollmentInvalidInput
-            case .terminal: .enrollmentTerminal
+            case .terminal, .tokenRefused: .enrollmentTerminal
             case .splitOriginInteractiveClaimNotFound: .enrollmentSplitOriginClaimNotFound
             case .cancelled: .cancelled
             case .retryable(.preapproval): .enrollmentRetryablePreapproval

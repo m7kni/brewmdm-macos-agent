@@ -8,6 +8,9 @@ fail() {
 
 test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
+# The exact action pins the workflows use. Renovate moves them here in the same update.
+checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4
 test -f "$workflow" || fail
 
 # Scope the publisher's hosted-runner exception to this checkout's exact
@@ -80,7 +83,7 @@ jobs:
           EXPECTED_SHA256: ${{ inputs.package_sha256 }}"""
 header, marker, body = Path(sys.argv[1]).read_bytes().partition(b"\n        run: |\n")
 if (header != expected_header or not marker
-        or sha256(body).hexdigest() != "e177649c0d4a771c1330f98e55513cbb04d988fdcf8ea684374c851cedc52757"):
+        or sha256(body).hexdigest() != "3893ce91b03ceebe83003020bf07717acff117b32fa2bec7cd6a3e68d22393d3"):
     sys.exit(1)
 PY
     echo 'publisher workflow policy passed'
@@ -167,8 +170,8 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 1 || fail
-    test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 3 || fail
-    test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
+    test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
     test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
@@ -312,7 +315,11 @@ test "$(grep -Fxc '  cancel-in-progress: ${{ github.event_name == '\''pull_reque
 # The metadata jobs live in pr-metadata.yml now (asserted when the checker runs on that file). Their
 # reusables, their job ids and their results must not reappear here.
 test "$(grep -Ec '^  (ac-evidence|backlog-freeze|zizmor|pr-metadata|pr-metadata-success):' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'rknightion/.github' "$workflow")" -eq 0 || fail
+# The one hub action here is the docs check, pinned by release SHA in the always-run policy job, with
+# no input that downgrades it to a warning.
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Ecx '        uses: rknightion/\.github/\.github/actions/docs-check@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+')" -eq 1 || fail
+test "$(grep -Fc 'rknightion/.github' "$workflow")" -eq 1 || fail
+test "$(grep -Fc 'page-kinds' "$workflow")" -eq 0 || fail
 test "$(grep -Ec 'needs\.(ac-evidence|backlog-freeze|zizmor|pr-metadata)' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
 test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
@@ -405,7 +412,7 @@ test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc ' 
 # job. It runs on an x64 runner, so the image is pinned to its linux/amd64 manifest.
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^    container:')" -eq 0 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74')" -eq 1 || fail
+test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '      SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:a7ccecd008cf59629610e994ab04f889d551b8ccc5a377284119f504fd56bbec')" -eq 1 || fail
 # Pulls stay on the pinned official Swift image digest from Docker Hub.
 linux_neutral_section=$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow")
 recipe_has "$linux_neutral_section" '          swift_image="$SWIFT_IMAGE"'
@@ -421,17 +428,17 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
-test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
+test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 19 || fail
-test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 6 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 20 || fail
+test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 6 || fail
-test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
 # The hosted images carry neither actionlint nor SwiftLint, so both are pinned downloads, installed
 # before the step that runs them.
 actionlint_section=$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow")
@@ -544,13 +551,13 @@ test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
-# The packaging job runs the build-variant check once per variant, after the packaging gate.
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Check the compiled build variant')" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '          for variant in production test; do')" -eq 1 || fail
-test "$(printf '%s\n' "$packaging_section" | grep -Fxc '            BREWMDM_BUILD_VARIANT="$variant" just variant-check')" -eq 1 || fail
-gate_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just packaging-check' | head -n 1 | cut -d: -f1)
-variant_line=$(printf '%s\n' "$packaging_section" | grep -nF 'just variant-check' | head -n 1 | cut -d: -f1)
-test -n "$gate_line" && test -n "$variant_line" && test "$gate_line" -lt "$variant_line" || fail
+# The packaging gate checks the compiled branch of both daemons it builds, so CI builds neither again.
+for compiled in '"$release_artifacts/brewmdmd" production' '"$test_release_artifacts/brewmdmd" test'; do
+  test "$(grep -Fxc "\"\$repo_root/Scripts/check-build-variant-consistency.sh\" \"\$repo_root/Package.swift\" $compiled" "$package_skeleton")" -eq 1 || fail
+done
+# The test-variant build reuses the production build's clones, so a network fault cannot fail it.
+test "$(grep -Fxc '/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc -- '--scratch-path "$test_build_root" --skip-update -c release' "$package_skeleton")" -eq 2 || fail
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail

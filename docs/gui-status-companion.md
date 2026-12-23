@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: operator
+---
+
 # GUI status companion
 
 `BrewMDM.app` is the signed, company-portal style user tool for the Mac on which it runs. It started as a status view and may gain write actions. It renders the closed daemon enrolment state and, while approval is pending, the daemon-provided locator presentation. It is not an Owner console or a second frontend.

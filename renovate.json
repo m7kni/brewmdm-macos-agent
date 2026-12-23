@@ -6,9 +6,35 @@
       "description": "The protocol revision moves only through the three-repository lockstep cut.",
       "matchPackageNames": ["github.com/m7kni/brewmdm-protocol"],
       "enabled": false
+    },
+    {
+      "description": "Workflow policy accepts one Linux runner label per job. Moving it is a deliberate change to the policy and the workflows together, so Renovate does not propose it.",
+      "matchDatasources": ["github-runners"],
+      "matchPackageNames": ["ubuntu"],
+      "enabled": false
     }
   ],
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Both policy scripts assert the exact actions/checkout pin. Bump it in the same PR as the workflows.",
+      "managerFilePatterns": ["/^Scripts/check-(ci|release-workflow)-policy\\.sh$/"],
+      "matchStrings": [
+        "actions/checkout@(?<currentDigest>[0-9a-f]{40})'? # (?<currentValue>v[0-9][0-9.]*)"
+      ],
+      "depNameTemplate": "actions/checkout",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "Both policy scripts assert the exact extractions/setup-just pin. Bump it in the same PR as the workflows.",
+      "managerFilePatterns": ["/^Scripts/check-(ci|release-workflow)-policy\\.sh$/"],
+      "matchStrings": [
+        "extractions/setup-just@(?<currentDigest>[0-9a-f]{40})' # (?<currentValue>v[0-9][0-9.]*)"
+      ],
+      "depNameTemplate": "extractions/setup-just",
+      "datasourceTemplate": "github-tags"
+    },
     {
       "customType": "regex",
       "description": "Scripts/check-release-workflow-policy.sh asserts the exact rknightion/.github action pins the release workflow uses. Bump it in the same PR as the workflows, or every pin bump fails the policy check. The fleet config groups hub pins by depType (action or workflow) and a regex dependency has none, so depTypeTemplate puts this one in the same composite-actions branch as the workflow pins.",
@@ -32,12 +58,22 @@
     },
     {
       "customType": "regex",
-      "description": "Scripts/check-ci-policy.sh asserts the exact Swift container pin of the linux-neutral job. Bump it in the same PR as ci.yml, or the digest update fails the policy check.",
-      "managerFilePatterns": ["/^Scripts/check-ci-policy\\.sh$/"],
+      "description": "The Swift container pin of the linux-neutral job sits in an env value, which no built-in manager reads, and Scripts/check-ci-policy.sh asserts it exactly. Both move in one PR.",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/", "/^Scripts/check-ci-policy\\.sh$/"],
       "matchStrings": [
-        "container: (?<depName>public\\.ecr\\.aws/docker/library/swift):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+        "SWIFT_IMAGE: (?<depName>docker\\.io/library/swift):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Scripts/check-release-workflow-policy.sh asserts the exact tailscale/github-action pin of the release workflow. Bump it in the same PR as the workflow.",
+      "managerFilePatterns": ["/^Scripts/check-release-workflow-policy\\.sh$/"],
+      "matchStrings": [
+        "tailscale/github-action@(?<currentDigest>[0-9a-f]{40})'? # (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "tailscale/github-action",
+      "datasourceTemplate": "github-tags"
     },
     {
       "customType": "regex",

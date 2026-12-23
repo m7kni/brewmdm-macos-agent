@@ -70,6 +70,10 @@ public enum BrewMDMLocalHomebrewOutcome: String, Equatable, Sendable {
   case succeeded
   case refusedByPolicy = "refused-by-policy"
   case refusedByFleetLocalWritesPolicy = "refused-by-fleet-local-writes-policy"
+  /// An upgrade of a formula with no newer version; nothing needed to run.
+  case alreadyCurrent = "already-current"
+  case notInstalled = "not-installed"
+  case refusedByPackageMirror = "refused-by-package-mirror"
   case policyUnavailable = "policy-unavailable"
   case notPermitted = "not-permitted"
   case busy

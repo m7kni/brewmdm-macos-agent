@@ -50,7 +50,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   the committed bytes. Diff `Package.resolved` against `git show HEAD:Package.resolved`.
 - **A rarely dispatched workflow rots silently.** After any dependency-path change, dispatch the manual
   workflows too, or move the resolution into the shared script.
-- **The root helper signs and does nothing else.** No command execution, no Homebrew mutation.
+- **The root helper signs and does nothing else.** No command execution, no Homebrew mutation. Admin scripts
+  will run through a separate root job that is not built yet: `AGENTS.md` "Privilege boundaries" has the ruling.
 - **Never attempt Secure Enclave, with no fallback path and no OS-version branch.** The fallback is
   banned too.
 - **Read-only remote commands run in the daemon's non-root `brewmdm` context,** never the privileged
@@ -70,8 +71,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   concluding a type is absent.
 - Host fence, an allowlist of ssh aliases: the staging host and the lab VMs `macos27` (latest macOS) and
   `macos-dev` (latest developer beta), which are VMPal VMs on the ADE-enrolled Mac. That Mac is the
-  owner's own and hosts the Zoomies signing runners: touch it only with task-local authority naming it,
-  and never destructively. The earlier lab hosts no longer exist.
+  owner's own: touch it only with task-local authority naming it, and never destructively. The earlier
+  lab hosts no longer exist.
 - Never remove a configuration profile or MDM enrolment on the enrolled Mac in an unattended run:
   re-enrolment raises a SecurityAgent prompt that only a human keystroke clears.
 - Restart the daemon (`sudo launchctl kickstart -k system/uk.brewmdm.daemon`) before measuring
@@ -93,7 +94,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - Builds, tests and full-repo lints run in hosted CI only; local load is not a mutex.
 - Every CI job names the GitHub-hosted image that `.github/hosted-ci.md` lists; never add another label.
 - The protected package build holds a single repo-wide concurrency group; never queue two dispatches.
-  The signing pool (the Zoomies runners on the signing Mac, label `brewmdm-signing`) takes one release at a time.
+  Both of its jobs sign on a fresh GitHub-hosted `xcode-27` Mac behind the `release-signing`
+  environment. No self-hosted signing pool remains.
 - One GUI session at a time on the enrolled Mac.
 
 ## Lane brief

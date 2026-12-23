@@ -246,6 +246,17 @@ package final class BrewMDMDaemonLocalHomebrewRunner: BrewMDMDaemonLocalHomebrew
     if exitStatus == EXIT_FAILURE, text == HomebrewContainmentCommandPresentation.fleetLocalWritesRefusalLine + "\n" {
       return .refusedByFleetLocalWritesPolicy
     }
+    // The executor's local answers, each only with its own exit status.
+    switch (text, exitStatus) {
+    case (HomebrewContainmentLocalAnswer.alreadyCurrent.rawValue + "\n", EXIT_SUCCESS):
+      return .alreadyCurrent
+    case (HomebrewContainmentLocalAnswer.notInstalled.rawValue + "\n", EXIT_FAILURE):
+      return .notInstalled
+    case (HomebrewContainmentLocalAnswer.refusedByPackageMirror.rawValue + "\n", EXIT_FAILURE):
+      return .refusedByPackageMirror
+    default:
+      break
+    }
     guard let line = text?.split(separator: "\n", omittingEmptySubsequences: false).first,
       let outcome = HomebrewContainmentOutcomeV1(rawValue: String(line))
     else {

@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Enrollment transport
 
 `BrewMDMEnrollmentTransport` implements device enrolment by an enrolment token
@@ -82,15 +87,19 @@ failure or success drops retained claim/proof/idempotency material.
 ## HTTP and secret custody
 
 Only a bare HTTPS origin is accepted.
-[`URLSessionEnrollmentHTTPTransport`](../Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
+[`URLSessionEnrollmentHTTPTransport`](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
 constructs the fixed claim, challenge and completion paths. For
 [managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon
 uses the enrolment token only in claim initiation. A token for one Mac and a
 token for many use the same path. The device signs the key-possession proof and
 the enrolment commitment as usual, and the agent verifies no signed server
 response before the claim. The daemon keeps no enrolment state on disk until the
-Mac is bound. A failed attempt falls back to a new interactive claim, never to
-an approved session.
+Mac is bound. The daemon repeats a claim, proof or completion that got no clear
+answer, a bounded number of times. The server answers a repeated claim with the
+one it already made, and accepts the same proof again for a token claim. Only the
+server's own refusal message counts as a refusal of the token. After a refusal, or
+when the retries run out, the daemon falls back to a new interactive claim, never
+to an approved session.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads

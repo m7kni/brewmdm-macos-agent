@@ -29,10 +29,11 @@ LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail "$LINENO"
 
 protocol_revision='750613f8d41bec6b3d9b46e67cb233260fa8bfe8'
 core_revision='6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
-checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+checkout_pin='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
+checkout_action=${checkout_pin% #*}
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
 bao_action='rknightion/.github/.github/actions/bao-secret@81621dda098024bcc3b8ef6045fe8117327520ba' # v1.58.0
-just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
+just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4
 
 trigger_count=$(
     /usr/bin/awk '
@@ -186,8 +187,8 @@ read_expected <<'EOF'
           sudo killall -HUP mDNSResponder
 EOF
 join_expected=$expected
-tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c' # v4.4.0
-test "$(grep -Fc "uses: $tailscale_action # v4.4.0" "$workflow")" -eq 2 || fail "$LINENO"
+tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0'
+test "$(grep -Fc "uses: $tailscale_action" "$workflow")" -eq 2 || fail "$LINENO"
 package_join=$(/usr/bin/awk '
     /^  package:$/ { job = 1; next }
     job && /^  [^ #]/ { exit }
@@ -221,7 +222,7 @@ read_expected <<EOF
 $join_expected
 
       - name: Check out repository for profile check
-        uses: $checkout_action # v7.0.1
+        uses: $checkout_pin
         with:
           persist-credentials: false
       - name: Check public identity and profile

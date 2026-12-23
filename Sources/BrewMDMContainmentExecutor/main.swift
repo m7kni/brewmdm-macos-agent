@@ -184,13 +184,16 @@ enum BrewMDMContainmentExecutorMain {
             mirrorAdmission: mirrorGuard
         ).run(commandArguments: commandArguments, executionID: UUID())
         // Recording is deliberately after the containment execution and is
-        // best-effort. Its failure cannot alter the brew mutation result.
-        BrewCommandTelemetryRecorder(
-            directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
-        ).recordContainmentInvocation(
-            commandArguments: commandArguments,
-            outcome: result.outcome
-        )
+        // best-effort. Its failure cannot alter the brew mutation result. An
+        // upgrade with nothing to upgrade ran nothing and records nothing.
+        if result.localAnswer != .alreadyCurrent, result.localAnswer != .notInstalled {
+            BrewCommandTelemetryRecorder(
+                directory: URL(fileURLWithPath: "/private/var/db/brewmdm", isDirectory: true)
+            ).recordContainmentInvocation(
+                commandArguments: commandArguments,
+                outcome: result.outcome
+            )
+        }
         let command = commandArguments.first.flatMap { BrewMDMEndpointLogLocalCommand(rawValue: $0) }
         return localPresentation(result, command: command, logger: logger)
     }
@@ -311,7 +314,8 @@ enum BrewMDMContainmentExecutorMain {
         guard !result.reportDeliveryPending else { return .reportPending }
         // A fleet refusal has no denied target. An empty upgrade has no execution.
         if result.localWritesDenied { return .denied }
-        if noTargets { return .completed }
+        if noTargets || result.localAnswer == .alreadyCurrent { return .completed }
+        if result.localAnswer == .notInstalled { return .operationFailedClosed }
         switch result.outcome {
         case .policyUnavailableOrCorrupt:
             return .policyUnavailableOrCorrupt

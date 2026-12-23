@@ -34,6 +34,12 @@ struct BrewMDMDaemonLocalHomebrewRunnerTests {
         #expect(outcome("fleet-local-homebrew-writes-denied\n", EXIT_FAILURE) == .refusedByFleetLocalWritesPolicy)
         #expect(outcome("fleet-local-homebrew-writes-denied\n", EXIT_SUCCESS) == .failed)
         #expect(outcome("policy-unavailable-or-corrupt\n", 1) == .policyUnavailable)
+        #expect(outcome("formula-already-current\n", EXIT_SUCCESS) == .alreadyCurrent)
+        #expect(outcome("formula-not-installed\n", EXIT_FAILURE) == .notInstalled)
+        #expect(outcome("package-mirror-refused\n", EXIT_FAILURE) == .refusedByPackageMirror)
+        // A local answer with the wrong status is not believed.
+        #expect(outcome("formula-already-current\n", EXIT_FAILURE) == .failed)
+        #expect(outcome("formula-not-installed\n", EXIT_SUCCESS) == .failed)
         for failed in ["execution-failed-contained", "containment-breach", "containment-unknown", "pre-state-changed"] {
             #expect(outcome(failed + "\n", 1) == .failed)
         }

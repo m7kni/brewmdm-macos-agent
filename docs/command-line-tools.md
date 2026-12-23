@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: operator
+---
+
 # Command Line Tools
 
 In the companion, open Diagnostics and choose **Check this Mac** under Command Line Tools.
