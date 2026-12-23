@@ -16,7 +16,8 @@ enum ScriptRunnerResetReport: Equatable, Sendable {
             "Removed the server key. There was no history of script runs."
         case .historyRemoved:
             "Removed the server key and the history of script runs. Finished results stay. "
-                + "A script whose result the server does not have may run again."
+                + "Scripts that repeat run again at the next check. "
+                + "Any other script may run again if the server does not have its result."
         case .unusableHistoryRemoved:
             "Removed the server key and a history of script runs that could not be used. Finished results stay. "
                 + "This Mac no longer knows what it ran, so scripts may run again. "
