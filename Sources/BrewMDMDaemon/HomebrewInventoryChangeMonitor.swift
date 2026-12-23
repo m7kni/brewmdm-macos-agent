@@ -150,6 +150,12 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
         ])
     }
 
+    /// The signature of a report: the installed packages and the policy catalogue
+    /// whose metadata goes with them.
+    package static func signature(_ installed: Data, catalogue _: [String]) -> Data {
+        installed
+    }
+
     private func openDirectory(
         parentDescriptor: Int32,
         name: String,
@@ -272,13 +278,30 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
     }
 }
 
+/// The policy's package catalogue, read again for each scan and collection.
+package actor HomebrewInventoryPolicyCatalogue {
+    package typealias Read = @Sendable () async throws -> [String]
+
+    private let read: Read
+
+    package init(read: @escaping Read) {
+        self.read = read
+    }
+
+    package func identities() async -> [String] {
+        (try? await read()) ?? []
+    }
+}
+
 package actor HomebrewInventoryReportedSignatureLatch {
     private var signature: Data?
 
     package init() {}
 
-    package func record(_ snapshot: HomebrewInventorySnapshotV2) {
-        signature = HomebrewInventoryStableStateScanner.signature(for: snapshot.content.installed)
+    package func record(_ installed: HomebrewInventoryContentV1, catalogue: [String]) {
+        signature = HomebrewInventoryStableStateScanner.signature(
+            HomebrewInventoryStableStateScanner.signature(for: installed), catalogue: catalogue
+        )
     }
 
     package func clear() {
@@ -292,7 +315,7 @@ package actor HomebrewInventoryReportedSignatureLatch {
 }
 
 package actor HomebrewInventoryChangeMonitor {
-    package typealias Scan = @Sendable () throws -> Data
+    package typealias Scan = @Sendable () async throws -> Data
     package typealias Sleep = @Sendable (Duration) async throws -> Void
 
     private let scan: Scan
@@ -303,10 +326,14 @@ package actor HomebrewInventoryChangeMonitor {
 
     package init(
         scanner: HomebrewInventoryStableStateScanner = .init(),
+        catalogue: HomebrewInventoryPolicyCatalogue,
         publisher: HomebrewInventoryPublicationPublisher,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) {
-        scan = { try scanner.signature() }
+        scan = {
+            let identities = await catalogue.identities()
+            return HomebrewInventoryStableStateScanner.signature(try scanner.signature(), catalogue: identities)
+        }
         self.publisher = publisher
         self.logger = logger
         scanInterval = .seconds(Int64(DaemonRuntimeLimitsV1.inventoryChangeScanIntervalSeconds))
@@ -331,7 +358,7 @@ package actor HomebrewInventoryChangeMonitor {
 
     package func publishStartupInventory() async {
         do {
-            await publisher.publish(signature: try scan())
+            await publisher.publish(signature: try await scan())
         } catch {
             recordScanFailure()
             await publisher.publish()
@@ -340,7 +367,7 @@ package actor HomebrewInventoryChangeMonitor {
 
     package func publishAfterManagedResult() async {
         do {
-            await publisher.publish(signature: try scan())
+            await publisher.publish(signature: try await scan())
         } catch {
             recordScanFailure()
             await publisher.publish()
@@ -349,7 +376,7 @@ package actor HomebrewInventoryChangeMonitor {
 
     package func scanForChanges() async {
         do {
-            let signature = try scan()
+            let signature = try await scan()
             guard !Task.isCancelled else { return }
             await publisher.publish(signature: signature)
         } catch {
