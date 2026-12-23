@@ -63,20 +63,6 @@ above describes the whole runtime.
 - While the server offers signed script work, the daemon runs no script from the policy. A server
   without that route keeps the behaviour above.
 
-## What a Python script needs
-
-Both ways to run a script follow these rules.
-
-- The Mac needs Apple's Command Line Tools, installed in `/Library/Developer/CommandLineTools`. The
-  `python3` from Homebrew or from inside Xcode is never used, and nothing installs the tools for the
-  script. Without them the result is `interpreter-unavailable`.
-- Python starts with `-I`. It ignores `PYTHON` variables and packages that a person installed for
-  themselves. It can load packages that an administrator installed for everyone.
-- The root script job adds one condition: only root may be able to change the interpreter and those
-  packages. Otherwise it reports `interpreter-unavailable` too.
-
-Use `zsh` or `bash` for a script that must run on every Mac.
-
 ## Authority
 
 - The script body, its interpreter, its schedule and, for an attribute, its
@@ -85,6 +71,8 @@ Use `zsh` or `bash` for a script that must run on every Mac.
   verified policy.
 - The interpreter is one of a fixed set: `zsh`, `bash` or `python3`. The policy
   names one of them. It cannot name another executable, path or argument list.
+  Python needs the Command Line Tools: see
+  [what a Python script needs](command-line-tools.md#what-a-python-script-needs).
 - A script runs on a schedule or once, as its policy says. An attribute
   assignment always recurs. An administrator `run-now` or `retry` runs once.
 - Each entry carries an exclusive `expiresAt`, at most a day after the
