@@ -1681,10 +1681,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
             let value = try await send()
             journal.refusals.delivered()
             return value
-        } catch HomebrewRemoteOperationClientError.refused {
-            guard journal.refusals.refused(attempt, at: now()) else {
-                throw HomebrewRemoteOperationClientError.refused
-            }
+        } catch let error as HomebrewRemoteOperationClientError
+            where error == .refused || error == .unauthorized {
+            guard journal.refusals.refused(attempt, at: now()) else { throw error }
+            // A 401 gives nothing up while the server refuses new sessions.
+            if error == .unauthorized { try await client.confirmSession() }
+            journal.refusals.giveUp(attempt)
             return nil
         }
     }

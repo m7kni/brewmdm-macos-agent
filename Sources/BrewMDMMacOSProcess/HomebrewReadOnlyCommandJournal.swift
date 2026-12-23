@@ -395,7 +395,9 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
             do {
                 return try await deliver(envelope)
             } catch HomebrewRemoteOperationClientError.refused {
-                return journal.refusals.refused(attempt, at: now())
+                guard journal.refusals.refused(attempt, at: now()) else { return false }
+                journal.refusals.giveUp(attempt)
+                return true
             }
         } catch { return false }
     }

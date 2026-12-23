@@ -698,7 +698,8 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
             result: { try await operationRequest($0, kind: .result) },
             commandResult: { try await operationRequest($0, kind: .commandResult) },
             failure: { try await operationRequest($0, kind: .failure) },
-            commandFailure: { try await operationRequest($0, kind: .commandFailure) }
+            commandFailure: { try await operationRequest($0, kind: .commandFailure) },
+            confirmSession: { try await confirmSession() }
         )
     }
 
@@ -846,7 +847,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         return receipt
     }
 
-    private func authenticatedRequest<Result: Sendable>(
+    func authenticatedRequest<Result: Sendable>(
         _ request: @escaping @Sendable (
             URLSessionAgentHTTPTransport,
             DeviceSessionCredential

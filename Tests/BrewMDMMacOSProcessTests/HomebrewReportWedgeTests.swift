@@ -117,6 +117,52 @@ struct HomebrewReportWedgeTests {
         #expect(try await client.receiveNextOffer(skippingCommand: { $0 == command }) == nil)
     }
 
+    @Test("a given-up attempt that never ran is not run when it is offered again")
+    func givenUpAttemptIsNeverRun() throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+        fixture.journal.refusals.giveUp(fixture.offer.deliveryAttemptId)
+
+        #expect(try fixture.committer.recoverOperation() == nil)
+        #expect(throws: HomebrewRemoteOperationJournalError.conflict) {
+            try fixture.committer.persistReceivedOffer(fixture.offer)
+        }
+    }
+
+    @Test("a 401 gives a package report up only once a new session is answered", arguments: [false, true])
+    func unauthorizedNeedsAnAnsweredPoll(pollAnswered: Bool) async throws {
+        let fixture = try JournalFixture()
+        try fixture.persistReceived()
+        try await fixture.committer.persistPrelaunchFailure(
+            fixture.prelaunchFailure(.policyChanged))
+        let clock = WedgeClock()
+        let committer = HomebrewRemoteOperationJournalCommitter(
+            journal: fixture.journal,
+            client: HomebrewRemoteOperationClient(
+                ports: HomebrewRemoteOperationHTTPPorts(
+                    receiveOffer: { nil }, acknowledge: { _ in Data() }, start: { _ in Data() },
+                    outputChunk: { _ in Data() }, result: { _ in Data() },
+                    failure: { _ in throw HomebrewRemoteOperationClientError.unauthorized },
+                    confirmSession: {
+                        if !pollAnswered { throw HomebrewRemoteOperationClientError.deliveryFailed }
+                    }
+                ),
+                now: { 100 }, wait: { _ in }
+            ),
+            now: { clock.now }
+        )
+
+        var givenUp = false
+        for _ in 0 ..< 10 where !givenUp {
+            do {
+                try await committer.deliverPendingFailure()
+                givenUp = true
+            } catch { clock.advance(120) }
+        }
+
+        #expect(givenUp == pollAnswered)
+    }
+
     @Test("a package failure report the server keeps refusing no longer blocks recovery")
     func refusedPackageReportIsGivenUp() async throws {
         let fixture = try JournalFixture()

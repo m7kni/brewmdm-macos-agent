@@ -27,6 +27,23 @@ struct HomebrewRemoteOperationWorkerTests {
         #expect(values == ["command"])
     }
 
+    @Test("a command whose report was given up does not hide the mutation poll")
+    func givenUpCommandLetsTheMutationPollRun() async throws {
+        let command = try workerCommandOffer()
+        let fixture = try WorkerFixture(poll: { nil }, commandPoll: { command })
+        let events = WorkerEvents()
+        let worker = fixture.worker(
+            runner: WorkerRunner(journal: nil, events: events, disposition: .terminalReplay),
+            commandWorker: WorkerCommandRunner(events: events, givenUp: true)
+        )
+
+        let outcome = await worker.runCycle()
+
+        #expect(outcome == .immediateRepoll)
+        #expect(await fixture.events.values == ["receive"])
+        #expect(await events.values.isEmpty)
+    }
+
     @Test("a stalled telemetry delivery cannot delay or alter a read-only command invocation")
     func stalledTelemetryDoesNotBlockCommandInvocation() async throws {
         let command = try workerCommandOffer()
@@ -577,6 +594,9 @@ private struct WorkerRunner: HomebrewRemoteOperationWorkerRunning {
 
 private struct WorkerCommandRunner: HomebrewRemoteCommandWorkerRunning {
     let events: WorkerEvents?
+    var givenUp = false
+
+    func hasGivenUp(_: CommandOfferV1) -> Bool { givenUp }
 
     func drain() async -> Bool { true }
 
