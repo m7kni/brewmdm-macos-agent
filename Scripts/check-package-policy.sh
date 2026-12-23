@@ -29,7 +29,7 @@ fi
 
 revision='2c229e277424f75802a684d62b80cc93edaac518'
 url='https://github.com/m7kni/brewmdm-protocol.git'
-core_revision='7cd7b9125a0dfcb456a34bad39541af57e84ecef'
+core_revision='accb7da41d4c2e5ccf29e7e7a544ae586305974f'
 core_tag='v0.1.37'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
 

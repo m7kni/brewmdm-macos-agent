@@ -124,9 +124,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: 7cd7b9125a0dfcb456a34bad39541af57e84ecef
+          ref: accb7da41d4c2e5ccf29e7e7a544ae586305974f
           fetch-depth: 0
-          path: .private-dependencies/agent-core-7cd7b9125a0dfcb456a34bad39541af57e84ecef
+          path: .private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
@@ -140,11 +140,11 @@ jobs:
               --original "$origin" \
               --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518"
           done
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-7cd7b9125a0dfcb456a34bad39541af57e84ecef" rev-parse HEAD)" = \
-            '7cd7b9125a0dfcb456a34bad39541af57e84ecef'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f" rev-parse HEAD)" = \
+            'accb7da41d4c2e5ccf29e7e7a544ae586305974f'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-7cd7b9125a0dfcb456a34bad39541af57e84ecef"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f"
 
       # A hosted runner is discarded after its job, so no build product crosses jobs.
       - name: Resolve SwiftPM scratch path
