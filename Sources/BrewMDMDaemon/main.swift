@@ -493,6 +493,11 @@ let daemonRuntime = Task {
           }
           if policyAssigned { try? await presentAcceptedPolicy() }
         }
+        // Read for each scan and collection: the first policy can arrive after startup.
+        let policyCatalogue = HomebrewInventoryPolicyCatalogue {
+          try await PolicyTrustManager(store: policyStore)
+            .enforcementContext(authority: authority).catalogueFormulaIdentities
+        }
         let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
         let dependencyEdgeBuffer = HomebrewDependencyEdgePublicationBuffer()
         let dependencyEdgeCollector = HomebrewDependencyEdgeCollector(
@@ -515,21 +520,19 @@ let daemonRuntime = Task {
         )
         let inventoryReporter = HomebrewInventoryReportClient(
           collect: {
+            let catalogue = await policyCatalogue.identities()
             let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
               logger: endpointLogger
             ).collect {
-              // Read for each collection: the first policy can arrive after startup.
-              let policy = try? await PolicyTrustManager(store: policyStore)
-                .enforcementContext(authority: authority)
-              return try await inventoryCollector.collect(
+              try await inventoryCollector.collect(
                 agentVersion: agentVersion,
-                catalogueFormulaIdentities: policy?.catalogueFormulaIdentities ?? []
+                catalogueFormulaIdentities: catalogue
               )
             }
             try statusStore.recordInstalledVersions(
               brewMDMDaemonInstalledVersionProjection(snapshot.content.installed) ?? []
             )
-            await reportedSignatureLatch.record(snapshot)
+            await reportedSignatureLatch.record(snapshot.content.installed, catalogue: catalogue)
             await dependencyEdgeBuffer.record(snapshot)
             return snapshot
           },
@@ -542,6 +545,7 @@ let daemonRuntime = Task {
           transport: transport
         )
         return (
+          policyCatalogue,
           reportedSignatureLatch,
           dependencyEdgeBuffer,
           inventoryReporter,
@@ -569,6 +573,7 @@ let daemonRuntime = Task {
   )
   guard let startup else { return }
   let (
+    policyCatalogue,
     reportedSignatureLatch,
     _,
     inventoryReporter,
@@ -593,6 +598,7 @@ let daemonRuntime = Task {
     now: currentUnixSeconds
   )
   let inventoryChangeMonitor = HomebrewInventoryChangeMonitor(
+    catalogue: policyCatalogue,
     publisher: inventoryPublisher,
     logger: endpointLogger
   )
