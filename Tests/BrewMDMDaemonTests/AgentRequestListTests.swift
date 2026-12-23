@@ -398,7 +398,7 @@ struct AgentRequestSender: Sendable {
         "patcher-progress-receipt": {
             _ = try await $0.agent.patcherProgressObservationReceipt(body: $1.data, credential: $0.session)
         },
-        "patcher-progress-receipt-v1": {
+        "patcher-progress-v1": {
             _ = try await $0.agent.patcherProgressObservationReceipt(body: $1.data, credential: $0.session)
         },
         "definition-file-scope": {

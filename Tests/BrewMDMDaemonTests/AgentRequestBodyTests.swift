@@ -128,7 +128,7 @@ enum AgentRequestReports {
         },
         "pending-app-receipt": appObservation,
         "patcher-progress-receipt": appObservation,
-        "patcher-progress-receipt-v1": { sender, entry in
+        "patcher-progress-v1": { sender, entry in
             AgentRequestStub.answer(entry.path, status: 400) { _ in [:] }
             try await appObservation(sender, entry)
         },

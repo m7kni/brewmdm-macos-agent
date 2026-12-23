@@ -220,7 +220,7 @@
       "success": [204]
     },
     {
-      "name": "patcher-progress-receipt-v1",
+      "name": "patcher-progress-v1",
       "agents": ["macos"],
       "method": "POST",
       "path": "/agent/v1/app-reporting/patcher-progress",
