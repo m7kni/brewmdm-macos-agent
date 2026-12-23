@@ -32,9 +32,37 @@ struct ScriptWorkCourierTests {
     server.answer { $0.workBody = Data("second".utf8) }
     _ = await server.courier().exchange()
     #expect(server.storedWork() == Data("second".utf8))
-    server.answer { $0.work = 204 }
+  }
+
+  @Test("an answer that says nothing about the work leaves it alone", arguments: [0, 401, 422, 429, 500, 503])
+  func keepsWorkWithoutAnAnswer(status: Int) async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = 200; $0.workBody = Data("work".utf8) }
     _ = await server.courier().exchange()
-    #expect(server.storedWork() == Data("second".utf8))
+    server.answer { $0.work = status }
+    #expect(await server.courier().exchange() == false)
+    #expect(server.storedWork() == Data("work".utf8))
+  }
+
+  @Test("stored work goes when the server has none for this Mac, and results do not")
+  func dropsWorkTheServerNoLongerOffers() async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = 200; $0.workBody = Data("work".utf8) }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() == Data("work".utf8))
+
+    try server.placeResult("0000000000001.single.a.json")
+    server.answer { $0.work = 204; $0.runs = [503] }
+    #expect(await server.courier().exchange() == false)
+    #expect(server.storedWork() == nil)
+    // The result that did not get through is sent again, with no work left on the Mac.
+    #expect(await server.courier().exchange() == false)
+    #expect(server.seen.runs == ["0000000000001.single.a.json", "0000000000001.single.a.json"])
+
+    // The same work can come back.
+    server.answer { $0.work = 200 }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() == Data("work".utf8))
   }
 
   @Test("the runner's status is sent when it changes, and tells the server what was accepted")

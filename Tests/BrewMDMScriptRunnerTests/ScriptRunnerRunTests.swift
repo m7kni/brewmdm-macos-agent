@@ -164,6 +164,26 @@ struct ScriptRunnerRunTests {
         #expect(try await mac.run(first, second, from: server).map(\.scriptId) == [first.scriptId, second.scriptId])
     }
 
+    @Test("work that goes away while a script runs starts nothing more, and nothing twice when it is back")
+    func removedWorkStartsNothingMore() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.advance(milliseconds: 1_000)
+        let first = mac.entry(body: "rm '\(mac.workFile)'; echo done")
+        let second = mac.entry(script: Self.otherScript)
+        let work = try mac.document([first, second], from: server)
+        try mac.deliver(work)
+        try await mac.pass()
+        // The script that had begun ran to its end, and its result is kept.
+        #expect(try mac.results().map(\.scriptId) == [first.scriptId])
+        #expect(try mac.results().map(\.stdout) == ["done\n"])
+        #expect(try mac.status().lastRefusal == nil)
+
+        // The same document again: only the script that had not begun starts.
+        try mac.deliver(work)
+        try await mac.pass()
+        #expect(try mac.results().map(\.scriptId).sorted() == [first.scriptId, second.scriptId])
+    }
+
     // MARK: - With what
 
     @Test("only programs that root alone can change may run a script")
