@@ -9,6 +9,7 @@ public enum BrewMDMExecutableContract {
     public static let daemonBundleIdentifier = "\(identifierPrefix).daemon"
     public static let cliBundleIdentifier = "\(identifierPrefix).cli"
     public static let appBundleIdentifier = "\(identifierPrefix).app"
+    public static let scriptRunnerBundleIdentifier = "\(identifierPrefix).script-runner"
 }
 
 public struct BrewMDMSelfSigningInfo: Equatable, Sendable {

@@ -15,7 +15,11 @@ public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
     public let machServiceName: BrewMDMRootHelperMachServiceName
     public let clientIdentity: BrewMDMCodeSigningIdentity
     public let deviceIdentityMachServiceName: BrewMDMRootHelperDeviceIdentityMachServiceName
+    /// Every program that may connect. Which of them may connect as which user is below.
     public let deviceIdentityClientIdentities: BrewMDMCodeSigningIdentitySet
+    public let serviceAccountClientIdentities: BrewMDMCodeSigningIdentitySet
+    /// The script runner, the only program that may connect as root. It may only read the public key.
+    public let rootClientIdentity: BrewMDMCodeSigningIdentity
 
     public static func make(
         signingInfo: any BrewMDMSelfSigningInfoProviding,
@@ -42,7 +46,19 @@ public struct BrewMDMRootHelperLaunchConfiguration: Sendable {
                 bundleIdentifiers: [
                     BrewMDMExecutableContract.daemonBundleIdentifier,
                     BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+                    BrewMDMExecutableContract.scriptRunnerBundleIdentifier,
                 ]
+            ),
+            serviceAccountClientIdentities: BrewMDMCodeSigningIdentitySet(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifiers: [
+                    BrewMDMExecutableContract.daemonBundleIdentifier,
+                    BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+                ]
+            ),
+            rootClientIdentity: BrewMDMCodeSigningIdentity(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifier: BrewMDMExecutableContract.scriptRunnerBundleIdentifier
             )
         )
     }
@@ -142,6 +158,8 @@ enum BrewMDMRootHelperMain {
             let deviceIdentityListener = BrewMDMRootHelperListener(
                 machServiceName: configuration.deviceIdentityMachServiceName,
                 clientIdentities: configuration.deviceIdentityClientIdentities,
+                serviceAccountIdentities: configuration.serviceAccountClientIdentities,
+                rootIdentity: configuration.rootClientIdentity,
                 expectedUserIdentifier: account.userIdentifier,
                 expectedGroupIdentifier: account.groupIdentifier
             ) { peer in

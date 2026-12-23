@@ -1,0 +1,310 @@
+import BrewMDMProtocol
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+@testable import BrewMDMScriptRunner
+
+private typealias V = ScriptWorkVocabularyV1
+
+@Suite("script runner trust")
+struct ScriptRunnerTrustTests {
+    @Test("the server's key comes once over TLS from the administrator's address")
+    func firstTrustIsFetchedOnce() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(mac.requests.withLock { $0 } == [server.address])
+    }
+
+    @Test("an answer that names another address makes no record")
+    func answerForAnotherAddressIsRefused() async throws {
+        let mac = try ScriptRunnerFixture()
+        mac.managedAddress.withLock { $0 = "https://mdm.example.test" }
+        mac.served.withLock { $0 = FixtureServer(address: "https://other.example.test").root }
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(!FileManager.default.fileExists(atPath: mac.stateDirectory + "/trust.v1.json"))
+    }
+
+    @Test("with no address there is no trust, and a record outlives its address")
+    func missingAddress() async throws {
+        let mac = try ScriptRunnerFixture()
+        #expect(try await mac.pass().trustState == V.trustStateServerAddressMissing)
+        mac.trust(FixtureServer())
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+        mac.managedAddress.withLock { $0 = nil }
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+    }
+
+    @Test("another address makes a new record and a new history")
+    func changedAddressStartsAgain() async throws {
+        let mac = try ScriptRunnerFixture()
+        let first = FixtureServer()
+        mac.trust(first)
+        try mac.deliver(mac.document(from: first, issuedAt: mac.now + 60_000))
+        try await mac.pass()
+        #expect(try mac.history().issuedAtFloor == mac.now + 60_000)
+
+        // The same instance, so only the changed address can be the reason for the new history.
+        let second = FixtureServer(address: "https://new.example.test")
+        mac.trust(second)
+        mac.advance(milliseconds: 1_000)
+        try await mac.pass()
+        #expect(try mac.history().issuedAtFloor == mac.now)
+        try mac.deliver(mac.document(from: first, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+    }
+
+    @Test("the same address with another key is refused and never pinned again")
+    func sameAddressWithAnotherKeyIsRefused() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        try await mac.pass()
+        let other = FixtureServer(epoch: server.epoch)
+        mac.trust(other)
+        try mac.deliver(mac.document(from: other, issuedAt: mac.now + 1_000))
+        let status = try await mac.pass()
+        #expect(status.trustState == V.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == V.refusalSignatureInvalid)
+        #expect(mac.requests.withLock { $0.count } == 1)
+    }
+
+    @Test("a pin is the first trust and asks no server")
+    func pinIsFirstTrustWithoutNetwork() async throws {
+        for place in ["profile", "file"] {
+            let mac = try ScriptRunnerFixture()
+            let server = FixtureServer()
+            if place == "profile" {
+                mac.managedPin.withLock { $0 = ScriptRunnerPin.classify(server.pin, forced: true) }
+            } else {
+                try mac.place(JSONSerialization.data(withJSONObject: server.pin), at: mac.path + "/policy-trust.v1.json")
+            }
+            try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+            let status = try await mac.pass()
+            #expect(status.trustState == V.trustStateReady)
+            #expect(status.lastRefusal == nil)
+            #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
+            #expect(mac.requests.withLock { $0.isEmpty })
+        }
+    }
+
+    @Test("a changed pin counts at once, and work under the old key is refused")
+    func pinChangeRefusesOldWork() async throws {
+        let mac = try ScriptRunnerFixture()
+        let old = FixtureServer()
+        let new = old.rotated()
+        mac.managedPin.withLock { $0 = .pin(old.root) }
+        try mac.deliver(mac.document(from: old, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().lastRefusal == nil)
+
+        mac.managedPin.withLock { $0 = .pin(new.root) }
+        try mac.deliver(mac.document(from: old, issuedAt: mac.now + 2_000))
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
+
+        try mac.deliver(mac.document(from: new, issuedAt: mac.now + 2_000))
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+    }
+
+    @Test("the history survives a key change for the same instance, and not one for another")
+    func historySurvivesKeyChange() async throws {
+        let mac = try ScriptRunnerFixture()
+        let old = FixtureServer()
+        mac.managedPin.withLock { $0 = .pin(old.root) }
+        try mac.deliver(mac.document(from: old, issuedAt: mac.now + 60_000))
+        try await mac.pass()
+        mac.managedPin.withLock { $0 = .pin(old.rotated().root) }
+        try await mac.pass()
+        #expect(try mac.history().issuedAtFloor == mac.now + 60_000)
+
+        mac.managedPin.withLock { $0 = .pin(FixtureServer(instanceID: "10000000-0000-4000-8000-000000000002").root) }
+        try await mac.pass()
+        #expect(try mac.history().issuedAtFloor == mac.now)
+    }
+
+    @Test("a runner with no work follows a pin")
+    func runnerWithNoWorkMoves() async throws {
+        let mac = try ScriptRunnerFixture()
+        let old = FixtureServer()
+        let new = old.rotated()
+        mac.managedPin.withLock { $0 = .pin(old.root) }
+        try await mac.pass()
+        mac.managedPin.withLock { $0 = .pin(new.root) }
+        try await mac.pass()
+        let record = try JSONDecoder().decode(
+            ScriptRunnerTrustRecord.self,
+            from: Data(contentsOf: URL(fileURLWithPath: mac.stateDirectory + "/trust.v1.json"))
+        )
+        #expect(record.root == new.root)
+    }
+
+    @Test("a runner that was off while the old key was retired still moves by pin")
+    func runnerMovesAfterOldKeyRetired() async throws {
+        let mac = try ScriptRunnerFixture()
+        let first = FixtureServer()
+        mac.trust(first)
+        try await mac.pass()
+        let third = first.rotated().rotated()
+        mac.served.withLock { $0 = nil }
+        mac.managedPin.withLock { $0 = .pin(third.root) }
+        try mac.deliver(mac.document(from: third, issuedAt: mac.now + 1_000))
+        let status = try await mac.pass()
+        #expect(status.trustState == V.trustStateReady)
+        #expect(status.lastRefusal == nil)
+    }
+
+    @Test("TLS alone never changes the key, and the runner keeps its key when a pin goes")
+    func changeNeedsMoreThanTLS() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        mac.managedPin.withLock { $0 = .pin(server.root) }
+        try await mac.pass()
+        mac.managedPin.withLock { $0 = .absent }
+        mac.trust(server.rotated())
+        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(mac.requests.withLock { $0.isEmpty })
+    }
+
+    @Test("a pin that cannot be used blocks work and does not fall back", arguments: [
+        "missing entry", "extra entry", "key", "address", "epoch as text", "epoch as boolean", "not a dictionary",
+    ])
+    func badPinDoesNotFallBack(fault: String) async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        try await mac.pass()
+        var pin = server.pin
+        switch fault {
+        case "missing entry": pin["origin"] = nil
+        case "extra entry": pin["note"] = "x"
+        case "key": pin["publicKey"] = "AAAA"
+        case "address": pin["origin"] = "http://mdm.example.test"
+        case "epoch as text": pin["keyEpoch"] = "1"
+        case "epoch as boolean": pin["keyEpoch"] = true
+        default: break
+        }
+        let value: Any = fault == "not a dictionary" ? "pin" : pin
+        mac.managedPin.withLock { $0 = ScriptRunnerPin.classify(value, forced: true) }
+        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+        let status = try await mac.pass()
+        #expect(status.trustState == V.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == V.refusalMalformed)
+        #expect(try mac.history().issuedAtFloor == ScriptRunnerFixture.start)
+    }
+
+    @Test("a preference that is not forced is no pin")
+    func ordinaryPreferenceIsIgnored() {
+        #expect(ScriptRunnerPin.classify(FixtureServer().pin, forced: false) == .absent)
+    }
+
+    @Test("a profile wins over the recovery file")
+    func profileWinsOverFile() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        let other = FixtureServer(epoch: 2)
+        mac.managedPin.withLock { $0 = .pin(server.root) }
+        try mac.place(JSONSerialization.data(withJSONObject: other.pin), at: mac.path + "/policy-trust.v1.json")
+        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+    }
+
+    @Test("a recovery file that others could have written is refused", arguments: [0o666, 0o664, 0o600])
+    func unsafePinFileIsRefused(mode: Int) async throws {
+        let mac = try ScriptRunnerFixture()
+        try mac.place(
+            JSONSerialization.data(withJSONObject: FixtureServer().pin), at: mac.path + "/policy-trust.v1.json", mode: mode
+        )
+        #expect(try await mac.pass().lastRefusal == V.refusalMalformed)
+    }
+
+    @Test("a recovery file owned by another account is refused")
+    func pinFileOfAnotherOwnerIsRefused() throws {
+        let mac = try ScriptRunnerFixture()
+        let path = mac.path + "/policy-trust.v1.json"
+        try mac.place(JSONSerialization.data(withJSONObject: FixtureServer().pin), at: path)
+        let stranger = ScriptRunnerOwner(userID: geteuid() + 1, groupID: getegid())
+        #expect(ScriptRunnerPin.file(path: path, owner: stranger) == .malformed)
+        #expect(ScriptRunnerPin.file(path: path, owner: ScriptRunnerFixture.owner) != .malformed)
+    }
+
+    @Test("a key that the daemon stored changes nothing")
+    func runnerIgnoresDaemonTrust() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        let forger = FixtureServer(epoch: server.epoch)
+        mac.trust(server)
+        // Beside the work file, where the service account can write whatever it likes.
+        for name in ["policy-trust-state.v2", "trust.v1.json"] {
+            try mac.place(ScriptRunnerState.encode(ScriptRunnerTrustRecord(root: forger.root)), at: mac.path + "/" + name)
+        }
+        try mac.deliver(mac.document(from: forger, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().lastRefusal == V.refusalSignatureInvalid)
+        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().lastRefusal == nil)
+    }
+
+    @Test("a signed key change that the service account offers is not read")
+    func changeFromServiceAccountIsIgnored() async throws {
+        let mac = try ScriptRunnerFixture()
+        let old = FixtureServer()
+        let new = old.rotated()
+        mac.trust(old)
+        try await mac.pass()
+        try mac.place(ScriptRunnerState.encode(new.root), at: mac.path + "/policy-trust-transition.v2.json")
+        try mac.deliver(mac.document(from: new, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        try mac.deliver(mac.document(from: old, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+    }
+
+    @Test("forgetting the server starts a new history and keeps results")
+    func resetTrustStartsANewHistory() async throws {
+        let mac = try ScriptRunnerFixture()
+        let old = FixtureServer()
+        mac.trust(old)
+        let work = try mac.document(from: old, issuedAt: mac.now + 1_000)
+        try mac.deliver(work)
+        try await mac.pass()
+        let result = mac.stateDirectory + "/results/kept.json"
+        try mac.place(Data("{}".utf8), at: result)
+
+        try ScriptRunnerPass.begin(mac.configuration())?.resetTrust()
+        #expect(FileManager.default.fileExists(atPath: result))
+        let rebuilt = FixtureServer(epoch: old.epoch)
+        mac.trust(rebuilt)
+        mac.advance(milliseconds: 5_000)
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try mac.history().issuedAtFloor == mac.now)
+        try mac.deliver(mac.document(from: rebuilt, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().trustState == V.trustStateReady)
+    }
+
+    @Test("a record from a newer version stops work", arguments: ["trust.v1.json", "history.v1.json"])
+    func unknownStateVersionIsRefused(name: String) async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        try await mac.pass()
+        let path = mac.stateDirectory + "/" + name
+        try mac.place(Data("{\"schemaVersion\":2}".utf8), at: path)
+        try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
+        #expect(try await mac.pass().lastRefusal == V.refusalStateVersionUnknown)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("{\"schemaVersion\":2}".utf8))
+    }
+
+    @Test("a damaged trust record is not replaced from the network")
+    func damagedTrustRecordIsRefused() async throws {
+        let mac = try ScriptRunnerFixture()
+        mac.trust(FixtureServer())
+        try await mac.pass()
+        try mac.place(Data("{".utf8), at: mac.stateDirectory + "/trust.v1.json")
+        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(mac.requests.withLock { $0.count } == 1)
+    }
+}

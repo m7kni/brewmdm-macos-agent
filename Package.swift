@@ -3,7 +3,7 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "7f0642708a1e306bb7ff789448a36340e0367fc6"
+let protocolRevision = "2f0255e59c8fc815e8367a00b00d006800b1e383"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -46,6 +46,7 @@ let package = Package(
         .executable(name: "brewmdm-install-lifecycle", targets: ["BrewMDMInstallLifecycleExecutable"]),
         .executable(name: "brewmdm-command-observer", targets: ["BrewMDMCommandObserver"]),
         .executable(name: "brewmdm-endpoint-apply", targets: ["BrewMDMEndpointApply"]),
+        .executable(name: "brewmdm-script-runner", targets: ["BrewMDMScriptRunner"]),
         .executable(name: "brewmdm-root-helper", targets: ["BrewMDMRootHelper"]),
         .executable(name: "brewmdm-cli", targets: ["BrewMDMCLI"]),
         // Standalone Wave 83 development seam. Packaging deliberately does not install this product.
@@ -84,10 +85,20 @@ let package = Package(
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
+        // What both script runners share. It holds no Homebrew or daemon code, because the root
+        // job links it.
+        .target(
+            name: "BrewMDMManagedScript",
+            dependencies: [
+                agentCoreBuildDependency,
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
+            ]
+        ),
         .target(
             name: "BrewMDMMacOSProcess",
             dependencies: [
                 "BrewMDMInventoryCollector",
+                "BrewMDMManagedScript",
                 "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
@@ -112,6 +123,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
+                "BrewMDMManagedScript",
                 "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
@@ -141,6 +153,18 @@ let package = Package(
                 + endpointUpdateDependencies,
             swiftSettings: variantSwiftSettings
         ),
+        // The only job that runs admin scripts as root. It must not depend on Homebrew, policy or
+        // daemon targets.
+        .executableTarget(
+            name: "BrewMDMScriptRunner",
+            dependencies: [
+                agentCoreBuildDependency,
+                "BrewMDMBuildVariantMarker",
+                "BrewMDMManagedScript",
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
+            ]
+        ),
         .target(
             name: "BrewMDMServiceLifecycle",
             path: "Sources/BrewMDMServiceLifecycle",
@@ -162,6 +186,7 @@ let package = Package(
                 "BrewMDMInventoryCollector",
                 agentCoreInventoryDependency,
                 "BrewMDMMacOSProcess",
+                "BrewMDMManagedScript",
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
@@ -200,7 +225,6 @@ let package = Package(
                 "BrewMDMHomebrewPreparation.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
-                "BrewCommandShellHook.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
                 "ScriptPolicyConvergence.swift",
@@ -249,7 +273,6 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
-                "BrewCommandShellHook.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
@@ -294,7 +317,6 @@ let package = Package(
                 "HomebrewRemoteOperationComposition.swift",
                 "BrewCommandObservationReceiver.swift",
                 "BrewCommandObservationRuntime.swift",
-                "BrewCommandShellHook.swift",
                 "BrewMDMDaemonCompanionNotices.swift",
                 "BrewMDMScriptReplayBootstrap.swift",
                 "ScriptReplayBootstrapPortAdapter.swift",
@@ -407,6 +429,7 @@ let package = Package(
             dependencies: [
                 "BrewMDMDaemon",
                 "BrewMDMMacOSProcess",
+                "BrewMDMManagedScript",
                 "BrewMDMPolicy",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
@@ -492,8 +515,19 @@ let package = Package(
                 "BrewMDMDeviceIdentity",
                 "BrewMDMEnrollmentTransport",
                 "BrewMDMMacOSProcess",
+                "BrewMDMManagedScript",
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
+                "BrewMDMXPC",
+                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
+            ]
+        ),
+        .testTarget(
+            name: "BrewMDMScriptRunnerTests",
+            dependencies: [
+                agentCoreBuildDependency,
+                "BrewMDMManagedScript",
+                "BrewMDMScriptRunner",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]

@@ -1,3 +1,4 @@
+import BrewMDMManagedScript
 import BrewMDMPolicy
 import BrewMDMProtocol
 import Foundation
@@ -214,18 +215,6 @@ package enum ManagedScriptOutcome: Equatable, Sendable {
     case cancelled
     /// The script was launched but its output could not be read.
     case outputUnavailable
-}
-
-package struct ManagedScriptOutput: Equatable, Sendable {
-    package let text: String
-    package let truncated: Bool
-
-    package static let empty = ManagedScriptOutput(text: "", truncated: false)
-
-    package init(text: String, truncated: Bool) {
-        self.text = text
-        self.truncated = truncated
-    }
 }
 
 package struct ManagedScriptResult: Equatable, Sendable {

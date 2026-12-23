@@ -1,4 +1,5 @@
 import BrewMDMInventoryCollector
+import BrewMDMManagedScript
 import BrewMDMProtocol
 import Foundation
 

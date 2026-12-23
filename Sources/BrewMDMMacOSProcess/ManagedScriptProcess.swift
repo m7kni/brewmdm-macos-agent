@@ -1,3 +1,4 @@
+import BrewMDMManagedScript
 import Darwin
 import Dispatch
 import Foundation
@@ -134,8 +135,8 @@ enum ManagedScriptProcess {
                   posix_spawnattr_setsigmask(&attributes, &unblocked) == 0,
                   posix_spawnattr_setflags(&attributes, flags) == 0
             else { return EINVAL }
-            return withCStrings([launch.executablePath] + launch.arguments) { arguments in
-                withCStrings(environment) { variables in
+            return withManagedScriptCStrings([launch.executablePath] + launch.arguments) { arguments in
+                withManagedScriptCStrings(environment) { variables in
                     posix_spawn(
                         &processIdentifier, launch.executablePath, &fileActions, &attributes,
                         arguments, variables
@@ -157,16 +158,6 @@ enum ManagedScriptProcess {
     private static func setNonBlocking(_ descriptor: Int32) -> Bool {
         let flags = fcntl(descriptor, F_GETFL)
         return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
-    }
-
-    private static func withCStrings<Result>(
-        _ strings: [String],
-        body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Result
-    ) -> Result {
-        let pointers = strings.map { strdup($0) }
-        defer { pointers.forEach { free($0) } }
-        var terminated = pointers + [nil]
-        return terminated.withUnsafeMutableBufferPointer { body($0.baseAddress!) }
     }
 }
 

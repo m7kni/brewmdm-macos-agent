@@ -28,7 +28,8 @@ Privilege boundary, unchanged by this design:
   and no new caller. No launchd job, Mach service or XPC endpoint is added.
 - The uninstaller never touches device-management enrolment, configuration
   profiles or enrolment inputs supplied by the administrator (see
-  [Never removed](#never-removed)).
+  [Never removed](#never-removed)). The one administrator file it removes is the
+  trust pin, `/private/etc/brewmdm/policy-trust.v1.json`.
 
 Once the manifest in [Keeping the lists in sync](#keeping-the-lists-in-sync)
 exists, it is the one home of the owned set. The tables here are the audit
@@ -39,9 +40,10 @@ are not maintained after that.
 
 Uninstall has three removers, in this order:
 
-1. **The shell uninstaller, before the lifecycle.** It boots out the four
-   system jobs and the console user's agent, waits for the daemon process to
-   exit, and refuses to continue on any unexpected launchd or `pgrep` status.
+1. **The shell uninstaller, before the lifecycle.** It boots out the five
+   system jobs and the console user's agent, waits for the script job and the
+   daemon process to exit, and refuses to continue on any unexpected launchd or
+   `pgrep` status. It also refuses to start from a script that the script job runs.
 2. **The lifecycle `uninstall` command.** Under the install-state lock it
    plans the Homebrew ownership restore, replaces the PATH launcher with the
    forwarding tombstone and removes the shim activation and runtime directory,
@@ -286,7 +288,7 @@ plant each one and require it to survive byte for byte.
 - **Enrolment inputs the administrator supplies:**
   `/private/etc/brewmdm/enrollment.v1.json` and its directory, and
   `/private/var/db/brewmdm-bootstrap/` (the pre-authorisation staging area).
-  The uninstall does not touch either location. An install can retire the
+  The uninstall does not touch either file or directory. An install can retire the
   staged file as part of the handoff, but it never owns the staging directory.
 - **Anything in the System keychain** other than the one key whose application
   tag is `<p>.root-helper.device-identity.v1`.
@@ -321,7 +323,8 @@ per owned path, tab separated:
 - `kind` is one of `file`, `bundle`, `prefix-glob`, `directory-if-empty`,
   `receipt`.
 - `origin` is `payload`, `preinstall`, `lifecycle` or `store`.
-- `remover` is `shell`, `lifecycle`, `home`, `kept` or `never`.
+- `remover` is `shell`, `lifecycle`, `home`, `tree` (removed with the script
+  runner's directory), `kept` or `never`.
 
 The uninstaller keeps its literal list and does not read the manifest at run
 time (decision D1); the checks make the two equal.
@@ -332,7 +335,7 @@ time (decision D1); the checks make the two equal.
 | --- | --- | --- | --- |
 | M1 | The harness builds its fake install from every manifest row, runs the transformed uninstaller, and compares the fake `rm` event log with the `shell` rows: one extra or one missing target fails. Anything left that is not a `kept` or `never` row fails. | `Installer/test-brewmdm-uninstall.sh` via `just uninstall-check`: the portable CI job on Linux and `just check-fast` | a row the uninstaller forgets; a path it removes that is not owned |
 | M2 | The interrupted matrix is generated from the manifest: a lone-row case for every `shell` row, every prefix of the shell order already removed, the lifecycle-finished rerun and the lifecycle-absent rerun. The lifecycle stand-in moves inside the fake library so it can be absent. One mutant per directory (a deleted row) must fail first. | same | G7, G8 and every future lone lock or temporary |
-| M3 | Every `never` row is planted and must survive unchanged; the uninstaller text must not run `profiles` as a command or contain `mdmclient`, `/etc/brewmdm`, `brewmdm-bootstrap`, `ConfigurationProfiles`, `Managed Preferences` or `enrollment` (this widens the existing `enrollment-binding` refusal; the inventory snapshot's file name is not a command). | same | an uninstaller that reaches enrolment or profiles |
+| M3 | Every `never` row is planted and must survive unchanged; the uninstaller text must not run `profiles` as a command or contain `mdmclient`, `/etc/brewmdm`, `brewmdm-bootstrap`, `ConfigurationProfiles`, `Managed Preferences` or `enrollment` (this widens the existing `enrollment-binding` refusal; the inventory snapshot's file name is not a command). The exact line that removes the trust pin file is the one exception. | same | an uninstaller that reaches enrolment or profiles |
 | M4 | A portable source scan: every fixed file name declared by a store or lifecycle path under the installer directory, Application Support or the service home (`static let ...Name = "..."` and the lifecycle's fixed relative paths) must have a manifest row, and every `store` row must still name a literal in `Sources/`. | same | a new store file with no uninstall decision; a stale row |
 | M5 | The package BOM (`lsbom -p f`), collapsed to bundle roots, equals the `payload` rows. | `Packaging/test-package-skeleton.sh` via `just packaging-check` on macOS CI | G4 and any future staged file |
 | M6 | A Swift test drives each store that accepts an injected directory or location (today: apply system, apply attempts, rollback floor, apply failure, endpoint-update staging, endpoint-log stream and status, install state) through first write, lock acquisition and an interrupted publish where the store allows one, lists the directory, and requires every created name to be a manifest row for that store's production directory. | `just test` on macOS CI | names built at run time (the endpoint-log stream derives its lock and temporary from the record name), and locks created only on first use |

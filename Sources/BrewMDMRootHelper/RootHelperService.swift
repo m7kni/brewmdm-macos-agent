@@ -140,6 +140,10 @@ public struct BrewMDMClosedDeviceIdentityAuthorizer:
         operation: BrewMDMRootHelperDeviceIdentityOperation,
         purpose: BrewMDMRootHelperDeviceIdentitySigningPurpose?
     ) -> Bool {
+        // Root is the script runner. It needs this Mac's public key and nothing else.
+        if peer.effectiveUserIdentifier == 0, peer.effectiveGroupIdentifier == 0 {
+            return operation == .identity && purpose == nil
+        }
         guard peer.effectiveUserIdentifier == expectedUserIdentifier,
               peer.effectiveGroupIdentifier == expectedGroupIdentifier
         else {

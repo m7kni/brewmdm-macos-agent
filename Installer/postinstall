@@ -17,6 +17,8 @@ if [ ! -x "$lifecycle" ]; then
     exit 69
 fi
 
+script_runner="/Library/Application Support/BrewMDM/brewmdm-script-runner"
+
 # `launchctl bootout` returns 0 immediately and tears the job down
 # asynchronously. Bootstrapping the same target before that finishes gets
 # `Bootstrap failed: 5: Input/output error`, which under `set -e` fails the whole
@@ -66,7 +68,7 @@ service_account_present() {
 # Unregister every fixed job. A job that stays registered against an account
 # that does not exist is launched and fails again and again.
 retire_fixed_services() {
-    for suffix in root-helper daemon containment apply
+    for suffix in root-helper daemon containment apply scripts
     do
         if /bin/launchctl print "system/$identifier_prefix.$suffix" >/dev/null 2>&1; then
             /bin/launchctl bootout "system/$identifier_prefix.$suffix" >/dev/null 2>&1 || true
@@ -87,7 +89,7 @@ recover_fixed_services() {
         return 0
     fi
     recovery_failed=0
-    for suffix in root-helper daemon containment apply
+    for suffix in root-helper daemon containment apply scripts
     do
         ensure_system_service "$identifier_prefix.$suffix" >/dev/null 2>&1 || recovery_failed=1
     done
@@ -123,6 +125,11 @@ ensure_system_service "$identifier_prefix.apply"
 restart_system_service "$identifier_prefix.root-helper"
 restart_system_service "$identifier_prefix.daemon"
 restart_system_service "$identifier_prefix.containment"
+
+# The runner restarts its own job, because only it knows whether a script is
+# running. That script may be this installation. Then the job stays as it is and
+# the new program starts next time, so no answer here fails the update.
+"$script_runner" reload || echo "postinstall: the script job was not restarted (exit $?)" >&2
 
 if [ "$console_uid" -ne 0 ]; then
     if /bin/launchctl print "gui/$console_uid/$identifier_prefix.user-agent" >/dev/null 2>&1; then

@@ -115,9 +115,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 7f0642708a1e306bb7ff789448a36340e0367fc6
+          ref: 2f0255e59c8fc815e8367a00b00d006800b1e383
           fetch-depth: 0
-          path: .private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
+          path: .private-dependencies/protocol-2f0255e59c8fc815e8367a00b00d006800b1e383
           persist-credentials: false
 
       - name: Check out agent-core dependency
@@ -132,13 +132,13 @@ jobs:
       - name: Configure immutable dependency mirrors
         shell: bash
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6" rev-parse HEAD)" = \
-            '7f0642708a1e306bb7ff789448a36340e0367fc6'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-2f0255e59c8fc815e8367a00b00d006800b1e383" rev-parse HEAD)" = \
+            '2f0255e59c8fc815e8367a00b00d006800b1e383'
           # The pinned agent-core still declares the second origin. Neither URL is fetched.
           for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
             swift package config set-mirror \
               --original "$origin" \
-              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6"
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-2f0255e59c8fc815e8367a00b00d006800b1e383"
           done
           test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-6fd1ae98332a774abe0b370898ee1ea82a3f1d1c" rev-parse HEAD)" = \
             '6fd1ae98332a774abe0b370898ee1ea82a3f1d1c'
@@ -163,7 +163,7 @@ jobs:
       - name: Run focused Swift tests
         shell: bash
         env:
-          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6
+          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-2f0255e59c8fc815e8367a00b00d006800b1e383
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
           RUN_PATTERN: ${{ inputs.run_pattern }}
           RUN_REPEAT: ${{ inputs.repeat }}

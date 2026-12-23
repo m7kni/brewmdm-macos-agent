@@ -25,6 +25,18 @@ no_op_sleep="$temporary_root/sleep"
 printf '#!/bin/sh\nexit 0\n' > "$no_op_sleep"
 chmod 700 "$no_op_sleep"
 
+# The script runner restarts its own job. The stand-in starts it, or refuses as
+# the real one does while a script runs.
+script_runner="$temporary_root/script-runner"
+script_runner_calls="$temporary_root/script-runner-calls"
+cat > "$script_runner" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$script_runner_calls"
+if [ "\${BREWMDM_TEST_SCRIPT_RUNNER_STATUS:-0}" -ne 0 ]; then exit "\$BREWMDM_TEST_SCRIPT_RUNNER_STATUS"; fi
+exec "$fake_launchctl" bootstrap system "/Library/LaunchDaemons/$identifier_prefix.scripts.plist"
+EOF
+chmod 700 "$script_runner"
+
 # The postinstall asks the local directory whether the service user exists. A
 # marker file stands for the record: present unless a test removes it.
 fake_dscl="$temporary_root/dscl"
@@ -40,6 +52,7 @@ sed \
     -e "s|/usr/bin/id -u|printf 0|g" \
     -e "s|/usr/bin/stat -f '%u' /dev/console|printf 501|g" \
     -e "s|/Library/Application Support/BrewMDM/brewmdm-install-lifecycle|$temporary_root/lifecycle|g" \
+    -e "s|/Library/Application Support/BrewMDM/brewmdm-script-runner|$script_runner|g" \
     -e "s|__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__|$identifier_prefix|g" \
     "$repo_root/Installer/postinstall" > "$temporary_root/postinstall"
 chmod 700 "$temporary_root/postinstall"
@@ -58,7 +71,7 @@ case "$command" in
     print)
         target=$1
         case "$target" in
-            system/$identifier_prefix.root-helper|system/$identifier_prefix.daemon|system/$identifier_prefix.containment|system/$identifier_prefix.apply|gui/501/$identifier_prefix.user-agent) ;;
+            system/$identifier_prefix.root-helper|system/$identifier_prefix.daemon|system/$identifier_prefix.containment|system/$identifier_prefix.apply|system/$identifier_prefix.scripts|gui/501/$identifier_prefix.user-agent) ;;
             *) exit 64 ;;
         esac
         label=${target##*/}
@@ -67,7 +80,7 @@ case "$command" in
     bootout)
         target=$1
         case "$target" in
-            system/$identifier_prefix.root-helper|system/$identifier_prefix.daemon|system/$identifier_prefix.containment|system/$identifier_prefix.apply|gui/501/$identifier_prefix.user-agent) ;;
+            system/$identifier_prefix.root-helper|system/$identifier_prefix.daemon|system/$identifier_prefix.containment|system/$identifier_prefix.apply|system/$identifier_prefix.scripts|gui/501/$identifier_prefix.user-agent) ;;
             *) exit 64 ;;
         esac
         label=${target##*/}
@@ -85,7 +98,7 @@ case "$command" in
         domain=$1
         plist=$2
         case "$plist" in
-            /Library/LaunchDaemons/$identifier_prefix.root-helper.plist|/Library/LaunchDaemons/$identifier_prefix.daemon.plist|/Library/LaunchDaemons/$identifier_prefix.containment.plist|/Library/LaunchDaemons/$identifier_prefix.apply.plist)
+            /Library/LaunchDaemons/$identifier_prefix.root-helper.plist|/Library/LaunchDaemons/$identifier_prefix.daemon.plist|/Library/LaunchDaemons/$identifier_prefix.containment.plist|/Library/LaunchDaemons/$identifier_prefix.apply.plist|/Library/LaunchDaemons/$identifier_prefix.scripts.plist)
                 [ "$domain" = system ] || exit 64
                 ;;
             /Library/LaunchAgents/$identifier_prefix.user-agent.plist)
@@ -126,7 +139,7 @@ if [ "$bootstrap_status" -eq 0 ]; then
     echo 'postinstall unexpectedly hid injected bootstrap failure' >&2
     exit 1
 fi
-for suffix in root-helper daemon containment apply user-agent
+for suffix in root-helper daemon containment apply scripts user-agent
 do
     label="$identifier_prefix.$suffix"
     grep -Fx "$label" "$state" >/dev/null
@@ -137,6 +150,19 @@ done
 : > "$fail_once"
 run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 0
 grep -Fx "$identifier_prefix.user-agent" "$state" >/dev/null
+
+# The script job is restarted by the runner and by nothing else. A runner that is
+# busy with a script refuses, and the update still succeeds with its job in place.
+[ "$(cat "$script_runner_calls")" = reload ] || { echo 'postinstall did not ask the runner once to reload' >&2; exit 1; }
+for runner_status in 75 70; do
+    : > "$script_runner_calls"
+    export BREWMDM_TEST_SCRIPT_RUNNER_STATUS="$runner_status"
+    run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 0 2> "$temporary_root/reload.stderr"
+    unset BREWMDM_TEST_SCRIPT_RUNNER_STATUS
+    [ "$(cat "$script_runner_calls")" = reload ]
+    grep -F "the script job was not restarted (exit $runner_status)" "$temporary_root/reload.stderr" >/dev/null
+    grep -Fx "$identifier_prefix.scripts" "$state" >/dev/null
+done
 
 # A job that never finishes tearing down must fail with the distinct code rather
 # than racing into a bootstrap and getting launchd's "Bootstrap failed: 5:
@@ -157,7 +183,7 @@ if [ "$stuck_status" -ne 75 ]; then
     echo "postinstall exited $stuck_status for a job that never tore down; expected 75" >&2
     exit 1
 fi
-for suffix in root-helper daemon containment apply
+for suffix in root-helper daemon containment apply scripts
 do
     label="$identifier_prefix.$suffix"
     grep -Fx "$label" "$state" >/dev/null
@@ -194,7 +220,7 @@ assert_lifecycle_failure_compensates() {
     lifecycle_status=$?
     set -e
     [ "$lifecycle_status" -eq 42 ] || return 1
-    for suffix in root-helper daemon containment apply user-agent
+    for suffix in root-helper daemon containment apply scripts user-agent
     do
         grep -Fx "$identifier_prefix.$suffix" "$state" >/dev/null || return 1
     done
@@ -217,7 +243,7 @@ echo 'green: lifecycle failure preserves status and restores variant services'
 # fixed job registered against the missing user. Services of an install whose
 # account is still present stay restored, as asserted above.
 printf '%s\n' "$identifier_prefix.root-helper" "$identifier_prefix.daemon" \
-    "$identifier_prefix.containment" "$identifier_prefix.apply" "$identifier_prefix.user-agent" > "$state"
+    "$identifier_prefix.containment" "$identifier_prefix.apply" "$identifier_prefix.scripts" "$identifier_prefix.user-agent" > "$state"
 rm -f "$account_marker"
 set +e
 run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 42

@@ -1,30 +1,42 @@
 import Foundation
 
+package struct ManagedScriptOutput: Equatable, Sendable {
+    package let text: String
+    package let truncated: Bool
+
+    package static let empty = ManagedScriptOutput(text: "", truncated: false)
+
+    package init(text: String, truncated: Bool) {
+        self.text = text
+        self.truncated = truncated
+    }
+}
+
 /// Captures a bounded prefix of one stream. A script that exceeds the bound
 /// runs on; its output is reported as truncated.
-struct ManagedScriptOutputCapture: Sendable {
+package struct ManagedScriptOutputCapture: Sendable {
     private let limit: Int
     private var bytes: [UInt8] = []
     private var truncated = false
     private var reachedEnd = false
 
-    init(limit: Int) {
+    package init(limit: Int) {
         self.limit = limit
     }
 
-    mutating func append(_ chunk: UnsafeRawBufferPointer) {
+    package mutating func append(_ chunk: UnsafeRawBufferPointer) {
         let accepted = min(chunk.count, limit - bytes.count)
         if accepted < chunk.count { truncated = true }
         bytes.append(contentsOf: chunk.prefix(accepted))
     }
 
-    mutating func markEndOfStream() {
+    package mutating func markEndOfStream() {
         reachedEnd = true
     }
 
     /// The reportable text: valid UTF-8 with no control characters, masked by
     /// key, and still within the bound after both. Raw bytes never leave here.
-    func finish() -> ManagedScriptOutput {
+    package func finish() -> ManagedScriptOutput {
         // Cleanup can discard further bytes from inherited pipes. Only EOF
         // observed by this capture proves completeness, even after a newline.
         let incomplete = truncated || !reachedEnd

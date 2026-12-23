@@ -136,10 +136,40 @@ test "$(/usr/bin/plutil -type StartInterval "$apply_plist_template")" = string
 test "$(/usr/bin/plutil -extract StartInterval raw -o - "$apply_plist_template")" = \
     __BREWMDM_ENDPOINT_APPLY_INTERVAL_SECONDS__
 
+# The root script job answers no local caller: it has no service, and only launchd starts it.
+check_scripts_plist() {
+    path=$1
+    prefix=$2
+    /usr/bin/plutil -lint "$path" >/dev/null
+    test "$(/usr/bin/plutil -extract Label raw -o - "$path")" = "$prefix.scripts"
+    test "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$path")" = \
+        "/Library/Application Support/BrewMDM/brewmdm-script-runner"
+    test "$(/usr/bin/plutil -extract ProgramArguments raw -o - "$path")" = 1
+    test "$(/usr/bin/plutil -extract WatchPaths raw -o - "$path")" = 1
+    test "$(/usr/bin/plutil -extract WatchPaths.0 raw -o - "$path")" = \
+        /private/var/db/brewmdm/script-work.v1.json
+    test "$(/usr/bin/plutil -extract StartInterval raw -o - "$path")" = 300
+    test "$(/usr/bin/plutil -extract ExitTimeOut raw -o - "$path")" = 30
+    test "$(/usr/bin/plutil -extract RunAtLoad raw -o - "$path")" = true
+    test "$(/usr/bin/plutil -extract ProcessType raw -o - "$path")" = Standard
+    for forbidden_key in Program MachServices Sockets KeepAlive UserName GroupName EnvironmentVariables
+    do
+        if /usr/bin/plutil -extract "$forbidden_key" xml1 -o - "$path" >/dev/null 2>&1; then
+            echo "the script job declares $forbidden_key" >&2
+            exit 1
+        fi
+    done
+}
+check_scripts_plist "$repo_root/Launchd/uk.brewmdm.scripts.plist" __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__
+
 postinstall_source="$repo_root/Installer/postinstall"
-/usr/bin/grep -Fx '    for suffix in root-helper daemon containment apply' "$postinstall_source" >/dev/null
+/usr/bin/grep -Fx '    for suffix in root-helper daemon containment apply scripts' "$postinstall_source" >/dev/null
 /usr/bin/grep -Fx 'ensure_system_service "$identifier_prefix.apply"' "$postinstall_source" >/dev/null
 if /usr/bin/grep -F 'restart_system_service "$identifier_prefix.apply"' "$postinstall_source" >/dev/null; then
+    exit 1
+fi
+/usr/bin/grep -F '"$script_runner" reload || ' "$postinstall_source" >/dev/null
+if /usr/bin/grep -F 'restart_system_service "$identifier_prefix.scripts"' "$postinstall_source" >/dev/null; then
     exit 1
 fi
 compensation_trap_line=$(/usr/bin/grep -nF \
@@ -149,8 +179,8 @@ lifecycle_install_line=$(/usr/bin/grep -nFx '"$lifecycle" install' "$postinstall
 test "$compensation_trap_line" -lt "$lifecycle_install_line"
 
 uninstall_source="$repo_root/Installer/brewmdm-uninstall"
-/usr/bin/grep -Fx 'for suffix in apply containment root-helper daemon' "$uninstall_source" >/dev/null
-/usr/bin/grep -Fx 'for suffix in root-helper daemon containment apply' "$uninstall_source" >/dev/null
+/usr/bin/grep -Fx 'for suffix in scripts apply containment root-helper daemon' "$uninstall_source" >/dev/null
+/usr/bin/grep -Fx 'for suffix in root-helper daemon containment apply scripts' "$uninstall_source" >/dev/null
 /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-endpoint-apply"' "$uninstall_source" >/dev/null
 /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg"' "$uninstall_source" >/dev/null
 /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock"' "$uninstall_source" >/dev/null
@@ -175,6 +205,9 @@ build_package_source="$repo_root/Packaging/build-package.sh"
     "$build_package_source" >/dev/null
 /usr/bin/grep -Fx \
     'sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" "$product_identifier_prefix.endpoint-apply"' \
+    "$build_package_source" >/dev/null
+/usr/bin/grep -Fx \
+    'sign_payload "$BREWMDM_PACKAGE_ROOT/Library/Application Support/BrewMDM/brewmdm-script-runner" "$product_identifier_prefix.script-runner"' \
     "$build_package_source" >/dev/null
 
 /usr/bin/grep -F '<options customize="never" require-scripts="true" hostArchitectures="arm64"/>' "$repo_root/Packaging/Distribution.xml" >/dev/null
@@ -237,13 +270,21 @@ test_package_root="$temporary_root/test-variant-package"
 
 BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
 release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
-for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-script-runner brewmdm-root-helper brewmdm-cli BrewMDM
 do
     if [ ! -f "$release_artifacts/$executable" ]; then
         echo "release artifact missing: $release_artifacts/$executable" >&2
         exit 1
     fi
 done
+
+# The Homebrew account owns the Homebrew prefix, so the root script runner must
+# not load anything from there or from another place that is not root's alone.
+script_runner_loads=$(/usr/bin/otool -l "$release_artifacts/brewmdm-script-runner")
+if printf '%s\n' "$script_runner_loads" | /usr/bin/grep -E '(name|path) (/opt/homebrew|/usr/local|/opt/local)' >&2; then
+    echo 'the script runner can load a library from a Homebrew prefix' >&2
+    exit 1
+fi
 
 # A clean local run creates the default checkout in the production build above;
 # CI supplies the already-verified private checkout explicitly so this second,
@@ -301,7 +342,7 @@ fi
 # production check must refuse the real test product and accept the production
 # one, and must fail closed when a product cannot be read.
 product_variant_checker="$repo_root/Packaging/check-product-variant.sh"
-for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-script-runner brewmdm-root-helper brewmdm-cli BrewMDM
 do
     "$product_variant_checker" production "$release_artifacts/$executable"
     "$product_variant_checker" test "$test_release_artifacts/$executable"
@@ -408,7 +449,7 @@ request_production_package "$mixed_artifacts" mixed-root-helper \
     'check-product-variant: brewmdm-root-helper is a test product, not production'
 /bin/ln -sfn "$release_artifacts/brewmdm-root-helper" "$mixed_artifacts/brewmdm-root-helper"
 
-for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-root-helper brewmdm-cli BrewMDM
+for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-script-runner brewmdm-root-helper brewmdm-cli BrewMDM
 do
     /bin/ln -sfn "$test_release_artifacts/$executable" "$mixed_artifacts/$executable"
     if BREWMDM_RELEASE_ARTIFACTS="$mixed_artifacts" \
@@ -788,7 +829,7 @@ check_extracted_uninstaller() {
     test -f "$path"
     check_mode "$path" 755
     /bin/sh -n "$path"
-    /usr/bin/grep -Fx 'for suffix in apply containment root-helper daemon' "$path" >/dev/null
+    /usr/bin/grep -Fx 'for suffix in scripts apply containment root-helper daemon' "$path" >/dev/null
     /usr/bin/grep -Fx "daemon_process_pattern='^/Library/Application Support/BrewMDM/BrewMDMDaemon\\.app/Contents/MacOS/brewmdmd([[:space:]]|$)'" "$path" >/dev/null
     /usr/bin/grep -Fx 'wait_for_daemon_exit() {' "$path" >/dev/null
     /usr/bin/grep -Fx '    daemon_uid=$(/usr/bin/id -u brewmdm 2>/dev/null) || daemon_uid=' "$path" >/dev/null
@@ -804,7 +845,7 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_daemon_bundle_and_prove_absent() {' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_app_bundle_and_prove_absent() {' "$path" >/dev/null
     /usr/bin/grep -Fx '    if [ -e "$asset" ] || [ -L "$asset" ]; then' "$path" >/dev/null
-    /usr/bin/grep -Fx 'for suffix in root-helper daemon containment apply' "$path" >/dev/null
+    /usr/bin/grep -Fx 'for suffix in root-helper daemon containment apply scripts' "$path" >/dev/null
     /usr/bin/grep -Fx '    remove_and_prove_absent "/Library/LaunchDaemons/$identifier_prefix.$suffix.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/LaunchAgents/$identifier_prefix.user-agent.plist"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/PrivilegedHelperTools/$identifier_prefix.root-helper"' "$path" >/dev/null
@@ -815,6 +856,10 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-install-lifecycle"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/usr/local/bin/brewmdm"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-endpoint-apply"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-script-runner"' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_scripts_bundle_and_prove_absent' "$path" >/dev/null
+    /usr/bin/grep -Fx 'remove_and_prove_absent "/private/etc/brewmdm/policy-trust.v1.json"' "$path" >/dev/null
+    /usr/bin/grep -Fx '        wait_for_scripts_exit' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json"' "$path" >/dev/null
@@ -835,6 +880,7 @@ sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-user-age
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-install-lifecycle" app.brewmdm.install-lifecycle
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-command-observer" app.brewmdm.command-observer
 sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-endpoint-apply" app.brewmdm.endpoint-apply
+sign_payload "$package_root/Library/Application Support/BrewMDM/brewmdm-script-runner" app.brewmdm.script-runner
 sign_payload "$package_root/Library/PrivilegedHelperTools/app.brewmdm.root-helper" app.brewmdm.root-helper
 sign_payload "$package_root/usr/local/bin/brewmdm" app.brewmdm.cli
 
@@ -860,11 +906,13 @@ check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-command-observ
 check_payload_file ./Library/Application\ Support/BrewMDM/brew-command-launcher
 check_payload_file ./Library/Application\ Support/BrewMDM/brew-command-tombstone
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-endpoint-apply
+check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-script-runner
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-uninstall
 check_payload_file ./Library/PrivilegedHelperTools/app.brewmdm.root-helper
 check_payload_file ./usr/local/bin/brewmdm
 check_payload_file ./Library/LaunchDaemons/app.brewmdm.daemon.plist
 check_payload_file ./Library/LaunchDaemons/app.brewmdm.apply.plist
+check_payload_file ./Library/LaunchDaemons/app.brewmdm.scripts.plist
 check_payload_file ./Library/LaunchDaemons/app.brewmdm.containment.plist
 check_payload_file ./Library/LaunchDaemons/app.brewmdm.root-helper.plist
 check_payload_file ./Library/LaunchAgents/app.brewmdm.user-agent.plist
@@ -879,10 +927,12 @@ check_root_bom_file() {
     test "$(/usr/bin/lsbom -p f/m "$bom" | /usr/bin/grep -Fx "$expected")" = "$expected"
 }
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-endpoint-apply' 100755
+check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-script-runner' 100755
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-command-observer' 100755
 check_root_bom_file './Library/Application Support/BrewMDM/brew-command-launcher' 100755
 check_root_bom_file './Library/Application Support/BrewMDM/brew-command-tombstone' 100755
 check_root_bom_file './Library/LaunchDaemons/app.brewmdm.apply.plist' 100644
+check_root_bom_file './Library/LaunchDaemons/app.brewmdm.scripts.plist' 100644
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/bundle-version/*)' "$package_info")" = 0
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/relocate/*)' "$package_info")" = 0
 test "$(/usr/bin/xmllint --xpath 'count(/pkg-info/upgrade-bundle/bundle)' "$package_info")" = 3
@@ -909,7 +959,7 @@ do
     /usr/bin/grep -F "restart_system_service \"\$identifier_prefix.$suffix\"" "$expanded/Scripts/postinstall" >/dev/null
 done
 postinstall_package="$expanded/Scripts/postinstall"
-/usr/bin/grep -Fx '    for suffix in root-helper daemon containment apply' "$postinstall_package" >/dev/null
+/usr/bin/grep -Fx '    for suffix in root-helper daemon containment apply scripts' "$postinstall_package" >/dev/null
 /usr/bin/grep -Fx 'ensure_system_service "$identifier_prefix.apply"' "$postinstall_package" >/dev/null
 if /usr/bin/grep -F 'restart_system_service "$identifier_prefix.apply"' "$postinstall_package" >/dev/null; then
     exit 1
@@ -932,11 +982,14 @@ check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-user-ag
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle app.brewmdm.install-lifecycle
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-command-observer app.brewmdm.command-observer
 check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-endpoint-apply app.brewmdm.endpoint-apply
+check_extracted_executable /Library/Application\ Support/BrewMDM/brewmdm-script-runner app.brewmdm.script-runner
 check_extracted_executable /Library/PrivilegedHelperTools/app.brewmdm.root-helper app.brewmdm.root-helper
 check_extracted_executable /usr/local/bin/brewmdm app.brewmdm.cli
 check_extracted_uninstaller
 check_extracted_daemon_plist
 check_extracted_apply_plist
+check_extracted_plist /Library/LaunchDaemons/app.brewmdm.scripts.plist
+check_scripts_plist "$expanded/Payload/Library/LaunchDaemons/app.brewmdm.scripts.plist" app.brewmdm
 check_extracted_containment_plist
 check_extracted_root_helper_plist
 check_extracted_plist /Library/LaunchAgents/app.brewmdm.user-agent.plist

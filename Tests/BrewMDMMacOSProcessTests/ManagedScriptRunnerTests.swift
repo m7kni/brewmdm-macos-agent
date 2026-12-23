@@ -1,3 +1,4 @@
+import BrewMDMManagedScript
 import BrewMDMProtocol
 import Darwin
 import Dispatch

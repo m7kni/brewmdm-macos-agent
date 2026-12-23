@@ -25,7 +25,18 @@ struct BrewMDMRootHelperTests {
             configuration.deviceIdentityClientIdentities.bundleIdentifiers == [
                 BrewMDMExecutableContract.daemonBundleIdentifier,
                 BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+                BrewMDMExecutableContract.scriptRunnerBundleIdentifier,
             ]
+        )
+        #expect(
+            configuration.serviceAccountClientIdentities.bundleIdentifiers == [
+                BrewMDMExecutableContract.daemonBundleIdentifier,
+                BrewMDMRootHelperDeviceIdentityContract.containmentBundleIdentifier,
+            ]
+        )
+        #expect(
+            configuration.rootClientIdentity.bundleIdentifier
+                == BrewMDMExecutableContract.scriptRunnerBundleIdentifier
         )
         #expect(throws: BrewMDMRootHelperLaunchError.notRoot) {
             try BrewMDMRootHelperLaunchConfiguration.make(signingInfo: signed, effectiveUserIdentifier: 501)
@@ -244,6 +255,30 @@ struct BrewMDMRootHelperDeviceIdentityTests {
         )
 
         #expect(!authorizer.authorize(peer: wrongGroup, operation: .identity, purpose: nil))
+    }
+
+    @Test("the script runner may read the public key and may not sign")
+    func runnerCannotSign() {
+        let authorizer = BrewMDMClosedDeviceIdentityAuthorizer(
+            expectedUserIdentifier: 501,
+            expectedGroupIdentifier: 20
+        )
+        func peer(_ user: uid_t, _ group: gid_t) -> BrewMDMTrustedPeerIdentity {
+            BrewMDMTrustedPeerIdentity(
+                effectiveUserIdentifier: user,
+                effectiveGroupIdentifier: group,
+                processIdentifier: 42,
+                auditSessionIdentifier: 7
+            )
+        }
+
+        #expect(authorizer.authorize(peer: peer(0, 0), operation: .identity, purpose: nil))
+        #expect(!authorizer.authorize(peer: peer(0, 0), operation: .sign, purpose: .deviceAuthenticationV2))
+        #expect(!authorizer.authorize(peer: peer(0, 0), operation: .identity, purpose: .deviceAuthenticationV2))
+        #expect(!authorizer.authorize(peer: peer(0, 20), operation: .identity, purpose: nil))
+        #expect(!authorizer.authorize(peer: peer(501, 0), operation: .identity, purpose: nil))
+        // The control: the service account signs as before.
+        #expect(authorizer.authorize(peer: peer(501, 20), operation: .sign, purpose: .deviceAuthenticationV2))
     }
 
     @Test("the identity endpoint rejects a signing-shaped request")

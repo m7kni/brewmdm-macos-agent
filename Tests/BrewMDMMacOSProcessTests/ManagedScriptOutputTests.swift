@@ -1,3 +1,4 @@
+import BrewMDMManagedScript
 import Foundation
 import Testing
 
