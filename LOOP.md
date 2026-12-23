@@ -30,7 +30,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
 - OpenBao role `brewmdm-macos-agent` (path `brewmdm/macos-agent`) holds the Apple signing identity,
   provisioning profile and notary key. Each variant's endpoint-update release key has its own role and
   path (`brewmdm-macos-agent-update-test`, `brewmdm-macos-agent-production`), read only by a build of
-  that variant. A loop never reads, mints or copies any of it; releases are dispatched by Rob. Reference credentials
+  that variant. A loop never reads, mints or copies any of it; only the root dispatches a release. Reference credentials
   by path only, and mask by key name, never by matching inside a value. CI holds none: the protocol and
   agent-core dependencies are public.
 
@@ -83,9 +83,16 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   it will use, and read the body: a token endpoint returning 200 proves no registry access.
 - A local gate pass is not CI-green. A pre-checkout `429` or a `404` from a degraded GitHub API is
   not a verdict on the commit.
-- A production signed release is Rob's every time. A dispatch that dies before the release gate
-  spends no `rollback_floor`. Take a package digest from the build's own `.sha256` sidecar, never
-  the upload log, and append every dispatched floor to the ledger in `docs/endpoint-update-release.md`.
+- The root dispatches test and production builds itself, one at a time, from a green `main`, and a
+  lane never does (owner decision, 2026-12-23: a signed build needs no approval). A production build
+  goes out only after the test build of the same commit has been proven on a test Mac. Record each
+  dispatched version and floor in the ledger in `docs/endpoint-update-release.md` in the same session.
+- What protects the signing jobs: the workflow starts only by `workflow_dispatch`, both jobs run only
+  on `main` for one named actor, the `release-signing` environment admits only `main`, the OpenBao
+  roles bind the repository, `main`, the trigger, a GitHub-hosted runner, that environment and the
+  workflow file, and `Scripts/check-release-workflow-policy.sh` pins the shape of both jobs.
+- A dispatch that dies before the release gate spends no `rollback_floor`. Take a package digest from
+  the build's own `.sha256` sidecar, never the upload log.
 - Never name a rival product in code, docs, tasks or UI prose; a vendor BrewMDM integrates with may
   be named. The one pre-existing external-manager exception is not extended.
 

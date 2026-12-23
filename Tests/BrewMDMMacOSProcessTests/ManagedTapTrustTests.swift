@@ -179,6 +179,20 @@ struct ManagedTapTrustTests {
         #expect(mac.launchReferences(policy, enrolment: later) == ["acme/tools"])
     }
 
+    // Each call is in an executable's own start-up, which no test can run. Without it that
+    // process takes no managed tap from any policy, and says nothing.
+    @Test("each process that runs Homebrew sets the enrolment it takes managed taps for", arguments: [
+        "BrewMDMDaemon", "BrewMDMContainmentExecutor",
+    ])
+    func processSetsItsEnrolment(_ target: String) throws {
+        let main = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Sources/\(target)/main.swift")
+        let calls = try String(contentsOf: main, encoding: .utf8).split(whereSeparator: \.isNewline)
+            .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("ManagedTapTrustEnrolment.use(") }
+        #expect(calls.count == 1)
+    }
+
     @Test("references follow Homebrew's own naming", arguments: [
         ("https://github.com/Acme/homebrew-Tools", "acme/tools"),
         ("https://github.com/acme/homebrew-tools.git", "acme/tools"),
