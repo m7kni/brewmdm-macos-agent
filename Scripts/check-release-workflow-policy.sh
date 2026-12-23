@@ -186,8 +186,8 @@ read_expected <<'EOF'
           sudo killall -HUP mDNSResponder
 EOF
 join_expected=$expected
-tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c' # v4.4.0
-test "$(grep -Fc "uses: $tailscale_action # v4.4.0" "$workflow")" -eq 2 || fail "$LINENO"
+tailscale_action='tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0'
+test "$(grep -Fc "uses: $tailscale_action" "$workflow")" -eq 2 || fail "$LINENO"
 package_join=$(/usr/bin/awk '
     /^  package:$/ { job = 1; next }
     job && /^  [^ #]/ { exit }
