@@ -839,6 +839,36 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(await eventually { await probe.reportCount == 2 })
     }
 
+    @Test("a scan restores the previous inventory after an intervening report lost its reply")
+    func restoredInventoryAfterLostReply() async throws {
+        let original = Data(repeating: 0x51, count: 32)
+        let changed = Data(repeating: 0x52, count: 32)
+        let scanner = StableStateScanProbe([.success(original), .success(changed), .success(original)])
+        let probe = PublicationProbe(failures: [false, true, false])
+        let store = BrewMDMDaemonStatusStore(operationProjection: { nil }, upgradeDeferralProjection: { [] })
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        let monitor = HomebrewInventoryChangeMonitor(
+            scan: { try scanner.scan() },
+            publisher: HomebrewInventoryPublicationPublisher(
+                report: { signature in
+                    try await probe.report()
+                    return signature
+                },
+                statusStore: store,
+                now: { 123 }
+            )
+        )
+
+        await monitor.publishStartupInventory()
+        try #require(await eventually { store.daemonStatus().lastCheckInAt == 123 })
+        await monitor.scanForChanges()
+        try #require(await eventually { store.daemonStatus().blockingReason == .inventoryPublicationUnavailable })
+        await monitor.scanForChanges()
+
+        #expect(await eventually { store.daemonStatus().state == .enrolled })
+        #expect(await probe.completedReportCount == 3)
+    }
+
     @Test("the first successful scan after startup scan failure publishes inventory")
     func firstSuccessfulScanAfterStartupFailurePublishes() async {
         let probe = PublicationProbe()
