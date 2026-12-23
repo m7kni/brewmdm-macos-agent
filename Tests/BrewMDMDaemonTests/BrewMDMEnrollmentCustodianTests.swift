@@ -2045,6 +2045,28 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a token already offered does not end a wait for approval")
+    func approvalWaitKeepsAnOfferedToken() async throws {
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.retryable(.completion)),
+                .failure(EnrollmentTransportError.retryable(.completion)), .success(try issuedResult()),
+            ]
+        )
+        // Every try of the token claim fails, so the token stays usable and unsettled.
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive, claimFailure: { _ in
+            .retryable(.preapproval)
+        })
+        let custodian = try tokenCustodian(starter, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0.filter { $0 == "interactive" }.count } == 1)
+        #expect(interactive.completionCount == 3)
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("a waiting Mac reads a configuration that gains a token source")
     func waitingMacRereadsItsConfiguration() async throws {
         let issued = try issuedResult()

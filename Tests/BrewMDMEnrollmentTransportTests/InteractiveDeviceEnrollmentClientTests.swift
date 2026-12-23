@@ -365,10 +365,13 @@ struct InteractiveDeviceEnrollmentClientTests {
       }
     )
     try await pending.provePreapproval()
+    #expect(await !pending.completionWasSent())
 
     await #expect(throws: EnrollmentTransportError.retryable(.completion)) {
       _ = try await pending.complete()
     }
+    // The answer was lost, so the server may have enrolled the Mac.
+    #expect(await pending.completionWasSent())
     let result = try await pending.complete()
 
     let captured = attempts.withLock { $0 }

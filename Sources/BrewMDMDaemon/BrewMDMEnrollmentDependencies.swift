@@ -19,11 +19,13 @@ package protocol BrewMDMPendingEnrollment: Sendable {
     func approvalProvenance() -> EnrollmentApprovalProvenance
     func provePreapproval() async throws
     func complete() async throws -> EnrollmentResult
+    func completionWasSent() async -> Bool
 }
 
 extension BrewMDMPendingEnrollment {
     package func approvalPresentation() -> EnrollmentPresentation? { nil }
     package func approvalProvenance() -> EnrollmentApprovalProvenance { .interactive }
+    package func completionWasSent() async -> Bool { false }
 }
 
 extension PendingEnrollmentCapability: BrewMDMPendingEnrollment {

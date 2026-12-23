@@ -1301,8 +1301,21 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         return latest
     }
 
+    /// Whether the configuration now gives a token that nothing has been claimed with. The newest
+    /// configuration wins over a wait for approval. A token already offered or spent does not count,
+    /// and neither does any token while a proved claim has still to complete.
+    private func hasUnofferedToken(_ current: BrewMDMEnrollmentConfiguration) -> Bool {
+        let latest = (try? readConfiguration()) ?? current
+        guard unansweredTokenClaim?.isProved != true, let source = latest.enrollmentTokenSource,
+              let token = currentToken(source: source, configuration: latest)
+        else { return false }
+        let digest = Data(SHA256.hash(data: token))
+        return lastTokenClaims[digest] == nil && !settledTokenDigests.contains(digest)
+    }
+
     // The loop keeps one pending capability alive across every bounded retry. Each replacement
-    // claim reads the configuration again, so a token that arrives during the wait is used.
+    // claim reads the configuration again, so a token that arrives during the wait is used. One
+    // that nothing has been claimed with ends the wait, unless a completion has been sent.
     private func enroll(
         configuration initial: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
@@ -1387,6 +1400,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     ))
                     errorFailures += 1
                     try await errorRetryDelay(failureOrdinal: errorFailures)
+                    if await !pending.completionWasSent(), hasUnofferedToken(configuration) { break }
                     continue
                 } catch is CancellationError {
                     throw CancellationError()
