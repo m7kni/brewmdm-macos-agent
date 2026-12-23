@@ -277,7 +277,13 @@ struct ManagedTapTrustLaunchReader: Sendable {
     var store = ManagedTapTrustStore()
     var eligibility = ManagedTapEligibility()
     var acceptedTaps: @Sendable () throws -> [TapTrustEntryV1]? = {
-        guard case .valid(let state) = try DarwinAtomicPolicyTrustStore().currentRecord() else { return nil }
+        try Self.acceptedTaps(in: DarwinAtomicPolicyTrustStore().currentRecord(), enrolment: nil)
+    }
+
+    static func acceptedTaps(
+        in record: PolicyTrustStoreRecord, enrolment _: PolicyBootstrapAuthority?
+    ) -> [TapTrustEntryV1]? {
+        guard case .valid(let state) = record else { return nil }
         return state.lastKnownGood?.tapTrust
     }
 

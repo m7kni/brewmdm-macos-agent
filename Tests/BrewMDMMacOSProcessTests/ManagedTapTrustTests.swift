@@ -168,6 +168,38 @@ struct ManagedTapTrustTests {
         #expect(mac.launchReferences([Self.tools]) == ["acme/tools"])
     }
 
+    // Nothing is written here: an earlier enrolment's policy and applied taps are both still stored.
+    @Test("a launch takes taps only from the policy of the current enrolment", arguments: ["instance", "device"])
+    func launchFollowsTheEnrolment(_ changed: String) async throws {
+        let mac = try TrustMac()
+        _ = await mac.reconcile([Self.tools])
+        let earlier = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", new = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let policy = try PolicyFile()
+        try await policy.store(SignedTapPolicy.state(instance: earlier, device: earlier))
+        let current = enrolment(instance: earlier, device: earlier)
+        let later = enrolment(instance: changed == "instance" ? new : earlier, device: changed == "device" ? new : earlier)
+
+        #expect(mac.launchReferences(policy, enrolment: current) == ["acme/tools"])
+        #expect(mac.launchReferences(policy, enrolment: later).isEmpty)
+        #expect(mac.launchReferences(policy, enrolment: nil).isEmpty, "no enrolment is known yet")
+
+        // Neither a full disk nor a policy record that cannot be read changes the answer.
+        try #require(chmod(mac.directory, 0o500) == 0)
+        #expect(mac.launchReferences(policy, enrolment: later).isEmpty)
+        try #require(chmod(mac.directory, 0o700) == 0)
+        try #require(chmod(policy.path, 0o644) == 0)
+        #expect(mac.launchReferences(policy, enrolment: current).isEmpty)
+        #expect(mac.launchReferences(policy, enrolment: later).isEmpty)
+        try #require(chmod(policy.path, 0o600) == 0)
+        #expect(mac.launchReferences(policy, enrolment: later).isEmpty)
+
+        // The first policy of the new enrolment gives the trust back.
+        try await policy.store(SignedTapPolicy.state(
+            instance: changed == "instance" ? new : earlier, device: changed == "device" ? new : earlier
+        ))
+        #expect(mac.launchReferences(policy, enrolment: later) == ["acme/tools"])
+    }
+
     @Test("references follow Homebrew's own naming", arguments: [
         ("https://github.com/Acme/homebrew-Tools", "acme/tools"),
         ("https://github.com/acme/homebrew-tools.git", "acme/tools"),
@@ -273,6 +305,65 @@ private func privateDirectory() throws -> String {
     return path
 }
 
+/// The production policy store in a folder of the test account.
+private final class PolicyFile: Sendable {
+    private let directory: String
+    let trustStore: DarwinAtomicPolicyTrustStore
+    var path: String { directory + "/policy-trust-state.v2" }
+
+    init() throws {
+        directory = try privateDirectory()
+        guard chown(directory, geteuid(), getegid()) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+        trustStore = DarwinAtomicPolicyTrustStore(
+            testDirectory: directory, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: directory) }
+
+    func store(_ state: VerifiedPolicyState) async throws {
+        try await trustStore.transaction { _ in .replace(state, ()) }
+    }
+}
+
+/// A policy that trusts acme/tools, signed with a key made for the test.
+private enum SignedTapPolicy {
+    static func state(instance: String, device: String) throws -> VerifiedPolicyState {
+        let key = P256.Signing.PrivateKey()
+        let root = encoded(key.publicKey.x963Representation)
+        var policy = try JSONDecoder().decode(EffectivePolicyEnvelopeV12.self, from: Data("""
+        {"schemaId":"urn:brewmdm:protocol:effective-policy:v12","protocolVersion":12,
+         "instanceId":"\(instance)","deviceId":"\(device)",
+         "baselineRevision":11,"effectiveRevision":14,"signingKeyEpoch":1,"issuedAt":1785753600,
+         "canonicalPayloadSha256":"","canonicalPayloadLength":0,"signatures":[],
+         "payload":{"schemaRevision":"brewmdm.effective-policy/v12",
+           "formulae":{"admission":"open","allowed":[],"required":[],"prohibited":[]},
+           "casks":{"admission":"open","allowed":[],"required":[],"prohibited":[]},
+           "versionLockProjection":"none","tapTrust":[
+             {"identity":"acme/tools","remote":"https://github.com/acme/homebrew-tools","sources":["allowed-policy"]}]}}
+        """.utf8))
+        let payload = try EffectivePolicyProtocolV12.canonicalPayload(policy.payload)
+        policy.canonicalPayloadLength = UInt64(payload.count)
+        policy.canonicalPayloadSha256 = encoded(Data(SHA256.hash(data: payload)))
+        let input = try EffectivePolicyProtocolV12.signingInput(policy, capabilities: CombinedPolicyV12.readerSet)
+        policy.signatures = [EffectivePolicySignatureV2(
+            epoch: 1, signature: try DeviceAuthenticationProtocolV1.normalizeP1363Signature(
+                encoded(key.signature(for: input).rawRepresentation)
+            )
+        )]
+        let bytes = try EffectivePolicyProtocolV12.encode(policy, capabilities: CombinedPolicyV12.readerSet)
+        return try VerifiedPolicyStateCodec.makeLastKnownGood(
+            pinnedTrust: PolicyPinnedTrustV2(
+                instanceId: instance, deviceId: device, policyKeyEpoch: 1, policyRootPublicKey: root,
+                policyRootFingerprint: EffectivePolicyProtocolV2.keyFingerprint(root)
+            ),
+            candidate: TolerantEffectivePolicyEnvelope.decode(bytes)
+        )
+    }
+
+    private static func encoded(_ data: Data) -> String { EffectivePolicyProtocolV2.encodeCanonicalBase64URL(data) }
+}
+
 /// A Mac's state on disk: BrewMDM's record, Homebrew's store and installed taps.
 private final class TrustMac: Sendable {
     let directory: String
@@ -306,6 +397,12 @@ private final class TrustMac: Sendable {
 
     func launchReferences(_ accepted: [TapTrustEntryV1]?) -> [String] {
         ManagedTapTrustLaunchReader(store: store, eligibility: eligibility, acceptedTaps: { accepted }).references()
+    }
+
+    func launchReferences(_ policy: PolicyFile, enrolment: PolicyBootstrapAuthority?) -> [String] {
+        ManagedTapTrustLaunchReader(store: store, eligibility: eligibility, acceptedTaps: {
+            try ManagedTapTrustLaunchReader.acceptedTaps(in: policy.trustStore.currentRecord(), enrolment: enrolment)
+        }).references()
     }
 
     func install(_ identity: String, remote: String) throws {
