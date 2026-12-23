@@ -592,6 +592,33 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.targetParent.path) == ["pre-authorisation.v1"])
     }
 
+    @Test("a token whose claim is held stays in custody and the newer one stays staged")
+    func installKeepsTokenWithHeldClaim() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        #expect(try handoff.install() == .stored)
+        #expect(try handoff.install() == .nothingStaged)
+        let newer = try fixture.stage(0x32)
+        let claim = open(fixture.target.path, O_RDONLY)
+        try #require(claim >= 0)
+        #expect(flock(claim, LOCK_EX | LOCK_NB) == 0)
+
+        #expect(try handoff.install() == .claimHeld)
+
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+        _ = close(claim)
+        #expect(try fixture.consumer().consume()
+            == Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        #expect(try handoff.install() == .replaced)
+        #expect(try fixture.consumer().consume() == newer)
+
+        // A file that the installer did not put there is refused, not replaced.
+        _ = try fixture.stage(0x33)
+        try #require(chmod(fixture.target.path, 0o644) == 0)
+        #expect(try handoff.install() == .refused)
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+    }
+
     @Test("handoff removes malformed staged one-shot material")
     func handoffRemovesMalformedSource() throws {
         let fixture = try PreauthorisationHandoffFixture(

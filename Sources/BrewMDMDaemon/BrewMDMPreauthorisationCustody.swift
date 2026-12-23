@@ -177,6 +177,16 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
     }
 }
 
+/// What an install did with the staging area. It names no path and no token.
+package enum BrewMDMPreauthorisationHandoffOutcome: String, Equatable, Sendable {
+    case nothingStaged = "nothing-staged"
+    case stored
+    case replaced
+    /// The daemon holds a claim made with the earlier token. The newer one stays staged.
+    case claimHeld = "claim-held"
+    case refused
+}
+
 package struct DarwinBrewMDMPreauthorisationHandoff {
     package static let stagingPath =
         "/private/var/db/brewmdm-bootstrap/pre-authorisation.v1"
@@ -241,7 +251,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
 
     /// Prepare custody on every install, whether or not the deployment tool staged a file.
     /// Staging is optional and must not make an otherwise valid package fail.
-    package func install() throws {
+    @discardableResult
+    package func install() throws -> BrewMDMPreauthorisationHandoffOutcome {
         guard targetParentGroup != gid_t.max, targetOwner != uid_t.max else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
@@ -249,9 +260,10 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         defer { _ = close(custody) }
         Self.dropRetiredRecords(custody)
         do {
-            try transferIfPresent()
+            return try transferIfPresent()
         } catch BrewMDMPreauthorisationCustodyError.unsafeRecord {
             // Do not print the path, the bytes or the underlying read error.
+            return .refused
         }
     }
 
@@ -387,13 +399,16 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         return parent
     }
 
-    package func transferIfPresent() throws {
+    /// Moves a staged token into the daemon's custody. A newer one replaces one that the
+    /// daemon still keeps, unless the daemon holds a claim made with it.
+    @discardableResult
+    package func transferIfPresent() throws -> BrewMDMPreauthorisationHandoffOutcome {
         let (sourceParentPath, sourceName) = splitCustodyPath(sourcePath)
         let sourceParent: Int32
         do {
             sourceParent = try openCustodyDirectory(sourceParentPath)
         } catch BrewMDMPreauthorisationCustodyError.absent {
-            return
+            return .nothingStaged
         }
         defer { _ = close(sourceParent) }
         try validateDirectory(sourceParent, owner: sourceParentOwner, group: sourceParentGroup, mode: sourceParentMode)
@@ -404,7 +419,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
             O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
         )
         guard source >= 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT { return .nothingStaged }
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         defer { _ = close(source) }
@@ -441,9 +456,13 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
             group: targetParentGroup,
             mode: targetParentMode
         )
-        var existing = stat()
-        guard fstatat(targetParent, targetName, &existing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
-            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        let retained = try openRetainedToken(targetParent, targetName)
+        defer { if let retained { _ = close(retained) } }
+        // Held until the replacement is published, so the daemon cannot claim with the old
+        // token in between.
+        if let retained, flock(retained, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+            return .claimHeld
         }
         // Prepare an unpublished file while holding the staging inode lock. Retire
         // the source durably before publishing the target, so an interrupted install
@@ -467,11 +486,38 @@ package struct DarwinBrewMDMPreauthorisationHandoff {
         }
         try retireStagedFile(sourceParent, sourceName, sourceStatus)
         guard fchown(target, targetOwner, targetGroup) == 0, fsync(target) == 0,
-              renameatx_np(targetParent, temporary, targetParent, targetName, UInt32(RENAME_EXCL)) == 0 else {
+              renameatx_np(
+                targetParent, temporary, targetParent, targetName, retained == nil ? UInt32(RENAME_EXCL) : 0
+              ) == 0 else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         published = true
         guard fsync(targetParent) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        return retained == nil ? .stored : .replaced
+    }
+
+    /// The token file already in custody, or nil when there is none. Anything that the
+    /// installer did not put there is refused, not replaced. The caller closes it.
+    private func openRetainedToken(_ parent: Int32, _ name: String) throws -> Int32? {
+        let descriptor = openat(
+            parent, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == targetOwner,
+              status.st_gid == targetGroup,
+              (status.st_mode & 0o7777) == DarwinBrewMDMPreauthorisationCustodyContract.fileMode,
+              status.st_nlink == 1
+        else {
+            _ = close(descriptor)
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        return descriptor
     }
 
     private func retireStagedFile(_ parent: Int32, _ name: String, _ opened: stat) throws {

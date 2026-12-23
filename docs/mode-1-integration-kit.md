@@ -217,11 +217,15 @@ token as root before it installs the package:
    newline. Do not use a symbolic link.
 
 The installer moves an accepted file into its own custody and retires the
-staged file. Missing or unsafe staging does not fail the package install;
-verify enrolment separately with `brewmdm status`. If an interrupted
-installation lost the file, stage the token again while it has uses left and
-has not expired, or issue a new one. The staging directory belongs to the
-deployment tool, not the package.
+staged file. A new token replaces one from an earlier install that is still
+in custody. The exception is a token whose claim the daemon is completing at
+that moment: the installer then leaves the new file staged for the next
+install. The installer logs which of these happened, never the token.
+Missing or unsafe staging does not fail the package install; verify
+enrolment separately with `brewmdm status`. If an interrupted installation
+lost the file, stage the token again while it has uses left and has not
+expired, or issue a new one. The staging directory belongs to the deployment
+tool, not the package.
 
 ## Removal and replacement
 
