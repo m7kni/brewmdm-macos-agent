@@ -286,12 +286,16 @@ done
     --original https://github.com/m7kni/brewmdm-agent-core.git \
     --mirror "file://$agent_core_checkout"
 test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/m7kni/brewmdm-agent-core.git)" = "file://$agent_core_checkout"
+# Hand the second build the clones the first one made. Its pins are the same, so it
+# has nothing to fetch and a network fault cannot fail it.
+/bin/mkdir -p "$test_build_root"
+/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"
 BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --package-path "$test_package_root" \
-    --scratch-path "$test_build_root" -c release
+    --scratch-path "$test_build_root" --skip-update -c release
 test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
     --package-path "$test_package_root" \
-    --scratch-path "$test_build_root" -c release --show-bin-path | /usr/bin/tail -n 1)
+    --scratch-path "$test_build_root" --skip-update -c release --show-bin-path | /usr/bin/tail -n 1)
 if /usr/bin/cmp -s "$release_artifacts/BrewMDMBuild.o" "$test_release_artifacts/BrewMDMBuild.o"; then
     echo 'test variant build changed no BrewMDMBuild artifact bytes' >&2
     exit 1

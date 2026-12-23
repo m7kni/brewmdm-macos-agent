@@ -544,6 +544,9 @@ test "$(printf '%s\n' "$packaging_section" | grep -Fxc "          path: .private
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "              --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc "            --mirror \"file://\$GITHUB_WORKSPACE/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
 recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
+# The test-variant build reuses the production build's clones, so a network fault cannot fail it.
+test "$(grep -Fxc '/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc -- '--scratch-path "$test_build_root" --skip-update -c release' "$package_skeleton")" -eq 2 || fail
 # The packaging job runs the build-variant check once per variant, after the packaging gate.
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc '      - name: Check the compiled build variant')" -eq 1 || fail
 test "$(printf '%s\n' "$packaging_section" | grep -Fxc '          for variant in production test; do')" -eq 1 || fail
