@@ -163,3 +163,46 @@ func startedJournalRecordAllowsUnstartedCapture() throws {
   let bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   #expect(try decodeOperationJournalRecordV1(bytes).outputCaptureStarted == false)
 }
+
+// Homebrew 7.0.22's refusal of `--force-bottle` for a formula with no bottle.
+private let missingBottleRefusal =
+  "Error: `--force-bottle` passed but example/tap/widget has no bottle!\n"
+
+private func failureCategories(
+  stderr: String, named header: String?, stdout: String = ""
+) -> [String] {
+  let server = ServerOutputCategories()
+  server.record(header)
+  var gateway = HomebrewOperationOutputGateway()
+  Data(stdout.utf8).withUnsafeBytes { gateway.consume($0, stream: .stdout) }
+  Data(stderr.utf8).withUnsafeBytes { gateway.consume($0, stream: .stderr) }
+  return gateway.finish(termination: .exitedNonZero, server: server).summary.stderrCategories
+}
+
+@Test("a missing bottle has its own category where the server accepts it")
+func outputGatewayNamesAMissingBottle() {
+  #expect(
+    failureCategories(stderr: missingBottleRefusal, named: "failure-missing-bottle")
+      == ["failure-missing-bottle"])
+}
+
+@Test("a server that did not name the category is sent the unclassified failure")
+func outputGatewayKeepsTheOlderCategoryForAnOlderServer() {
+  for header in [nil, "", "failure-something-else"] {
+    #expect(failureCategories(stderr: missingBottleRefusal, named: header) == ["failure-generic"])
+  }
+}
+
+@Test("nothing but Homebrew's own refusal is called a missing bottle")
+func outputGatewayDoesNotGuessAMissingBottle() {
+  for stderr in [
+    "Error: widget: the download has no bottle manifest\n",
+    "Error: `--force-bottle` passed but the download failed\n",
+    "Error: no bottle available!\n",
+  ] {
+    #expect(
+      !failureCategories(
+        stderr: stderr, named: "failure-missing-bottle", stdout: missingBottleRefusal
+      ).contains("failure-missing-bottle"))
+  }
+}
