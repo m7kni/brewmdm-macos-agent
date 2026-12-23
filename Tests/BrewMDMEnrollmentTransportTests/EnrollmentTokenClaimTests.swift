@@ -79,6 +79,19 @@ struct EnrollmentTokenClaimTests {
     #expect(sent[0] == sent[1])
   }
 
+  @Test("a token proof cancelled while it is sent is sent again unchanged")
+  func cancelledProofIsRepeated() async throws {
+    let transport = TokenClaimTransport(status: 201, firstProofAnswer: { throw CancellationError() })
+    let pending = try await begin(transport: transport)
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      try await pending.provePreapproval()
+    }
+    try await pending.provePreapproval()
+    let sent = await transport.proofBodies
+    try #require(sent.count == 2)
+    #expect(sent[0] == sent[1])
+  }
+
   @Test("managed enrolment goes straight to the claim and proves the device key")
   func managedClaimRequiresDeviceProof() async throws {
     let transport = TokenClaimTransport(status: 201)
