@@ -205,9 +205,9 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
-    // The server refuses to repeat a claim under another name, though the token is not spent.
-    @Test("a Mac renamed during an outage repeats its token claim under the first name", arguments: ["claim", "proof"])
-    func renamedMacKeepsItsTokenClaim(_ step: String) async throws {
+    // The server repeats a pending claim under a new name, for the same token and device key.
+    @Test("a Mac renamed during an outage claims under its new name", arguments: ["claim", "proof"])
+    func renamedMacClaimsUnderItsNewName(_ step: String) async throws {
         let lost = [Result<Void, Error>](repeating: .failure(EnrollmentTransportError.retryable(.preapproval)), count: 5)
         let managed = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP", preapprovalResults: (step == "proof" ? lost : []) + [.success(())],
@@ -225,7 +225,9 @@ struct BrewMDMEnrollmentCustodianTests {
 
         try await custodian.establishSession()
 
-        #expect(Set(starter.claimedNames.withLock { $0 }) == ["Build Mac"])
+        // A claim that the server answered is resumed as it is, so it is not made again.
+        let lostClaims = [String](repeating: "Build Mac", count: 5) + ["Renamed Mac"]
+        #expect(starter.claimedNames.withLock { $0 } == (step == "claim" ? lostClaims : ["Build Mac"]))
         #expect(starter.events.withLock { $0 }.suffix(2) == (step == "proof" ? ["interactive", "remove"] : ["managed", "remove"]))
         #expect(interactive.completionCount == 1)
         #expect(await custodian.hasActiveSession())
