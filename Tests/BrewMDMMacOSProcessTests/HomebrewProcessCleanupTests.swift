@@ -53,8 +53,15 @@ private struct TestProcessGroup {
     var stderrRead: Int32
 
     static func spawnIgnoringTermination(announcing line: String = "ready") throws -> Self {
-        var stdoutPipe: [Int32] = [0, 0]
-        var stderrPipe: [Int32] = [0, 0]
+        var stdoutPipe: [Int32] = [-1, -1]
+        var stderrPipe: [Int32] = [-1, -1]
+        // Until a group owns the descriptors, a failure closes the ones that are open.
+        var handedOver = false
+        defer {
+            if !handedOver {
+                for descriptor in stdoutPipe + stderrPipe where descriptor >= 0 { close(descriptor) }
+            }
+        }
         guard pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
             throw TestProcessError.setupFailed
         }
@@ -98,17 +105,17 @@ private struct TestProcessGroup {
             throw TestProcessError.setupFailed
         }
         close(stdoutPipe[1])
+        stdoutPipe[1] = -1
         close(stderrPipe[1])
+        stderrPipe[1] = -1
+        var group = Self(processIdentifier: processIdentifier, stdoutRead: stdoutPipe[0], stderrRead: stderrPipe[0])
+        handedOver = true
         // A caller sends SIGTERM at once, so the shell must have set its trap first.
         guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]), awaitReadyLine(stdoutPipe[0]) else {
-            _ = kill(-processIdentifier, SIGKILL)
+            group.forceCleanupIfNeeded()
             throw TestProcessError.childNotReady(processIdentifier)
         }
-        return Self(
-            processIdentifier: processIdentifier,
-            stdoutRead: stdoutPipe[0],
-            stderrRead: stderrPipe[0]
-        )
+        return group
     }
 
     mutating func forceCleanupIfNeeded() {
