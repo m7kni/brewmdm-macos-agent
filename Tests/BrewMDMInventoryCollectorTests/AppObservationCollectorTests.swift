@@ -884,7 +884,7 @@ struct AppAutoPatchProgressCollectorTests {
     }
 }
 
-private struct ComplianceFixture {
+struct ComplianceFixture {
     let directory: URL
     let appVersion: String
     let status: String
@@ -894,7 +894,7 @@ private struct ComplianceFixture {
     let modifiedAt: UInt64
 }
 
-private func makeObservationScratchDirectory() throws -> URL {
+func makeObservationScratchDirectory() throws -> URL {
     // The collector rejects symlinks in every path component. Use the physical
     // scratch root, not a temporary URL that may spell it through /tmp or /var.
     let url = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
@@ -905,7 +905,7 @@ private func makeObservationScratchDirectory() throws -> URL {
     return url
 }
 
-private func createAppAutoPatchBundle(
+func createAppAutoPatchBundle(
     in directory: URL,
     shortVersion: String,
     buildVersion: String
@@ -938,7 +938,7 @@ private func writeObservationPlist(_ dictionary: [String: Any], to url: URL) thr
     try data.write(to: url)
 }
 
-private func writeComplianceFixture(_ fixture: ComplianceFixture) throws {
+func writeComplianceFixture(_ fixture: ComplianceFixture) throws {
     let fileURL = fixture.directory.appendingPathComponent("compliance.json")
     let payload: [String: Any] = [
         "appVersion": fixture.appVersion,

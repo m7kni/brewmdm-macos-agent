@@ -47,20 +47,25 @@ enum PreauthorisedDeviceEnrollmentClient {
       withJSONObject: initiation, options: [.sortedKeys, .withoutEscapingSlashes])
     _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     let response = try await transport.createClaim(body: body)
-    if response.statusCode == 403 || response.isTemporarilyUnavailable {
-      // A public refusal carries no cause, so it settles nothing about the token.
-      throw EnrollmentTransportError.retryable(.preapproval)
+    if response.statusCode == 403,
+      let refusal = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body),
+      refusal["messageType"] as? String == "preauthorized-claim-refused"
+    {
+      throw EnrollmentTransportError.tokenRefused
     }
-    guard [200, 201].contains(response.statusCode) else { throw EnrollmentTransportError.terminal }
-    let value = try PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body)
-    let claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
-      value, expectedPublicKey: publicKey,
-      expectedDeviceName: proposal.deviceName, expectedPlacement: proposal.placement,
-      macIdentity: proposal.macIdentity, replayed: response.statusCode == 200
-    )
-    guard try DeviceAuthenticationProtocolV2.isFresh(
-      claim.preapprovalEnvelope, serverUnixSeconds: unixSeconds()),
-      claim.expiresAt > unixSeconds() else { throw EnrollmentTransportError.terminal }
+    // Any other answer, such as a proxy's 403, a 404 or a malformed claim, settles nothing about
+    // the token, and the server returns the same claim to an equal request.
+    guard [200, 201].contains(response.statusCode),
+      let value = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body),
+      let claim = try? EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+        value, expectedPublicKey: publicKey,
+        expectedDeviceName: proposal.deviceName, expectedPlacement: proposal.placement,
+        macIdentity: proposal.macIdentity, replayed: response.statusCode == 200
+      ),
+      (try? DeviceAuthenticationProtocolV2.isFresh(
+        claim.preapprovalEnvelope, serverUnixSeconds: unixSeconds())) == true,
+      claim.expiresAt > unixSeconds()
+    else { throw EnrollmentTransportError.retryable(.preapproval) }
     return claim
   }
 }

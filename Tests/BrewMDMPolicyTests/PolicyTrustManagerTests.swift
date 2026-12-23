@@ -65,42 +65,70 @@ struct PolicyTrustManagerTests {
     #expect(replaced.pinnedTrust.policyRootFingerprint == fixture.nextRootFingerprint)
   }
 
-  @Test("same-instance re-enrollment may repin only the exact existing root")
-  func sameInstanceNewDeviceRequiresExactPinnedRoot() async throws {
+  @Test("a new enrolment with the same instance takes the root it was given", arguments: [3, 4] as [UInt64])
+  func sameInstanceNewDeviceTakesEnrolledRoot(epoch: UInt64) async throws {
     let fixture = try PolicyTrustFixture()
     let store = PolicyTrustManagerTestStore()
     let manager = PolicyTrustManager(store: store)
     try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
     #expect(try await manager.accept(fixture.bundle()) == .accepted)
     let stale = try #require(await store.validState())
-    let substitutedRoot = try fixture.replacementBootstrap(
-      instanceId: fixture.instanceId,
-      deviceId: fixture.otherDeviceId,
-      rootKey: fixture.nextRootKey
-    )
-
-    await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
-      try await manager.reconcile(
-        substitutedRoot.bootstrap,
-        authority: substitutedRoot.authority
-      )
-    }
-    #expect(await store.validState() == stale)
-
     let replacement = try fixture.replacementBootstrap(
       instanceId: fixture.instanceId,
       deviceId: fixture.otherDeviceId,
-      rootKey: fixture.rootKey
+      rootKey: fixture.nextRootKey,
+      policyKeyEpoch: epoch
     )
+    var unverified = replacement.bootstrap
+    unverified.signature = PolicyTrustFixture.placeholderSignature
+    let otherEpoch = try fixture.replacementBootstrap(
+      instanceId: fixture.instanceId,
+      deviceId: fixture.otherDeviceId,
+      rootKey: fixture.nextRootKey,
+      policyKeyEpoch: epoch + 1
+    )
+    // Only the root that the new enrolment vouches for, and only for the new device.
+    for (bootstrap, authority) in [
+      (unverified, replacement.authority),
+      (otherEpoch.bootstrap, replacement.authority),
+      (replacement.bootstrap, fixture.authority()),
+    ] {
+      await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
+        try await manager.reconcile(bootstrap, authority: authority)
+      }
+      #expect(await store.validState() == stale)
+    }
+
     try await manager.reconcile(replacement.bootstrap, authority: replacement.authority)
 
     let replaced = try #require(await store.validState())
     #expect(replaced.lastKnownGood == nil)
     #expect(replaced.pinnedTrust.instanceId == fixture.instanceId)
     #expect(replaced.pinnedTrust.deviceId == fixture.otherDeviceId)
-    #expect(replaced.pinnedTrust.policyKeyEpoch == 3)
-    #expect(replaced.pinnedTrust.policyRootPublicKey == fixture.rootPublicKey)
-    #expect(replaced.pinnedTrust.policyRootFingerprint == fixture.rootFingerprint)
+    #expect(replaced.pinnedTrust.policyKeyEpoch == epoch)
+    #expect(replaced.pinnedTrust.policyRootPublicKey == fixture.nextRootPublicKey)
+    #expect(replaced.pinnedTrust.policyRootFingerprint == fixture.nextRootFingerprint)
+  }
+
+  @Test("an enrolled device keeps its pinned root whatever bootstrap it is offered")
+  func sameDeviceBootstrapNeverReplacesRoot() async throws {
+    let fixture = try PolicyTrustFixture()
+    let store = PolicyTrustManagerTestStore()
+    let manager = PolicyTrustManager(store: store)
+    try await manager.bootstrap(fixture.bootstrap, authority: fixture.authority())
+    #expect(try await manager.accept(fixture.bundle()) == .accepted)
+    let pinned = try #require(await store.validState())
+    let offered = try fixture.replacementBootstrap(
+      instanceId: fixture.instanceId,
+      deviceId: fixture.deviceId,
+      rootKey: fixture.nextRootKey,
+      policyKeyEpoch: 4
+    )
+
+    await #expect(throws: PolicyTrustManagerError.bootstrapRejected) {
+      try await manager.reconcile(offered.bootstrap, authority: offered.authority)
+    }
+    #expect(await store.validState() == pinned)
   }
 
   @Test("bootstrap requirement distinguishes absent current and changed authority")

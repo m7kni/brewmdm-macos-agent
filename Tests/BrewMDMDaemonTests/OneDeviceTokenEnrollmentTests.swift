@@ -6,6 +6,7 @@ import BrewMDMXPC
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
@@ -48,6 +49,31 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(!mac.custodyHolds("pre-authorisation.v1"))
         let binding = try mac.bindingStore.read(verifyingWith: FixedSigningKey().publicBytes)
         #expect(binding.deviceID == deviceID)
+        #expect(binding.approvalProvenance == .organisationalAuthorisation)
+    }
+
+    // Nil is a response that never arrived.
+    @Test(
+        "a staged token enrols after a first claim answer that is not a refusal",
+        arguments: [nil, 400, 401, 403, 404, 409, 429, 500, 502, 503, 504] as [Int?]
+    )
+    func unclearClaimAnswerStillEnrols(_ status: Int?) async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport(firstClaimAnswer: {
+            guard let status else { throw EnrollmentHTTPTransportError.transportFailedPostDispatch }
+            return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
+        })
+        let heldDuringWait = Mutex<[Bool]>([])
+        let custodian = mac.custodian(transport, sleep: { [held = mac.stagedTokenIsHeld] _ in
+            heldDuringWait.withLock { $0.append(held()) }
+        })
+
+        try await custodian.establishSession()
+
+        #expect(await transport.steps == ["claim", "claim", "proof", "challenge", "completion"])
+        #expect(heldDuringWait.withLock { $0 } == [true])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+        let binding = try mac.bindingStore.read(verifyingWith: FixedSigningKey().publicBytes)
         #expect(binding.approvalProvenance == .organisationalAuthorisation)
     }
 
@@ -122,6 +148,12 @@ private final class EnrollingMac {
         FileManager.default.fileExists(atPath: custody.appending(path: name).path)
     }
 
+    /// Reads the staged token's presence without holding this fixture.
+    var stagedTokenIsHeld: @Sendable () -> Bool {
+        let path = custody.appending(path: "pre-authorisation.v1").path
+        return { FileManager.default.fileExists(atPath: path) }
+    }
+
     private func own(_ url: URL, mode: mode_t) throws {
         guard chown(url.path, geteuid(), getegid()) == 0, chmod(url.path, mode) == 0 else {
             throw CocoaError(.fileWriteUnknown)
@@ -146,7 +178,10 @@ private final class EnrollingMac {
         )
     }
 
-    func custodian(_ transport: ClaimRouteTransport) -> BrewMDMEnrollmentCustodian {
+    func custodian(
+        _ transport: ClaimRouteTransport,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() }
+    ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
             configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
                 testPath: configuration.path, expectedOwnerID: geteuid(),
@@ -160,7 +195,7 @@ private final class EnrollingMac {
                 fileOwner: geteuid(), fileGroup: getegid()
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
-            statusUpdater: DiscardedStatus(), sleep: { _ in throw CancellationError() }
+            statusUpdater: DiscardedStatus(), sleep: sleep
         )
     }
 }
@@ -194,9 +229,16 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
 /// shape through the protocol package, not a live server transaction.
 private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     private(set) var steps = [String]()
+    private var firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
+
+    init(firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil) {
+        self.firstClaimAnswer = firstClaimAnswer
+    }
 
     func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
         steps.append("claim")
+        // The server replays the claim it already made, so the answer to a retry has status 200.
+        let isReplay = steps.count > 1
         let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
         #expect(request["messageType"] as? String == "preauthorized-claim-initiation")
         #expect(request["preAuthorization"] as? String
@@ -211,7 +253,11 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
         projected.append(0)
         projected.append(try Self.json(projection))
-        return EnrollmentHTTPResponse(statusCode: 201, retryAfter: nil, body: try Self.json([
+        if let answer = firstClaimAnswer {
+            firstClaimAnswer = nil
+            return try answer()
+        }
+        return EnrollmentHTTPResponse(statusCode: isReplay ? 200 : 201, retryAfter: nil, body: try Self.json([
             "messageType": "preauthorized-claim-created", "protocolVersion": 2,
             "instanceId": instanceID, "claimId": claimID, "authorizationUseId": authorizationUseID,
             "claimSecret": Self.encoded(2), "expiresAt": unixTime + 300,

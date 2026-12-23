@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import Darwin
 import Foundation
 
 /// The daemon supplies the acknowledged enrolment, online response and session
@@ -9,6 +10,10 @@ package struct ScriptPolicyAdmission: Sendable {
     private let instanceID: String
     private let deviceID: String
 
+    private static func workspaceRoot(in directory: String) -> String {
+        directory + "/managed-script-workspaces"
+    }
+
     package init(directory: String, origin: String, instanceID: String, deviceID: String, publicationID: String) throws {
         let identity = try ManagedScriptLedgerIdentity(origin: origin, instanceID: instanceID, deviceID: deviceID)
         ledger = DarwinManagedScriptRunLedger(
@@ -18,6 +23,17 @@ package struct ScriptPolicyAdmission: Sendable {
         self.directory = directory
         self.instanceID = instanceID
         self.deviceID = deviceID
+    }
+
+    /// Clears the files of a script that was running when the daemon last stopped. Call it as the
+    /// daemon starts, before any script can run.
+    package static func removeLeftovers(in directory: String) {
+        let root = workspaceRoot(in: directory)
+        var status = stat()
+        guard lstat(root, &status) == 0 else { return }
+        // Making a run's directory removes every earlier one. A folder that is not the
+        // account's own private one is refused and left alone.
+        try? ManagedScriptWorkspace(rootPath: root, body: Data()).remove()
     }
 
     package func retryPending(
@@ -42,7 +58,7 @@ package struct ScriptPolicyAdmission: Sendable {
         )
         let plan = ManagedScriptRunPlan(
             authority: authority, ledger: ledger,
-            runner: MacOSManagedScriptRunner(workspaceRoot: directory + "/managed-script-workspaces", limits: limits),
+            runner: MacOSManagedScriptRunner(workspaceRoot: Self.workspaceRoot(in: directory), limits: limits),
             now: now
         )
         try await ManagedScriptContainmentAdapter(

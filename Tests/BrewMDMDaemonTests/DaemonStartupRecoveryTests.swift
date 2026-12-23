@@ -72,6 +72,57 @@ struct DaemonStartupRecoveryTests {
     )
   }
 
+  @Test("a policy refresh that fails does not hold back the daemon runtime")
+  func policyFaultReachesRuntimeStartup() {
+    #expect(DaemonRuntimeSurfaceStartup(.notConverging) == .startAwaitingPolicy)
+    #expect(DaemonRuntimeSurfaceStartup(.cancelled) == .retry)
+  }
+
+  @Test("policy-gated work waits for an answered refresh and then runs once")
+  func gatedWorkWaitsForPolicy() async {
+    let probe = StartupRecoveryProbe(outcomes: [.preservedFailure, .preservedFailure, .success])
+    await DaemonPolicyGatedWork(recovery: DaemonStartupRecovery(
+      sleep: { duration in await probe.recordSleep(duration) }
+    )).run(
+      awaitingPolicy: true,
+      refresh: { _ = try await probe.attempt() },
+      beforeRetry: { await probe.recordRetry() },
+      work: { await probe.recordWork() }
+    )
+
+    #expect(await probe.attemptCount() == 3)
+    #expect(await probe.sleeps() == [.seconds(30), .seconds(30)])
+    #expect(await probe.retryCount() == 2)
+    #expect(await probe.attemptsBeforeWork() == [3])
+  }
+
+  @Test("policy-gated work never runs when the daemon stops during the wait")
+  func gatedWorkStaysClosedWhenStopped() async {
+    let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])
+    await DaemonPolicyGatedWork(recovery: DaemonStartupRecovery(
+      sleep: { _ in throw CancellationError() }
+    )).run(
+      awaitingPolicy: true,
+      refresh: { _ = try await probe.attempt() },
+      work: { await probe.recordWork() }
+    )
+
+    #expect(await probe.attemptCount() == 1)
+    #expect(await probe.attemptsBeforeWork().isEmpty)
+  }
+
+  @Test("policy-gated work starts at once when startup had an answer")
+  func gatedWorkStartsWithAnswer() async {
+    let probe = StartupRecoveryProbe(outcomes: [])
+    await DaemonPolicyGatedWork(recovery: DaemonStartupRecovery()).run(
+      awaitingPolicy: false,
+      refresh: { _ = try await probe.attempt() },
+      work: { await probe.recordWork() }
+    )
+
+    #expect(await probe.attemptsBeforeWork() == [0])
+  }
+
   @Test("a Mac waiting for its configuration keeps its status and reads again every 30 seconds")
   func waitsForConfigurationWithoutFailingClosed() async {
     let probe = StartupRecoveryProbe(outcomes: [.notConfigured, .notConfigured, .success])
@@ -122,6 +173,7 @@ private actor StartupRecoveryProbe {
   private var recordedHealth: [RuntimeStartupHealth] = []
   private var attempts = 0
   private var retries = 0
+  private var workStarts: [Int] = []
 
   init(outcomes: [Outcome]) {
     self.outcomes = outcomes
@@ -146,6 +198,8 @@ private actor StartupRecoveryProbe {
   }
 
   func recordRetry() { retries += 1 }
+  func recordWork() { workStarts.append(attempts) }
+  func attemptsBeforeWork() -> [Int] { workStarts }
 
   func attemptCount() -> Int { attempts }
   func sleeps() -> [Duration] { recordedSleeps }

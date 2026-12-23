@@ -214,6 +214,8 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
 {
   case invalidInput
   case terminal
+  /// The server refused the enrolment token. No other failure says the token cannot be used.
+  case tokenRefused
   case splitOriginInteractiveClaimNotFound
   case cancelled
   case retryable(EnrollmentRetryState)
@@ -225,6 +227,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
     switch self {
     case .invalidInput: "invalid-input"
     case .terminal: "terminal"
+    case .tokenRefused: "token-refused"
     case .splitOriginInteractiveClaimNotFound: "split-origin-interactive-claim-not-found"
     case .cancelled: "cancelled"
     case .retryable(let state): "retryable-\(state)"
@@ -588,12 +591,15 @@ enum EnrollmentApplicationModels {
         receiptValue,
         "expectedPolicyKeyEpoch"
       )
+      // The token fixes the placement, and only the receipt says what it is.
+      let placementIsExpected =
+        expected.approvalProvenance == .organisationalAuthorisation || placement == expected.placement
       guard instanceId == expected.instanceId,
         claimId == expected.claimId,
         deviceId == expected.deviceId,
         keyId == expected.keyId,
         deviceName == expected.deviceName,
-        placement == expected.placement,
+        placementIsExpected,
         deviceAuthorityVersion == expected.deviceAuthorityVersion,
         expectedPolicyKeyEpoch == expected.expectedPolicyKeyEpoch
       else {

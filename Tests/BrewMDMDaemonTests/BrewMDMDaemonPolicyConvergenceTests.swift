@@ -140,6 +140,34 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
     }
 
+    @Test("a policy fault stays visible until a refresh gets an answer", arguments: [
+        BrewMDMDaemonBlockingReason.policyTrustUnavailable, .policyAuthorityChanged,
+    ])
+    func policyFaultOutlivesRuntimeStart(reason: BrewMDMDaemonBlockingReason) throws {
+        for answer in [nil, PolicyRefreshError.noPolicyAssigned] {
+            let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+            statusStore.update(try .notConverging(reason: reason))
+
+            // The runtime starts, then inventory fails and recovers.
+            statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            #expect(statusStore.daemonStatus().blockingReason == reason)
+            statusStore.update(try .notConverging(reason: .inventoryPublicationUnavailable))
+            #expect(statusStore.daemonStatus().blockingReason == .inventoryPublicationUnavailable)
+            statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+            #expect(statusStore.daemonStatus().blockingReason == reason)
+
+            // No answer, and an answer that was refused, both leave the fault standing.
+            for failure in [PolicyRefreshError.unavailable, .responseRejected] {
+                statusStore.recordPolicyRefresh(failure: failure)
+                #expect(statusStore.daemonStatus().state == .enrolledNotConverging)
+                #expect(statusStore.daemonStatus().blockingReason == reason)
+            }
+            statusStore.recordPolicyRefresh(failure: answer)
+            #expect(statusStore.daemonStatus().state == .enrolled)
+            #expect(statusStore.daemonStatus().blockingReason == nil)
+        }
+    }
+
     @Test("unavailable policy state keeps its bounded logging cause while presenting trust unavailable")
     func unavailablePolicyStateLogsItsCause() async throws {
         let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })

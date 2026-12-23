@@ -70,7 +70,9 @@ the scan budget but are not installed state. Startup, accepted managed-operation
 results and periodic scans share one signature-aware publisher: one report may
 be active and only the latest distinct state may remain pending. Only the
 signature derived from the exact collected snapshot is acknowledged after its
-upload succeeds, so an unchanged failed state is retried by a later scan.
+upload succeeds, so an unchanged failed state is retried by a later scan. The
+signature also covers the policy's package catalogue, so a policy that arrives
+after the first report, or changes the catalogue later, causes one new report.
 This is eventual stable-state reconciliation, not an audit stream: a complete
 change between scans and same-version metadata-only changes are not observed.
 
@@ -100,7 +102,16 @@ The exact transport and state contract is
 verified-state boundary. Bootstrap requires package-scoped enrollment authority
 that current runtime targets cannot construct. The sole atomic record is either
 trust-only or a last-known-good policy; corrupt state is never equivalent to
-absence and never permits repinning.
+absence and never permits repinning. A completed new enrolment resets trust: the
+bootstrap verified against it replaces the stored root and policy, with the same
+instance or another. It does not replace a damaged trust record: the Mac then
+stays blocked, with no policy it can use. For an enrolled device only a signed
+root transition can change the root.
+
+Policy does not sign everything the server sets. Diagnostics settings and the
+server's Homebrew configuration come with the agent update poll, over the
+enrolled device's session. They keep applying while policy cannot be refreshed
+or verified.
 
 A root transition can pin epoch N+1 while retaining an N-signed policy only for
 offline evaluation. From that transition onward an N-only bundle cannot update
