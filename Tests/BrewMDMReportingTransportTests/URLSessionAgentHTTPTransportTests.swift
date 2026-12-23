@@ -1403,6 +1403,23 @@ struct URLSessionAgentHTTPTransportTests {
     await #expect(throws: AgentOperationAuthenticationError.unauthorized) {
       _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
     }
+    for status in [400, 409] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: status, bodyChunks: []))
+      await #expect(throws: AgentOperationReportRefusedError.refused) {
+        _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+      }
+    }
+    for status in [429, 503] {
+      AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: status, bodyChunks: []))
+      await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+        _ = try await transport.acknowledgeOperation(body: acknowledgement, credential: credential)
+      }
+    }
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 400, bodyChunks: []))
+    let commandFailure = try failureBytes()
+    await #expect(throws: AgentOperationReportRefusedError.refused) {
+      _ = try await transport.sendCommandFailure(body: commandFailure, credential: credential)
+    }
     let atLimit = Data(repeating: 3, count: commandLimit)
     AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: [atLimit]))
     #expect(try await transport.acknowledgeOperation(body: acknowledgement, credential: credential) == atLimit)

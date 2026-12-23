@@ -107,14 +107,17 @@ package struct HomebrewRemoteOperationClient: Sendable {
     // There is intentionally one offer poller.  A command is fetched first,
     // then the existing mutation offer path is considered only when no command
     // is present, so the two paths cannot race each other in the daemon.
-    package func receiveNextOffer() async throws -> HomebrewRemoteOffer? {
+    package func receiveNextOffer(
+        skippingCommand: @Sendable (CommandOfferV1) -> Bool = { _ in false }
+    ) async throws -> HomebrewRemoteOffer? {
         if let bytes = try await retry(ports.receiveCommandOffer) {
             do {
                 let offer = try decodeCommandOfferV1(bytes)
                 guard offer.leaseExpiresAt > now() else {
                     throw HomebrewRemoteOperationClientError.invalidOffer
                 }
-                return .command(offer)
+                // A command whose report was given up must not hide the other work.
+                if !skippingCommand(offer) { return .command(offer) }
             } catch let error as HomebrewRemoteOperationClientError {
                 throw error
             } catch {
@@ -436,7 +439,10 @@ package struct HomebrewRemoteOperationClient: Sendable {
         let maximum = OperationTransportLimitsV1.maximumDeliveryAttempts
         for attempt in 0 ..< maximum {
             guard !Task.isCancelled else { throw HomebrewRemoteOperationClientError.cancelled }
-            do { return try await operation() } catch {
+            do { return try await operation() } catch HomebrewRemoteOperationClientError.refused {
+                // Sending the same bytes again at once cannot change a judgement.
+                throw HomebrewRemoteOperationClientError.refused
+            } catch {
                 if Task.isCancelled { throw HomebrewRemoteOperationClientError.cancelled }
                 guard attempt + 1 < maximum else {
                     throw HomebrewRemoteOperationClientError.deliveryFailed

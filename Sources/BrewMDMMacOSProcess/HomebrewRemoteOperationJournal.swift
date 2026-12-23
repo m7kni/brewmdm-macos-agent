@@ -750,11 +750,15 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
     private let presentationFault: @Sendable (OperationPresentationTransactionBoundary) throws -> Void
     private let presentationHistoryName = "operation-presentation-history.v1"
     private let presentationMarkerName = ".operation-presentation-history.pending.v1"
-    package init() {
+    let refusals: HomebrewReportRefusals
+    package init(reportGivenUp: @escaping @Sendable () -> Void = {}) {
         directory = URL(filePath: "/private/var/db/brewmdm", directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-remote-operation.v1")
         ownerUID = getuid()
         presentationFault = { _ in }
+        refusals = HomebrewReportRefusals(
+            directory: directory, name: "homebrew-remote-operation.given-up", onGiveUp: reportGivenUp
+        )
     }
     package init(
         testDirectory: String,
@@ -764,6 +768,9 @@ package final class DarwinHomebrewRemoteOperationJournal: @unchecked Sendable {
         url = directory.appending(path: "homebrew-remote-operation.v1")
         ownerUID = getuid()
         self.presentationFault = presentationFault
+        refusals = HomebrewReportRefusals(
+            directory: directory, name: "homebrew-remote-operation.given-up", onGiveUp: {}
+        )
         // The test seam receives a freshly-created scratch directory. Make its
         // intended security contract explicit before exercising store behavior.
         _ = chmod(directory.path, S_IRWXU)
@@ -1100,10 +1107,15 @@ package final class HomebrewRemoteOperationJournalCommitter:
                   prior.deliveryAttemptId == priorOffer.deliveryAttemptId,
                   prior.offerDigest == priorOffer.offerDigest
             else { throw HomebrewRemoteOperationJournalError.corrupt }
+            let givenUp = journal.refusals.isGivenUp(prior.deliveryAttemptId)
             if priorOffer == offer {
+                // A given-up attempt that never ran is not run now.
+                guard !givenUp || prior.phase == "terminal" else {
+                    throw HomebrewRemoteOperationJournalError.conflict
+                }
                 return operation
             }
-            guard prior.phase == "terminal" else {
+            guard prior.phase == "terminal" || givenUp else {
                 throw HomebrewRemoteOperationJournalError.conflict
             }
         }
@@ -1135,6 +1147,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
         if record.phase == "terminal",
       ["prelaunch-failed", "post-start-failed"].contains(record.terminalDisposition ?? "")
     {
+            return nil
+        }
+        // A containment report still waiting is flushed through recovery, so it
+        // keeps the operation even when another of its reports was given up.
+        if record.terminalDisposition != "report-pending",
+           journal.refusals.isGivenUp(record.deliveryAttemptId) {
             return nil
         }
         return try remoteOperation(from: offer)
@@ -1278,9 +1296,9 @@ package final class HomebrewRemoteOperationJournalCommitter:
               envelope.recoveryContext == recoveryBytes
         else { throw HomebrewRemoteOperationJournalError.conflict }
         if envelope.startRequest == nil {
-            let acknowledgement = try await client.acknowledge(
-                requestBytes: acknowledgementRequest
-            )
+            let acknowledgement = try await reporting(offer.deliveryAttemptId) {
+                try await client.acknowledge(requestBytes: acknowledgementRequest)
+            }
             let acknowledgementBytes = try canonicalOperationBytes(acknowledgement)
             let startRequestBytes = try canonicalOperationBytes(OperationStartRequestV1(
                 operationId: offer.operationId,
@@ -1323,7 +1341,9 @@ package final class HomebrewRemoteOperationJournalCommitter:
         let record = try decodeOperationJournalRecordV1(envelope.record)
         let preStateDigest = try digestData(try required(record.preStateDigest))
         let startRequest = try required(envelope.startRequest)
-        let receipt = try await client.start(requestBytes: startRequest)
+        let receipt = try await reporting(offer.deliveryAttemptId) {
+            try await client.start(requestBytes: startRequest)
+        }
         let started = try makeRecord(
             offer, phase: "start-accepted", pre: preStateDigest,
             start: try hashOperationV1(.startReceipt(receipt)), report: nil, result: nil,
@@ -1447,6 +1467,8 @@ package final class HomebrewRemoteOperationJournalCommitter:
             else { throw HomebrewRemoteOperationJournalError.corrupt }
             return
         }
+        // With its output given up, a result could not name a delivered chunk.
+        guard !journal.refusals.isGivenUp(prior.deliveryAttemptId) else { return }
         let offer = try decodeOperationOfferV1(envelope.offer)
     let manifest: OperationOutputManifestV1
     if let bytes = envelope.outputManifest {
@@ -1543,8 +1565,11 @@ package final class HomebrewRemoteOperationJournalCommitter:
     guard let envelope = try journal.read(), let chunkBytes = envelope.outputChunk else { return }
     guard envelope.outputChunkReceipt == nil else { return }
     let prior = try decodeOperationJournalRecordV1(envelope.record)
+    guard !journal.refusals.isGivenUp(prior.deliveryAttemptId) else { return }
     let chunk = try decodeOperationOutputChunkV1(chunkBytes)
-    let receipt = try await client.sendOutputChunk(chunkBytes: chunkBytes)
+    guard let receipt = try await report(chunk.deliveryAttemptId, {
+      try await client.sendOutputChunk(chunkBytes: chunkBytes)
+    }) else { return }
     guard receipt.ordinal == chunk.ordinal else {
       throw HomebrewRemoteOperationJournalError.corrupt
     }
@@ -1574,7 +1599,9 @@ package final class HomebrewRemoteOperationJournalCommitter:
     package func deliverPendingResult() async throws {
         guard let envelope = try journal.read(), let resultBytes = envelope.result else { return }
         let prior = try decodeOperationJournalRecordV1(envelope.record)
-        guard prior.phase == "terminal", prior.terminalDisposition == "result-pending" else { return }
+        guard prior.phase == "terminal", prior.terminalDisposition == "result-pending",
+              !journal.refusals.isGivenUp(prior.deliveryAttemptId)
+        else { return }
         let value = try decodeOperationResultV1(resultBytes)
         if value.outputManifest.disposition != "not-captured" {
           guard let manifestBytes = envelope.outputManifest else {
@@ -1585,7 +1612,9 @@ package final class HomebrewRemoteOperationJournalCommitter:
             receiptBytes: envelope.outputChunkReceipt, journal: prior
           )
         }
-        let receipt = try await client.sendResult(resultBytes: resultBytes)
+        guard let receipt = try await report(value.deliveryAttemptId, {
+            try await client.sendResult(resultBytes: resultBytes)
+        }) else { return }
         let offer = try decodeOperationOfferV1(envelope.offer)
         let pre = try prior.preStateDigest.map { try digestData($0) }
         let start: Data?
@@ -1623,8 +1652,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
                 record.terminalDisposition ?? ""
               )
         else { throw HomebrewRemoteOperationJournalError.corrupt }
-        guard envelope.failureReceipt == nil else { return }
-        let receipt = try await client.sendFailure(requestBytes: requestBytes)
+        guard envelope.failureReceipt == nil,
+              !journal.refusals.isGivenUp(record.deliveryAttemptId)
+        else { return }
+        guard let receipt = try await report(record.deliveryAttemptId, {
+            try await client.sendFailure(requestBytes: requestBytes)
+        }) else { return }
         let receiptBytes = try canonicalOperationBytes(receipt)
     try journal.write(
       try JournalEnvelopeV1(
@@ -1641,6 +1674,29 @@ package final class HomebrewRemoteOperationJournalCommitter:
             failureReceipt: receiptBytes
         ))
     }
+    /// Sends one report. Returns nil when the server's refusals have now given the
+    /// attempt up, and throws while the report is still to be sent again.
+    private func report<T>(_ attempt: String, _ send: () async throws -> T) async throws -> T? {
+        do {
+            let value = try await send()
+            journal.refusals.delivered()
+            return value
+        } catch HomebrewRemoteOperationClientError.refused {
+            guard journal.refusals.refused(attempt, at: now()) else {
+                throw HomebrewRemoteOperationClientError.refused
+            }
+            return nil
+        }
+    }
+
+    /// As report, for a step that must not go on once the attempt is given up.
+    private func reporting<T>(_ attempt: String, _ send: () async throws -> T) async throws -> T {
+        guard let value = try await report(attempt, send) else {
+            throw HomebrewRemoteOperationClientError.refused
+        }
+        return value
+    }
+
   private func required<T>(_ value: T?) throws -> T {
     guard let value else { throw HomebrewRemoteOperationJournalError.corrupt }
     return value

@@ -16,6 +16,11 @@ package protocol HomebrewRemoteOperationWorkerRunning: Sendable {
 package protocol HomebrewRemoteCommandWorkerRunning: Sendable {
     func drain() async -> Bool
     func run(_ offer: CommandOfferV1) async -> Bool
+    func hasGivenUp(_ offer: CommandOfferV1) -> Bool
+}
+
+extension HomebrewRemoteCommandWorkerRunning {
+    package func hasGivenUp(_: CommandOfferV1) -> Bool { false }
 }
 
 // Tap offers remain a distinct journal authority.  In particular, they cannot
@@ -202,7 +207,9 @@ package struct HomebrewRemoteOperationWorker: Sendable {
 
         let offer: HomebrewRemoteOffer?
         do {
-            offer = try await client.receiveNextOffer()
+            offer = try await client.receiveNextOffer(skippingCommand: { [commandWorker] in
+                commandWorker.hasGivenUp($0)
+            })
         } catch {
             return Task.isCancelled ? .cancelled : recoveryRetry
         }

@@ -101,6 +101,22 @@ struct HomebrewReportWedgeTests {
         #expect(await server.resultAttempts == [wedgeAttempt(1)])
     }
 
+    @Test("a command whose report was given up does not hide the other work")
+    func givenUpCommandIsSkippedByThePoller() async throws {
+        let command = try wedgeOffer(attempt: 1)
+        let bytes = try JSONEncoder().encode(command)
+        let client = HomebrewRemoteOperationClient(
+            ports: HomebrewRemoteOperationHTTPPorts(
+                receiveCommandOffer: { bytes }, receiveOffer: { nil },
+                acknowledge: { _ in Data() }, start: { _ in Data() },
+                outputChunk: { _ in Data() }, result: { _ in Data() }
+            ), now: { 1 }, wait: { _ in }
+        )
+
+        #expect(try await client.receiveNextOffer() == .command(command))
+        #expect(try await client.receiveNextOffer(skippingCommand: { $0 == command }) == nil)
+    }
+
     @Test("a package failure report the server keeps refusing no longer blocks recovery")
     func refusedPackageReportIsGivenUp() async throws {
         let fixture = try JournalFixture()
