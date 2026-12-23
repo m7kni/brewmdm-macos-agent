@@ -140,6 +140,7 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm-scripts/results/status.v1.json	file	store	tree
 /private/var/db/brewmdm-scripts/results/.status.v1.json.tmp	file	store	tree
 /private/var/db/brewmdm-scripts/results/.result.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/results/pass.v1	file	store	tree
 /private/etc/brewmdm/policy-trust.v1.json	file	external	shell
 /private/etc/brewmdm/enrollment.v1.json	file	external	never
 /private/var/db/brewmdm-bootstrap	directory	external	never

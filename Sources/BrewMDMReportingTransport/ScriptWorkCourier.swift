@@ -68,8 +68,7 @@ package struct ScriptWorkCourier: Sendable {
   private static let journalName = "script-work-sent.v1.json"
   private static let journalTemporaryName = ".script-work-sent.v1.json.tmp"
   private static let statusFile = "status.v1.json"
-  /// For the runner to end a script that used all its time and to write the result.
-  private static let endingMilliseconds: UInt64 = 60_000
+  private static let passFile = "pass.v1"
 
   private let sessionAcquirer: any DeviceSessionAcquiring
   private let transport: any ScriptWorkTransport
@@ -111,8 +110,9 @@ package struct ScriptWorkCourier: Sendable {
   }
 
   /// Sends the runner's status and results, then fetches its work. True only when the server says
-  /// that it has no such route, so its scripts arrive in the policy, and work from an earlier answer
-  /// has ended. Otherwise no script may run from the policy in this cycle, or one could run twice.
+  /// that it has no such route, so its scripts arrive in the policy, and the runner is done with work
+  /// from an earlier answer. Otherwise no script may run from the policy in this cycle, or one could
+  /// run twice.
   package func exchange() async -> Bool {
     var journal = readJournal()
     let statusBytes = try? readResultFile(Self.statusFile, maximumBytes: Int(ScriptWorkLimitsV1.statusBytes))
@@ -123,7 +123,7 @@ package struct ScriptWorkCourier: Sendable {
     do {
       let floor = status?.issuedAtFloor ?? 0
       let answer = try await withSession { try await transport.scriptWork(after: floor, credential: $0) }
-      if answer.statusCode == 404 { return try endStoredWork() }
+      if answer.statusCode == 404 { return try policyScriptsMayRun() }
       // The server offers this Mac nothing now, so work from an earlier answer must not start. A
       // script that has begun goes on, and its result is another file.
       if answer.statusCode == 204 { try work.remove() }
@@ -137,27 +137,33 @@ package struct ScriptWorkCourier: Sendable {
     }
   }
 
-  /// True when the runner can no longer be busy with stored work, which is then gone. Work that is
-  /// still good stays: the runner goes on with it, and it counts again if the route comes back.
-  private func endStoredWork() throws -> Bool {
-    if let stored = try? work.read(), let expiresAt = Self.expiry(of: stored) {
-      // The last script may start just before the work expires and use its whole time.
-      let end = expiresAt + ScriptWorkLimitsV1.libraryTimeoutMilliseconds + Self.endingMilliseconds
-      guard UInt64(max(0, Date().timeIntervalSince1970 * 1000)) >= end else { return false }
-    }
+  /// Work that is still good stays, so a route that is away for a moment repeats no script. Other
+  /// work goes first, and then only a pass that began before can still run a script. No clock says
+  /// when that ends, because a script can sleep with its Mac.
+  private func policyScriptsMayRun() throws -> Bool {
+    if let stored = try? work.read(), Self.isStillGood(stored) { return false }
     try work.remove()
-    return true
+    return !passIsRunning
   }
 
-  /// Read without the signature, so it is no authority. It can only hold back this account's own
-  /// scripts. Nil for bytes that the runner would refuse as well.
-  private static func expiry(of document: Data) -> UInt64? {
+  /// The runner's own file, which only root can make or remove. After a crash it stays until the
+  /// next pass has ended what was left.
+  private var passIsRunning: Bool {
+    var status = stat()
+    return lstat(resultsDirectory + "/" + Self.passFile, &status) == 0 || errno != ENOENT
+  }
+
+  /// Looks only at the dates, by the runner's own rule. The signature is not checked, so this is no
+  /// authority: it can only hold back this account's own scripts, for a day at most.
+  private static func isStillGood(_ document: Data) -> Bool {
     struct Envelope: Decodable { let payload: String }
     guard let envelope = try? JSONDecoder().decode(Envelope.self, from: document),
-      let payload = try? DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
-        envelope.payload, expectedByteCount: envelope.payload.utf8.count * 3 / 4)
-    else { return nil }
-    return try? ScriptWorkProtocolV1.decodePayload(payload).expiresAt
+      let bytes = try? DeviceAuthenticationProtocolV1.decodeCanonicalBase64URL(
+        envelope.payload, expectedByteCount: envelope.payload.utf8.count * 3 / 4),
+      let payload = try? ScriptWorkProtocolV1.decodePayload(bytes)
+    else { return false }
+    let now = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+    return payload.issuedAt <= now + ScriptWorkLimitsV1.futureSkewMilliseconds && now < payload.expiresAt
   }
 
   // MARK: - Status and results

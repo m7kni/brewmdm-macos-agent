@@ -197,6 +197,13 @@ final class ScriptRunnerDirectory: Sendable {
         return acl_set_fd(descriptor, list) == 0
     }
 
+    /// Makes an empty file whose presence is all it says. It need not outlive a loss of power.
+    func mark(_ name: String) throws {
+        let file = Darwin.openat(descriptor, name, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o640)
+        guard file >= 0 else { throw ScriptRunnerFileError.unavailable }
+        _ = Darwin.close(file)
+    }
+
     /// Succeeds when nothing of that name is left.
     func remove(_ name: String) throws {
         guard Darwin.unlinkat(descriptor, name, 0) == 0 || errno == ENOENT else {

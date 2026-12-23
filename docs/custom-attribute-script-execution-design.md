@@ -85,8 +85,10 @@ above describes the whole runtime.
   ends within a day.
 - While the server offers signed script work, the daemon runs no script from the policy. A server
   without that route keeps the behaviour above. If a server had the route and loses it, work that
-  the Mac holds goes on until it ends, within a day. The daemon runs scripts from the policy only
-  after that, plus the longest time that one script may take, and removes the old work first.
+  the Mac holds stays good until it ends, within a day. The daemon then removes it, waits until the
+  job has finished what it is doing, and only then runs scripts from the policy.
+- The job and the policy keep separate histories. So after a return to a server without the route, a
+  run-once script that the job already ran can run once more, and a repeating script can run early.
 
 ## Authority
 

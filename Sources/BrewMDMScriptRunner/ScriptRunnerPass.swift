@@ -74,7 +74,12 @@ struct ScriptRunnerPass: Sendable {
     func run() async throws {
         // Nothing else mentions the lock, so without this the compiler may let it go early.
         defer { withExtendedLifetime(lock) {} }
+        // The daemon takes the work away before it looks for this file, and the job makes the file
+        // before it reads the work. So the daemon sees this pass, or the pass finds no work.
+        try results.directory.mark(ScriptRunnerPaths.passFileName)
+        // It stays if this fails: something of an earlier pass may still run.
         try recover()
+        defer { try? results.directory.remove(ScriptRunnerPaths.passFileName) }
         while !configuration.shouldStop() {
             // Read again before every script, so a withdrawal counts at once.
             let intake = try await ScriptRunnerIntakeReader(configuration: configuration, state: state).read()

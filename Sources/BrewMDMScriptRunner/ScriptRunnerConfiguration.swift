@@ -21,6 +21,8 @@ enum ScriptRunnerPaths {
     static let statusFileName = "status.v1.json"
     static let statusTemporaryFileName = ".status.v1.json.tmp"
     static let resultTemporaryFileName = ".result.v1.json.tmp"
+    /// Beside the results, where the daemon can see it. It is there for as long as a pass runs.
+    static let passFileName = "pass.v1"
 
     static let trust = ScriptRunnerFileName(name: trustFileName, temporaryName: trustTemporaryFileName)
     static let history = ScriptRunnerFileName(name: historyFileName, temporaryName: historyTemporaryFileName)
