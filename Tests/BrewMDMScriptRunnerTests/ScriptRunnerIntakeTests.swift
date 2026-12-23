@@ -42,6 +42,19 @@ struct ScriptRunnerIntakeTests {
         #expect(try await intake(mac).payload?.entries.count == 1)
     }
 
+    @Test("work with a script that starts with a byte order mark is refused")
+    func byteOrderMarkIsRefused() async throws {
+        let (mac, server) = try await enrolledMac()
+        try mac.deliver(mac.document([mac.entry(body: "\u{feff}exit 0")], from: server))
+        let marked = try await intake(mac)
+        #expect(marked.payload == nil)
+        #expect(marked.lastRefusal == Vocabulary.refusalMalformed)
+
+        // The control: anywhere else it is only text.
+        try mac.deliver(mac.document([mac.entry(body: "exit 0 # \u{feff}")], from: server))
+        #expect(try await intake(mac).payload != nil)
+    }
+
     @Test("older work is refused, and the same document is accepted again")
     func olderWorkIsRefused() async throws {
         let (mac, server) = try await enrolledMac()

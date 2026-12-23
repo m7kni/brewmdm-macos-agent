@@ -201,7 +201,8 @@ private final class CourierServer: ScriptWorkTransport {
 
   func placeStatus(floor: UInt64) throws {
     let status = ScriptWorkStatusV1(
-      runnerVersion: "1.2.3", trustState: ScriptWorkVocabularyV1.trustStateReady, issuedAtFloor: floor,
+      runnerVersion: "1.2.3", trustState: ScriptWorkVocabularyV1.trustStateReady, keyEpoch: 1,
+      keyFingerprint: String(repeating: "A", count: 43), pinned: false, issuedAtFloor: floor,
       waiting: [], droppedResults: 0)
     try ScriptWorkProtocolV1.encodeStatus(status).write(
       to: URL(fileURLWithPath: resultsDirectory + "/status.v1.json"))
