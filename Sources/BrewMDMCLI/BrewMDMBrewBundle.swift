@@ -204,7 +204,7 @@ extension BrewMDMLocalBrewCLI {
           let outcome = (try? await client.localHomebrew(request)) ?? .unavailable
           changed = true
           let message = BrewMDMLocalBrewCommand.message(for: outcome, request: request)
-          guard outcome != .succeeded else {
+          guard outcome != .succeeded, outcome != .alreadyCurrent else {
             output += message
             if !entry.options.isEmpty {
               output += "\(entry.name): \(entry.options.joined(separator: ", ")) not applied.\n"
@@ -213,7 +213,8 @@ extension BrewMDMLocalBrewCLI {
           }
           failures += 1
           output += "\(entry.name): \(message)"
-          guard outcome == .refusedByPolicy || outcome == .failed else {
+          let entryOnly: [BrewMDMLocalHomebrewOutcome] = [.refusedByPolicy, .refusedByPackageMirror, .notInstalled, .failed]
+          guard entryOnly.contains(outcome) else {
             output += "brew bundle stopped. The remaining entries were not attempted.\n"
             return BrewMDMEnrollmentStatusCLIResult(standardOutput: output, exitStatus: EXIT_FAILURE)
           }

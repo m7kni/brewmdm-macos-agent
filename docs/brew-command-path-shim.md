@@ -102,6 +102,11 @@ showing native Homebrew output. If it says the package policy does not allow
 the change, ask your administrator. Changing prefix permissions does not
 resolve a policy refusal.
 
+Only a policy refusal names the package policy. `brew upgrade` of a formula
+that has no newer version warns that it is already installed, as Homebrew
+does, and succeeds. A formula that is not installed, and a change that this
+Mac's package mirror settings do not allow, each say so.
+
 A failed command with several packages does not mean none changed. Named
 packages are requested one at a time. An `upgrade` without names can upgrade
 allowed formulae even when another formula is refused. Check installed or

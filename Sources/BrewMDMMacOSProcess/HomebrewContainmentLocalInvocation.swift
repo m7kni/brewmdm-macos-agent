@@ -66,15 +66,25 @@ package struct HomebrewContainmentCommandPresentation: Equatable, Sendable {
     package init(result: HomebrewContainmentExecutionResult) {
         self.init(
             outcome: result.outcome, reportDeliveryPending: result.reportDeliveryPending,
-            localWritesDenied: result.localWritesDenied
+            localWritesDenied: result.localWritesDenied, localAnswer: result.localAnswer
         )
     }
 
     package init(outcome: HomebrewContainmentOutcomeV1, reportDeliveryPending: Bool = false) {
-        self.init(outcome: outcome, reportDeliveryPending: reportDeliveryPending, localWritesDenied: false)
+        self.init(
+            outcome: outcome, reportDeliveryPending: reportDeliveryPending, localWritesDenied: false, localAnswer: nil
+        )
     }
 
-    private init(outcome: HomebrewContainmentOutcomeV1, reportDeliveryPending: Bool, localWritesDenied: Bool) {
+    private init(
+        outcome: HomebrewContainmentOutcomeV1, reportDeliveryPending: Bool, localWritesDenied: Bool,
+        localAnswer: HomebrewContainmentLocalAnswer?
+    ) {
+        if let localAnswer, !reportDeliveryPending {
+            standardOutput = localAnswer.rawValue + "\n"
+            exitStatus = localAnswer == .alreadyCurrent ? EXIT_SUCCESS : EXIT_FAILURE
+            return
+        }
         if localWritesDenied, !reportDeliveryPending {
             standardOutput = Self.fleetLocalWritesRefusalLine + "\n"
             exitStatus = EXIT_FAILURE

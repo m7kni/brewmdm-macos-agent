@@ -112,6 +112,29 @@ struct BrewMDMLocalBrewCLITests {
         #expect(await client.actions() == [.upgrade, .upgrade])
     }
 
+    @Test("a formula with nothing to upgrade says so as Homebrew does, and succeeds")
+    func currentFormulaIsNotARefusal() async {
+        let client = LocalBrewClientFixture(outcomes: [.alreadyCurrent, .succeeded])
+        let result = await BrewMDMLocalBrewCLI(client: client).run(arguments: ["upgrade", "hello", "fixture-tool"])
+
+        #expect(result.exitStatus == EXIT_SUCCESS)
+        #expect(result.standardOutput == "Warning: hello already installed\nBrewMDM upgraded fixture-tool.\n")
+        #expect(await client.actions() == [.upgrade, .upgrade])
+    }
+
+    @Test(arguments: [
+        BrewMDMLocalHomebrewOutcome.notInstalled, .refusedByPackageMirror, .failed, .busy, .unavailable,
+    ])
+    func onlyAPolicyRefusalNamesThePackagePolicy(_ outcome: BrewMDMLocalHomebrewOutcome) async {
+        let result = await BrewMDMLocalBrewCLI(client: LocalBrewClientFixture(outcomes: [outcome])).run(
+            arguments: ["upgrade", "hello"]
+        )
+
+        #expect(result.exitStatus == EXIT_FAILURE)
+        #expect(result.standardOutput.hasPrefix(BrewMDMLocalBrewCommand.managedPrefix))
+        #expect(!result.standardOutput.contains("package policy"))
+    }
+
     @Test("a retryable policy stop does not imply earlier upgrades were rolled back")
     func staleUpgradePreservesProgress() async {
         let client = LocalBrewClientFixture(outcomes: [.policyUnavailable, .succeeded, .policyUnavailable])
@@ -147,7 +170,7 @@ struct BrewMDMLocalBrewCLITests {
 
     @Test(arguments: [
         BrewMDMLocalHomebrewOutcome.refusedByPolicy, .policyUnavailable, .notPermitted, .busy, .recordingPending, .failed,
-        .unavailable,
+        .unavailable, .notInstalled, .refusedByPackageMirror,
     ])
     func everyUnsuccessfulOutcomeIsManagedGuidance(_ outcome: BrewMDMLocalHomebrewOutcome) async {
         let result = await BrewMDMLocalBrewCLI(client: LocalBrewClientFixture(outcomes: [outcome])).run(
