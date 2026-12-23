@@ -26,6 +26,29 @@ struct EnrollmentTokenClaimTests {
     #expect(await transport.claimCount() == 1)
   }
 
+  @Test("a transport failure on a pre-authorised claim is reported as an enrolment error", arguments: [
+    (.transportFailedPostDispatch, .retryable(.preapproval)), (.invalidResponse, .retryable(.preapproval)),
+    (.responseTooLarge, .retryable(.preapproval)), (.cancelledPostDispatch, .retryable(.preapproval)),
+    (.cancelledPreDispatch, .cancelled), (.invalidRequest, .terminal),
+  ] as [(EnrollmentHTTPTransportError, EnrollmentTransportError)])
+  func transportFailureIsAnEnrolmentError(
+    _ failure: EnrollmentHTTPTransportError, _ expected: EnrollmentTransportError
+  ) async throws {
+    await #expect(throws: expected) {
+      _ = try await begin(transport: TokenClaimTransport(status: 201, firstFailure: failure))
+    }
+  }
+
+  @Test("only the server's own refusal message ends a pre-authorised claim", arguments: [
+    (#"{"messageType":"preauthorized-claim-refused","protocolVersion":2,"reason":"authorization-refused"}"#, .terminal),
+    ("<html>blocked by a proxy</html>", .retryable(.preapproval)), ("", .retryable(.preapproval)),
+  ] as [(String, EnrollmentTransportError)])
+  func refusalMessageIsTerminal(_ body: String, _ expected: EnrollmentTransportError) async throws {
+    await #expect(throws: expected) {
+      _ = try await begin(transport: TokenClaimTransport(status: 403, responseBody: Data(body.utf8)))
+    }
+  }
+
   @Test("managed enrolment goes straight to the claim and proves the device key")
   func managedClaimRequiresDeviceProof() async throws {
     let transport = TokenClaimTransport(status: 201)
@@ -128,8 +151,17 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   private var count = 0
   private var claim: EnrollmentTrustedClaim?
   private(set) var signedProofVerified = false
-  init(status: Int, ignoresIdentity: Bool = false) {
+  /// Thrown once, after the server has recorded the first claim.
+  private var firstFailure: EnrollmentHTTPTransportError?
+  /// Sent in place of the created claim.
+  private let responseBody: Data?
+  init(
+    status: Int, ignoresIdentity: Bool = false,
+    firstFailure: EnrollmentHTTPTransportError? = nil, responseBody: Data? = nil
+  ) {
     self.status = status
+    self.firstFailure = firstFailure
+    self.responseBody = responseBody
     self.ignoresIdentity = ignoresIdentity
   }
   func claimCount() -> Int { count }
@@ -155,8 +187,12 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
         serialNumber: claimedIdentity["serialNumber"], hardwareUUID: claimedIdentity["hardwareUuid"])
     )
     count += 1
+    if let failure = firstFailure {
+      firstFailure = nil
+      throw failure
+    }
     return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil,
-      body: try JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
+      body: try responseBody ?? JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
   }
   func provePreapproval(body: Data, claimID: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
     let expected = try #require(claim)

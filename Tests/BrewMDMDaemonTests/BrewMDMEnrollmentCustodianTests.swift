@@ -67,14 +67,14 @@ private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
 
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
-    @Test("managed file is retired before dispatch and failures use a new interactive claim",
+    @Test("managed file is removed once the claim is settled and failures use a new interactive claim",
           arguments: ["success", "initiation", "proof", "completion"])
     func managedFileEnrollment(_ outcome: String) async throws {
         let issued = try issuedResult()
         let managed = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
             preapprovalResults: outcome == "proof" ? [.failure(EnrollmentTransportError.terminal)] : [.success(())],
-            completionResults: outcome == "completion" ? [.failure(EnrollmentTransportError.retryable(.completion))] : [
+            completionResults: outcome == "completion" ? [.failure(EnrollmentTransportError.terminal)] : [
                 .success(EnrollmentResult(
                     receipt: issued.receipt, platformPrefix: issued.platformPrefix,
                     credentialState: issued.credentialState, sessionCredential: issued.sessionCredential,
@@ -98,11 +98,114 @@ struct BrewMDMEnrollmentCustodianTests {
         )
         try await custodian.establishSession()
         let success = outcome == "success"
-        #expect(starter.events.withLock { $0 } == (success ? ["remove", "managed"] : ["remove", "managed", "interactive"]))
+        #expect(starter.events.withLock { $0 } == (success ? ["managed", "remove"] : ["managed", "remove", "interactive"]))
         #expect(managed.preapprovalCount == (outcome == "initiation" ? 0 : 1))
         #expect(interactive.preapprovalCount == (success ? 0 : 1))
         #expect(statuses.snapshots.compactMap(\.locatorCode) == (success ? [] : ["12HJKMNP"]))
         #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
+    }
+
+    @Test("a token enrolment retries each lost step and removes the file once the claim is held")
+    func tokenEnrolmentSurvivesLostResponses() async throws {
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            preapprovalResults: [
+                .failure(EnrollmentTransportError.retryable(.preapproval)),
+                .failure(EnrollmentTransportError.preapprovalOutcomeUnknown),
+            ],
+            completionResults: [
+                .failure(EnrollmentTransportError.retryable(.completion)), .success(try issuedResult()),
+            ]
+        )
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [.success(try issuedResult())])
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
+            events.count < 3 ? .retryable(.preapproval) : nil
+        })
+        let sleeps = Mutex<[UInt64]>([])
+        let custodian = try tokenCustodian(starter, sleep: { delay in sleeps.withLock { $0.append(delay) } })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == ["managed", "managed", "managed", "remove"])
+        #expect(managed.preapprovalCount == 2)
+        #expect(managed.completionCount == 2)
+        // Two claim waits that grow, then one for the proof and one for the completion.
+        #expect(sleeps.withLock { $0 } == [2, 5, 2, 2])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("when the retries run out the token is kept, and a replaced claim offers it again")
+    func exhaustedTokenIsKeptAndOfferedAgain() async throws {
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP", completionResults: [.success(try issuedResult())]
+        )
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [
+                .failure(EnrollmentTransportError.terminal), .success(try issuedResult()),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
+            events.contains("interactive") ? nil : .retryable(.preapproval)
+        })
+        let logger = EndpointLogRecorder()
+        let custodian = try tokenCustodian(starter, logger: logger, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == [
+            "managed", "managed", "managed", "managed", "managed", "interactive", "managed", "remove",
+        ])
+        #expect(await custodian.hasActiveSession())
+        let token = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token)
+        #expect(!logger.records.isEmpty)
+        #expect(!logger.records.contains { $0.message.contains(encoded) })
+    }
+
+    @Test("an interactive enrolment removes a token that was never settled")
+    func interactiveEnrolmentRemovesAnUnsettledToken() async throws {
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [.success(try issuedResult())]
+        )
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive, claimFailure: { _ in
+            .retryable(.preapproval)
+        })
+        let custodian = try tokenCustodian(starter, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 }.suffix(2) == ["interactive", "remove"])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("stopping during a claim retry keeps the staged token")
+    func cancelledRetryKeepsTheToken() async throws {
+        let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [])
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive, claimFailure: { _ in
+            .retryable(.preapproval)
+        })
+        let custodian = try tokenCustodian(starter, sleep: { _ in throw CancellationError() })
+
+        await #expect(throws: CancellationError.self) { try await custodian.establishSession() }
+
+        #expect(starter.events.withLock { $0 } == ["managed"])
+    }
+
+    private func tokenCustodian(
+        _ starter: ManagedStarterFixture,
+        logger: EndpointLogRecorder = EndpointLogRecorder(),
+        sleep: @escaping @Sendable (UInt64) async throws -> Void
+    ) throws -> BrewMDMEnrollmentCustodian {
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: "engineering/macos", enrollmentTokenSource: .file
+        )
+        return BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config), keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(), sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), logger: logger, sleep: sleep, jitter: halfCeilingJitter
+        )
     }
 
     // Reads this host's managed preferences as production does, so it holds
@@ -2616,15 +2719,23 @@ private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPre
     let managed: PendingEnrollmentFixture?
     let interactive: PendingEnrollmentFixture
     private let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+    private let isStaged = Mutex(true)
+    /// The failure for a token claim, if any, given the events up to and including that claim.
+    private let claimFailure: @Sendable ([String]) -> EnrollmentTransportError?
 
-    init(managed: PendingEnrollmentFixture?, interactive: PendingEnrollmentFixture) {
+    init(
+        managed: PendingEnrollmentFixture?, interactive: PendingEnrollmentFixture,
+        claimFailure: @escaping @Sendable ([String]) -> EnrollmentTransportError? = { _ in nil }
+    ) {
         self.managed = managed
         self.interactive = interactive
+        self.claimFailure = claimFailure
     }
 
-    func consume() throws -> Data? { material }
+    func consume() throws -> Data? { isStaged.withLock { $0 } ? material : nil }
     func remove(_ expected: Data) throws {
         #expect(expected == material)
+        isStaged.withLock { $0 = false }
         events.withLock { $0.append("remove") }
     }
 
@@ -2632,7 +2743,11 @@ private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPre
         configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
     ) async throws -> any BrewMDMPendingEnrollment {
         #expect(token == material)
-        events.withLock { $0.append("managed") }
+        let soFar = events.withLock { events in
+            events.append("managed")
+            return events
+        }
+        if let failure = claimFailure(soFar) { throw failure }
         guard let managed else { throw EnrollmentTransportError.terminal }
         return managed
     }
