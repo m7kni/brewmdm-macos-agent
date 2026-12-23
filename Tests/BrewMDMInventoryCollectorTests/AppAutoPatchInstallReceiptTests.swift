@@ -122,6 +122,37 @@ struct AppAutoPatchInstallReceiptTests {
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
     }
 
+    @Test("a deferral says a pending update was deferred, and never replaces an install receipt")
+    func reportsDeferrals() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        func observed(_ stage: PatcherProgressStageV1, _ offset: UInt64) -> PatcherProgressEvidenceV1 {
+            .init(result: .observed, observedAt: scopeIssuedAt + offset, stage: stage)
+        }
+        func observe() -> PatcherProgressEvidenceV1 { fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) }
+        try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
+        // A deferral from before the last check is older news than the check.
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 30).json", eventType: "userDeferred")
+        #expect(observe() == observed(.detected, 60))
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 90).json", eventType: "userDeferred")
+        #expect(observe() == observed(.deferred, 90))
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 100).json", eventType: "focusSuppressed")
+        #expect(observe() == observed(.deferred, 100))
+        // The newest entry of the history decides, and another label's or a later one is not it.
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 110).json", eventType: "installationStarted")
+        try fixture.writeDeferral("sample-tool_beta_\(scopeIssuedAt + 120).json", eventType: "userDeferred")
+        try fixture.writeDeferral("sample-tool_\(sampledAt + 60).json", eventType: "userDeferred")
+        #expect(observe() == observed(.detected, 60))
+        // An install receipt stands, also against a later deferral.
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 130).json", status: "failure")
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 140).json", eventType: "userDeferred")
+        #expect(observe() == observed(.failed, 130))
+        // Without a pending update a deferral says nothing.
+        try fixture.writeCompliance(pending: [], discovered: scopeIssuedAt + 300)
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 330).json", eventType: "userDeferred")
+        #expect(observe() == observed(.failed, 130))
+    }
+
     @Test("receipts in a folder that another account owns leave the title unknown")
     func refusesAFolderOfAnotherOwner() throws {
         let fixture = try InstallReceiptFixture()
@@ -229,6 +260,24 @@ private struct InstallReceiptFixture {
         }
         """
         try Data(body.utf8).write(to: receipts.appendingPathComponent(name))
+    }
+
+    /// The members are those of `DeferralEventRecord` in the same package.
+    func writeDeferral(_ name: String, eventType: String) throws {
+        let history = support.appendingPathComponent("deferral-events", isDirectory: true)
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+        let time = name.split(separator: "_").last.flatMap { Double($0.dropLast(".json".count)) } ?? 0
+        let body = """
+        {
+          "id" : "0B8E6C1A-7D21-4C0B-9E3A-2F4B5C6D7E8F",
+          "label" : "sample-tool",
+          "appName" : "sample-tool",
+          "eventType" : "\(eventType)",
+          "timestamp" : "\(Date(timeIntervalSince1970: time).formatted(.iso8601))",
+          "deferralMinutes" : 60
+        }
+        """
+        try Data(body.utf8).write(to: history.appendingPathComponent(name))
     }
 
     func observe(issuedAt: UInt64, at time: UInt64, owner: uid_t = getuid()) -> PatcherProgressEvidenceV1 {

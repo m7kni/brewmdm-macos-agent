@@ -141,10 +141,14 @@ package protocol AppAutoPatchStateReading: Sendable {
     func read(expectedRelease: String) -> AppAutoPatchLocalState
     /// The newest 4.1.0 install receipt of one label at one version, or nil without one.
     func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord?
+    /// When the label's update was deferred, if the newest 4.1.0 history entry
+    /// up to the time given says that it was.
+    func latestDeferral(label: String, notAfter: UInt64) -> UInt64?
 }
 
 extension AppAutoPatchStateReading {
     package func latestInstall(label _: String, targetVersion _: String) -> AppAutoPatchInstallRecord? { nil }
+    package func latestDeferral(label _: String, notAfter _: UInt64) -> UInt64? { nil }
 }
 
 package enum AppAutoPatchReleaseMatcher {
@@ -359,6 +363,15 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
                 newestStage = install.observedAt == detectedAt ? nil : Self.stage(install.outcome)
             }
         }
+        // People at the Mac can write to the history folder, so it can only turn
+        // a pending update into a deferred one.
+        if newestStage == .detected, let detectedAt,
+           let deferredAt = stateReader.latestDeferral(label: target.patcherLabel, notAfter: sampledAt),
+           deferredAt >= detectedAt
+        {
+            newestAt = deferredAt
+            newestStage = .deferred
+        }
         guard let observedAt = newestAt, let stage = newestStage else { return PatcherProgressEvidenceV1(result: .unknown) }
         if sampledAt - compliance.modifiedAt >= complianceFreshnessSeconds || sampledAt - observedAt > maxEvidenceAgeSeconds {
             return PatcherProgressEvidenceV1(result: .stale, observedAt: observedAt)
@@ -446,6 +459,10 @@ private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
         }
     }
 
+    func latestDeferral(label: String, notAfter: UInt64) -> UInt64? {
+        source.latestDeferral(label: label, notAfter: notAfter)
+    }
+
     func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
         let key = [label, targetVersion]
         return installs.withLock { installs in
@@ -493,9 +510,9 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
               AppAutoPatchReleaseMatcher.matchesInstalled(expectedRelease: expectedRelease, installedApp: installedApp)
         else { return AppAutoPatchLocalState(installedApp: nil, compliance: nil, events: []) }
 
-        // Stable 4.1.0 only has documented compliance fields and install
-        // receipts (latestInstall). Do not read the other files or query the
-        // process table for this release.
+        // Stable 4.1.0 only has documented compliance fields, install receipts
+        // (latestInstall) and the deferral history (latestDeferral). Do not
+        // read the other files or query the process table for this release.
         if installedApp.usesShortComplianceVersion {
             let compliance = hasInstalledExecutable() ? readCompliance(documentedStableFormat: true) : nil
             return AppAutoPatchLocalState(installedApp: installedApp, compliance: compliance, events: [])
@@ -516,6 +533,30 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         AppAutoPatchInstallReceipts(
             directoryPath: "\(supportDirectoryPath)/receipts", maximumFileBytes: maximumFileBytes, owner: receiptOwner
         ).latest(label: label, targetVersion: targetVersion)
+    }
+
+    /// One file for each entry, `<label>_<Unix time>.json`, in a folder only
+    /// root can create: https://appautopatch.app/operations/files-and-folders/
+    /// The app writes them as the person at the Mac, so a file's owner is not
+    /// checked. `eventType` is a member of `DeferralEventRecord` in the 4.1.0
+    /// (160) package.
+    package func latestDeferral(label: String, notAfter: UInt64) -> UInt64? {
+        let directoryPath = "\(supportDirectoryPath)/deferral-events"
+        guard !label.isEmpty,
+              let listing = Self.jsonFileNames(inDirectory: directoryPath),
+              listing.owner == receiptOwner, listing.complete
+        else { return nil }
+        let entries = listing.names.compactMap { name in
+            AppAutoPatchInstallReceipts.recordTime(name, label: label).map { (time: $0, name: name) }
+        }
+        guard let newest = entries.filter({ $0.time <= notAfter }).max(by: { $0.time < $1.time }),
+              case .file(let data, _) = readStateFile("\(directoryPath)/\(newest.name)"),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Self.hasUniqueTopLevelMembers(data, count: object.count),
+              let eventType = object["eventType"] as? String,
+              ["userDeferred", "focusSuppressed"].contains(eventType)
+        else { return nil }
+        return newest.time
     }
 
     private func hasInstalledExecutable() -> Bool {
