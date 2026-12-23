@@ -71,10 +71,33 @@ struct ManagedTapTrustStore: Sendable {
 }
 
 extension ManagedTapTrustStore {
-    /// Stops commands trusting the taps of an earlier enrolment.
+    /// Stops commands trusting the taps of an earlier enrolment. Its policy stays stored
+    /// until the first refresh of the new enrolment, which can be long after the start.
+    /// Only the applied taps go: the record of what BrewMDM added is still needed to clean up.
     func withdrawEarlierEnrolment(
-        policyStore _: some PolicyTrustStore, authority _: PolicyBootstrapAuthority
-    ) async throws {}
+        policyStore: some PolicyTrustStore, authority: PolicyBootstrapAuthority
+    ) async throws {
+        do {
+            guard try await PolicyTrustManager(store: policyStore)
+                .bootstrapRequirement(authority: authority) == .authorityChanged else { return }
+        } catch PolicyTrustManagerError.stateUnavailable {
+            return // No tap is trusted from a policy record that cannot be read.
+        }
+        // Launches trust nothing from a tap record that cannot be read either.
+        guard var record = try? load(), !record.applied.isEmpty else { return }
+        record.applied = []
+        record.verifiedStoreDigest = nil
+        try save(record)
+    }
+}
+
+package enum ManagedTapTrustEnrolment {
+    /// Run at every start, before anything runs Homebrew.
+    package static func withdrawEarlier(
+        policyStore: some PolicyTrustStore, authority: PolicyBootstrapAuthority
+    ) async throws {
+        try await ManagedTapTrustStore().withdrawEarlierEnrolment(policyStore: policyStore, authority: authority)
+    }
 }
 
 /// What Homebrew says its store holds.
