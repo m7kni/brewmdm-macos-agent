@@ -71,25 +71,41 @@ struct AppAutoPatchInstallReceipts {
         }
         for install in installs.sorted(by: { $0.time > $1.time }).prefix(Self.keptPerLabel) {
             guard let receipt = readReceipt(named: install.name) else {
-                return AppAutoPatchInstallRecord(observedAt: install.time, outcome: .unreadable)
+                return AppAutoPatchInstallRecord(observedAt: install.time.seconds, outcome: .unreadable)
             }
             if let version = receipt.targetVersion {
                 guard version.utf8.elementsEqual(targetVersion.utf8) else { continue }
             } else if receipt.outcome != .skipped {
-                return AppAutoPatchInstallRecord(observedAt: install.time, outcome: .unreadable)
+                return AppAutoPatchInstallRecord(observedAt: install.time.seconds, outcome: .unreadable)
             }
-            return AppAutoPatchInstallRecord(observedAt: install.time, outcome: receipt.outcome)
+            return AppAutoPatchInstallRecord(observedAt: install.time.seconds, outcome: receipt.outcome)
         }
         return nil
     }
 
     /// The time in the name of one label's record, `<label>_<Unix time>.json`.
-    static func recordTime(_ name: String, label: String) -> UInt64? {
+    /// 4.1.0 (160) gives a deferral a fraction of a second, as in
+    /// `1798000000.2353559`, so any record may have one.
+    static func recordTime(_ name: String, label: String) -> RecordTime? {
         let prefix = "\(label)_", suffix = ".json"
         guard name.utf8.starts(with: prefix.utf8), name.hasSuffix(suffix) else { return nil }
-        let digits = name.utf8.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count)
-        guard !digits.isEmpty, digits.allSatisfy({ (0x30 ... 0x39).contains($0) }) else { return nil }
-        return UInt64(Substring(digits))
+        let parts = Substring(name.utf8.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count))
+            .split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ part in !part.isEmpty && part.utf8.allSatisfy { (0x30 ... 0x39).contains($0) } }),
+              let seconds = parts.first.flatMap({ UInt64($0) }),
+              let fraction = parts.count == 2 ? Double("0.\(parts[1])") : 0
+        else { return nil }
+        return RecordTime(seconds: seconds, fraction: fraction)
+    }
+
+    /// Reports carry whole seconds. The fraction only puts records in order.
+    struct RecordTime: Comparable {
+        let seconds: UInt64
+        let fraction: Double
+
+        static func < (left: Self, right: Self) -> Bool {
+            (left.seconds, left.fraction) < (right.seconds, right.fraction)
+        }
     }
 
     private func readReceipt(named name: String) -> (outcome: AppAutoPatchInstallRecord.Outcome, targetVersion: String?)? {
