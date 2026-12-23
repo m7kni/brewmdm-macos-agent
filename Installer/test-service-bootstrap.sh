@@ -164,6 +164,22 @@ for runner_status in 75 70; do
     grep -Fx "$identifier_prefix.scripts" "$state" >/dev/null
 done
 
+# A reload that stopped the job and could not start it again must not leave it out.
+# The update tries once more, and says so when that fails too.
+for bootstrap_works in no yes; do
+    grep -Fxv "$identifier_prefix.scripts" "$state" > "$state.next"
+    mv "$state.next" "$state"
+    if [ "$bootstrap_works" = no ]; then printf '%s\n' "$identifier_prefix.scripts" > "$fail_once"; fi
+    export BREWMDM_TEST_SCRIPT_RUNNER_STATUS=70
+    run_postinstall_with_lifecycle_status "$temporary_root/postinstall" 0 2> "$temporary_root/reload.stderr"
+    unset BREWMDM_TEST_SCRIPT_RUNNER_STATUS
+    if [ "$bootstrap_works" = no ]; then
+        grep -F 'the script job is not loaded' "$temporary_root/reload.stderr" >/dev/null
+    else
+        grep -Fx "$identifier_prefix.scripts" "$state" >/dev/null
+    fi
+done
+
 # A job that never finishes tearing down must fail with the distinct code rather
 # than racing into a bootstrap and getting launchd's "Bootstrap failed: 5:
 # Input/output error" -- which is what failed a real upgrade on 2026-08-10 after

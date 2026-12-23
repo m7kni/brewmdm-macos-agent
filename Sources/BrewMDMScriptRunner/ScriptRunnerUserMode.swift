@@ -77,15 +77,30 @@ struct ScriptRunnerUserMode: Sendable {
               ScriptRunnerPrivileges.system.become(user),
               chdir(paths.temporary) == 0
         else { return EX_OSERR }
-        let variables = start.environment.map { "\($0.key)=\($0.value)" }.sorted()
-        withManagedScriptCStrings(interpreter.command(script: paths.script)) { arguments in
+        guard mark.set() else { return EX_OSERR }
+        Self.start(interpreter.command(script: paths.script), environment: start.environment)
+        mark.clear()
+        return EX_OSERR
+    }
+
+    /// This process becomes the program, so it returns only when that failed. A test passes no
+    /// flags and gets a child instead.
+    @discardableResult
+    static func start(
+        _ command: [String], environment: [String: String], flags: Int32 = POSIX_SPAWN_SETEXEC
+    ) -> pid_t? {
+        var attributes: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attributes) == 0 else { return nil }
+        defer { posix_spawnattr_destroy(&attributes) }
+        guard posix_spawnattr_setflags(&attributes, Int16(flags)) == 0 else { return nil }
+        var process: pid_t = 0
+        let variables = environment.map { "\($0.key)=\($0.value)" }.sorted()
+        let result = withManagedScriptCStrings(command) { arguments in
             withManagedScriptCStrings(variables) { variables in
-                guard mark.set() else { return }
-                _ = execve(interpreter.path, arguments, variables)
-                mark.clear()
+                posix_spawn(&process, command[0], nil, &attributes, arguments, variables)
             }
         }
-        return EX_OSERR
+        return result == 0 ? process : nil
     }
 
     /// Only the runner can have made this file, so nobody else can feed this mode.

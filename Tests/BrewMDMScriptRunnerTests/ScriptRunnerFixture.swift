@@ -113,6 +113,7 @@ final class ScriptRunnerFixture: Sendable {
                 cd "$1" || exit 1
                 cat > start && chmod 600 start && ps -o command= -p $$ > command
                 cd "state/runs/$3" && stat -f '%N %Lp %g' . tmp script start > "$1/files"
+                ls -le script > "$1/access"
                 [ "$4" = none ] || printf '%s' "$4" > begun
                 echo said; exit 71
                 """

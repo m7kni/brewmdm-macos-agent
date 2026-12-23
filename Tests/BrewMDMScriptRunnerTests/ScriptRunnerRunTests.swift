@@ -289,6 +289,41 @@ struct ScriptRunnerRunTests {
         #expect(bash.last?.outcome == Vocabulary.outcomeExited)
     }
 
+    @Test("zsh, and a zsh that it starts, load functions only from the system's own directories")
+    func zshFunctionsAreTheSystems() throws {
+        let mac = try ScriptRunnerFixture()
+        let planted = mac.path + "/planted"
+        #expect(mkdir(planted, 0o755) == 0)
+        try mac.place(Data("touch '\(mac.path)/ran'\n".utf8), at: planted + "/is-at-least")
+        let body = """
+        autoload -Uz is-at-least; is-at-least 1.0 && echo loaded > '\(mac.path)/loaded'
+        print -rl -- $fpath > '\(mac.path)/own'
+        /bin/zsh -f -c 'print -rl -- $fpath' > '\(mac.path)/child'
+        """
+        try mac.place(Data(body.utf8), at: mac.path + "/script")
+        let zsh = try #require(ScriptRunnerInterpreter.find(
+            Vocabulary.interpreterZsh, shellStartupFile: mac.path + "/zshenv", pythonSites: { [] },
+            owner: ScriptRunnerFixture.owner
+        ))
+        // It stands in for a shared directory that other accounts can write to and zsh reads first.
+        let child = try ScriptRunnerChild.startSuspended(
+            zsh.command(script: mac.path + "/script"), environment: ["FPATH": planted], workingDirectory: "/"
+        )
+        child.resume()
+        var status: Int32 = 0
+        while waitpid(child.processIdentifier, &status, 0) < 0, errno == EINTR {}
+        _ = close(child.standardOutputRead)
+        _ = close(child.standardErrorRead)
+
+        #expect(mac.text("ran") == nil)
+        #expect(mac.text("loaded") == "loaded\n")
+        for name in ["own", "child"] {
+            let directories = try #require(mac.text(name)).split(separator: "\n")
+            #expect(directories.count == 2)
+            #expect(directories.allSatisfy { $0.hasPrefix("/usr/share/zsh/") })
+        }
+    }
+
     @Test("a script's data arrives unchanged and never becomes part of its text")
     func dataNeverChangesTheScriptText() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
@@ -492,6 +527,22 @@ struct ScriptRunnerRunTests {
         #expect(rmdir(blocked) == 0)
         try await mac.pass()
         #expect(mac.text("count") == "x\nx\n")
+    }
+
+    @Test("a history that cannot be read now is kept, and nothing starts until it can be read")
+    func unreadableHistoryIsKept() async throws {
+        // Root can read the file whatever its mode.
+        guard geteuid() != 0 else { return }
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(body: "echo x >> '\(mac.path)/count'")
+        try await mac.run(entry, from: server)
+        let history = mac.stateDirectory + "/history.v1.json"
+        #expect(chmod(history, 0) == 0)
+        await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.run(entry, from: server) }
+        #expect(chmod(history, 0o600) == 0)
+        try await mac.run(entry, from: server)
+        #expect(mac.text("count") == "x\n")
+        #expect(try mac.results().count == 1)
     }
 
     @Test("a script does not run when the history would grow past what can be read back")

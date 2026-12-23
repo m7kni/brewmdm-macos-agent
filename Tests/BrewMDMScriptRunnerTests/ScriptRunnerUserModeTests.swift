@@ -32,7 +32,7 @@ struct ScriptRunnerUserModeTests {
         #expect(try mac.status().waiting.isEmpty)
     }
 
-    @Test("the run's directory stays root's, and only the script and tmp are the user's")
+    @Test("only tmp is the user's, who can read the script and change nothing else")
     func userRunFilesCannotBeSwapped() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         let user = try person()
@@ -41,8 +41,12 @@ struct ScriptRunnerUserModeTests {
         let root = ScriptRunnerFixture.owner.groupID
         let files = try #require(mac.text("files")).split(separator: "\n").map(String.init)
         #expect(files == [
-            ". 711 \(root)", "tmp 700 \(user.groupID)", "script 400 \(user.groupID)", "start 600 \(root)",
+            ". 711 \(root)", "tmp 700 \(user.groupID)", "script 400 \(root)", "start 600 \(root)",
         ])
+        // One line for the file, and one for the only account that is let in beside root.
+        let access = try #require(mac.text("access")).split(separator: "\n").map(String.init)
+        #expect(access.count == 2)
+        #expect(access.last?.trimmingCharacters(in: .whitespaces) == "0: user:\(NSUserName()) allow read")
     }
 
     @Test("a script's data is never on a command line")
@@ -224,6 +228,42 @@ struct ScriptRunnerUserModeTests {
         #expect(reading() == .notBegun)
         // A mark that is already there is never taken over.
         #expect(ScriptRunnerBeginMark(path: path) == nil)
+    }
+
+    @Test("a user's script starts with no signal blocked or ignored, whatever the job's thread had")
+    func secondHalfClearsSignals() throws {
+        let mac = try ScriptRunnerFixture()
+        // Where SIGTERM is blocked, the first line waits until sleep ends by itself, with status 0.
+        let body = """
+        sleep 5 & kill $!; wait $!; echo $? > '\(mac.path)/term'
+        kill -USR2 $$; echo lives > '\(mac.path)/lives'
+        """
+        var all = sigset_t()
+        sigfillset(&all)
+        var before = sigset_t()
+        try #require(pthread_sigmask(SIG_SETMASK, &all, &before) == 0)
+        let handler = signal(SIGUSR2, SIG_IGN)
+        let started = ScriptRunnerUserMode.start(
+            ["/bin/bash", "--noprofile", "--norc", "-c", body], environment: ["PATH": "/usr/bin:/bin"], flags: 0
+        )
+        _ = signal(SIGUSR2, handler)
+        #expect(pthread_sigmask(SIG_SETMASK, &before, nil) == 0)
+
+        let child = try #require(started)
+        var status: Int32 = 0
+        var ended: pid_t = 0
+        for _ in 0..<1_000 where ended == 0 {
+            ended = waitpid(child, &status, WNOHANG)
+            if ended == 0 { usleep(20_000) }
+        }
+        if ended == 0 {
+            _ = kill(child, SIGKILL)
+            _ = waitpid(child, &status, 0)
+        }
+        #expect(ended == child)
+        #expect(mac.text("term") == "143\n")
+        #expect(mac.text("lives") == nil)
+        #expect(status & 0x7f == SIGUSR2)
     }
 
     @Test("the second half marks what it has open to close when the script starts")

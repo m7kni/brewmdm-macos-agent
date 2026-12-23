@@ -310,17 +310,25 @@ struct ScriptRunnerIntakeTests {
 struct ScriptRunnerReloadTests {
     /// A launchd stand-in that keeps the job for a few answers after it was told to stop it.
     private final class Launchd: Sendable {
-        struct State { var loaded: Bool; var lingering = 0; var calls: [String] = [] }
+        struct State { var loaded: Bool; var lingering = 0; var calls: [String] = []; var goesAt: UInt64? }
         let state: Mutex<State>
         let bootstrapWorks: Bool
+        /// How long the job stays after it was told to stop. Nil: for three answers.
+        let stopNanoseconds: UInt64?
 
-        init(loaded: Bool, bootstrapWorks: Bool = true) {
+        init(loaded: Bool, bootstrapWorks: Bool = true, stopNanoseconds: UInt64? = nil) {
             state = Mutex(State(loaded: loaded))
             self.bootstrapWorks = bootstrapWorks
+            self.stopNanoseconds = stopNanoseconds
         }
 
         func answer(_ arguments: [String]) -> Int32 {
             state.withLock { state in
+                let now = DispatchTime.now().uptimeNanoseconds
+                if let goesAt = state.goesAt, now >= goesAt {
+                    state.loaded = false
+                    state.goesAt = nil
+                }
                 if state.calls.last != arguments[0] { state.calls.append(arguments[0]) }
                 switch arguments[0] {
                 case "print":
@@ -330,7 +338,7 @@ struct ScriptRunnerReloadTests {
                     }
                     return state.loaded ? 0 : 113
                 case "bootout":
-                    state.lingering = 3
+                    if let stopNanoseconds { state.goesAt = now + stopNanoseconds } else { state.lingering = 3 }
                     return 0
                 default:
                     guard bootstrapWorks, !state.loaded else { return 5 }
@@ -375,6 +383,15 @@ struct ScriptRunnerReloadTests {
         let directory = try ScriptRunnerPass.stateDirectory(mac.configuration())
         #expect(withExtendedLifetime(running) { reload(launchd).run(in: directory) } == EX_TEMPFAIL)
         #expect(launchd.state.withLock { $0.calls.isEmpty })
+    }
+
+    @Test("a job that takes too long to stop is still started again")
+    func startsAJobThatStopsLate() throws {
+        let mac = try ScriptRunnerFixture()
+        let launchd = Launchd(loaded: true, stopNanoseconds: 3_000_000_000)
+        let directory = try ScriptRunnerPass.stateDirectory(mac.configuration())
+        #expect(reload(launchd, limitNanoseconds: 2_000_000_000).run(in: directory) == EXIT_SUCCESS)
+        #expect(launchd.state.withLock { $0.loaded })
     }
 
     @Test("a job that will not start again is a failure, not a wait without end")
