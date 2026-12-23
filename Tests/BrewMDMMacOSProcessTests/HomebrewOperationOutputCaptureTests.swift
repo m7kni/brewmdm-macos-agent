@@ -1,3 +1,4 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
 import Foundation
 import Testing

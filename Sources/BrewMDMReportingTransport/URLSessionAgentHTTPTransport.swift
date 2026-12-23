@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMPolicy
 import BrewMDMProtocol
 import Darwin
 import Foundation
@@ -13,6 +14,9 @@ typealias AgentWebSocketConnectionFactory =
 
 protocol AgentWebSocketConnection: Sendable {
   func receive() async throws -> URLSessionWebSocketTask.Message
+
+  /// `BrewMDM-Output-Categories` as the upgrade response carried it.
+  var outputCategories: String? { get }
 
   func close(
     with code: URLSessionWebSocketTask.CloseCode,
@@ -122,6 +126,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
   private let protocolClasses: [AnyClass]?
   private let webSocketConnectionFactory: AgentWebSocketConnectionFactory
   private let configureSession: @Sendable (URLSessionConfiguration) -> Void
+  /// Where an offer response's named output categories are kept for the capture.
+  package var serverOutputCategories = ServerOutputCategories.shared
 
   public init(baseOrigin: URL) throws {
     try self.init(
@@ -642,6 +648,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       timeoutInterval: Self.operationPollTimeout,
       resourceTimeoutInterval: Self.operationPollTimeout
     )
+    if response.statusCode == 200 || response.statusCode == 204 {
+      serverOutputCategories.record(response.outputCategories)
+    }
     switch response.statusCode {
     case 200:
       return response.body
@@ -915,6 +924,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
         guard body.count <= Self.operationOfferBodyLimit else {
           throw AgentHTTPTransportError.responseTooLarge
         }
+        serverOutputCategories.record(connection.outputCategories)
         connection.close(with: .normalClosure, cancelPendingTasks: false)
         return body
       case .data:
@@ -1250,7 +1260,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           contentType: response.value(forHTTPHeaderField: "Content-Type"),
           contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
           cacheControl: response.value(forHTTPHeaderField: "Cache-Control"),
-          policyDelivery: policyDelivery
+          policyDelivery: policyDelivery,
+          outputCategories: response.value(forHTTPHeaderField: "BrewMDM-Output-Categories")
         )
       } onCancel: {
         session.invalidateAndCancel()
@@ -1565,6 +1576,10 @@ final class AgentWebSocketHandshakeDelegate: NSObject, URLSessionWebSocketDelega
   }
 }
 
+extension AgentWebSocketConnection {
+  var outputCategories: String? { nil }
+}
+
 final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
   @unchecked Sendable
 {
@@ -1604,6 +1619,10 @@ final class FoundationAgentWebSocketConnection: AgentWebSocketConnection,
     self.task = task
     self.delegate = delegate
     self.receiveMessage = receiveMessage
+  }
+
+  var outputCategories: String? {
+    (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "BrewMDM-Output-Categories")
   }
 
   func receive() async throws -> URLSessionWebSocketTask.Message {

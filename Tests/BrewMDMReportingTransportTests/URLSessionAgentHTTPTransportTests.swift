@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
+import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
 import Foundation

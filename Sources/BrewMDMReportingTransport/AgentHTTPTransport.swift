@@ -258,6 +258,7 @@ public struct AgentHTTPResponse: Equatable, Sendable {
   public let body: Data
   // Populated only for a successful effective-policy response.
   package let policyDelivery: PolicyDeliveryMetadata
+  package let outputCategories: String?
 
   /// The server, or a load balancer in front of it, could not serve the request.
   /// After a 502 or 504 the server may still have acted on it, so use this only
@@ -289,13 +290,15 @@ public struct AgentHTTPResponse: Equatable, Sendable {
     contentType: String?,
     contentEncoding: String?,
     cacheControl: String?,
-    policyDelivery: PolicyDeliveryMetadata
+    policyDelivery: PolicyDeliveryMetadata,
+    outputCategories: String? = nil
   ) {
     self.statusCode = statusCode
     self.retryAfter = retryAfter
     self.contentType = contentType
     self.contentEncoding = contentEncoding
     self.cacheControl = cacheControl
+    self.outputCategories = outputCategories
     self.body = body
     self.policyDelivery = policyDelivery
   }
