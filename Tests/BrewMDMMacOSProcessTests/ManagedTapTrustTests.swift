@@ -1,4 +1,6 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
+import CryptoKit
 import Darwin
 import Foundation
 import Synchronization
@@ -142,6 +144,30 @@ struct ManagedTapTrustTests {
         #expect(mac.launchReferences([Self.tap("acme/vault", "https://git.example.com/acme/other.git")]).isEmpty)
     }
 
+    // Until a refresh succeeds, the accepted policy is still that of the earlier enrolment.
+    @Test("a new enrolment does not trust the taps of the earlier one", arguments: ["instance", "device"])
+    func newEnrolmentWithdrawsEarlierTaps(_ changed: String) async throws {
+        let mac = try TrustMac()
+        _ = await mac.reconcile([Self.tools])
+        let earlier = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", new = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let policyStore = try InMemoryPolicyTrustStore(initialState: pinnedState(instance: earlier, device: earlier))
+
+        try await mac.store.withdrawEarlierEnrolment(
+            policyStore: policyStore, authority: enrolment(instance: earlier, device: earlier)
+        )
+        #expect(mac.launchReferences([Self.tools]) == ["acme/tools"])
+
+        try await mac.store.withdrawEarlierEnrolment(policyStore: policyStore, authority: enrolment(
+            instance: changed == "instance" ? new : earlier, device: changed == "device" ? new : earlier
+        ))
+        #expect(mac.launchReferences([Self.tools]).isEmpty)
+
+        // The record of what BrewMDM added stays, so the next policy keeps or removes it.
+        #expect(try mac.store.load()?.added.map(\.reference) == ["acme/tools"])
+        #expect(await mac.reconcile([Self.tools]) == .verified(["acme/tools"]))
+        #expect(mac.launchReferences([Self.tools]) == ["acme/tools"])
+    }
+
     @Test("references follow Homebrew's own naming", arguments: [
         ("https://github.com/Acme/homebrew-Tools", "acme/tools"),
         ("https://github.com/acme/homebrew-tools.git", "acme/tools"),
@@ -222,6 +248,21 @@ struct ManagedTapTrustTests {
         home = nil
         #expect(try FileManager.default.contentsOfDirectory(atPath: parent).isEmpty)
     }
+}
+
+private func pinnedState(instance: String, device: String) throws -> VerifiedPolicyState {
+    let root = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(P256.Signing.PrivateKey().publicKey.x963Representation)
+    return try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: PolicyPinnedTrustV2(
+        instanceId: instance, deviceId: device, policyKeyEpoch: 1, policyRootPublicKey: root,
+        policyRootFingerprint: EffectivePolicyProtocolV2.keyFingerprint(root)
+    ))
+}
+
+private func enrolment(instance: String, device: String) -> PolicyBootstrapAuthority {
+    PolicyBootstrapAuthority(
+        instanceId: instance, deviceId: device, activeDeviceKeyFingerprint: "synthetic", deviceAuthorityVersion: 1,
+        canonicalOrigin: "https://control.brewmdm.example", expectedPolicyKeyEpoch: 1
+    )
 }
 
 private func privateDirectory() throws -> String {

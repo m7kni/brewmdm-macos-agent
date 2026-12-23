@@ -70,6 +70,13 @@ struct ManagedTapTrustStore: Sendable {
     }
 }
 
+extension ManagedTapTrustStore {
+    /// Stops commands trusting the taps of an earlier enrolment.
+    func withdrawEarlierEnrolment(
+        policyStore _: some PolicyTrustStore, authority _: PolicyBootstrapAuthority
+    ) async throws {}
+}
+
 /// What Homebrew says its store holds.
 struct HomebrewTrustListing: Decodable, Equatable, Sendable {
     var taps: [String]
