@@ -248,6 +248,15 @@ for mutation in \
   expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 done
 
+# The second packaging build takes its dependencies from the first, not from the network again.
+for mutation in \
+  'test-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
+  'test-build-updates-dependencies:s/ --skip-update//g'; do
+  cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/test-package-skeleton.sh"
+  expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
+done
+
 # ci-success must keep failing on a core job that was skipped or never ran.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/      - name: Fail if a core job did not succeed\n.*?(?=      - name: All required jobs passed)//s' "$temporary_root/ci.yml"
@@ -393,6 +402,16 @@ expect_failure dropped-ci-types-filter "$temporary_root/ci.yml"
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  ci-success:)/  zizmor:\n    uses: rknightion\/.github\/.github\/workflows\/zizmor.yml\@main\n\n$1/m' "$temporary_root/ci.yml"
 expect_failure metadata-job-back-in-ci "$temporary_root/ci.yml"
+
+# The docs check stays, pinned, and fails on a page without its kind.
+for mutation in \
+  'docs-check-removed:s/^      - name: Check the docs\n        if: [^\n]*\n        uses: [^\n]*\n//m' \
+  'docs-check-floating:s/(actions\/docs-check)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' \
+  'docs-check-warns:s/(uses: [^\n]*actions\/docs-check[^\n]*\n)/$1        with:\n          page-kinds: warn\n/'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
 
 # A close merge must not cancel the run of the main commit before it.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -772,5 +791,33 @@ fi
   reject_publisher_mutation publisher-body-without-visibility-readback 's/^          .*gh api .*\.visibility.*\n//m'
   reject_publisher_mutation publisher-extra-shell-command 's/^(          set -euo pipefail)$/$1\n          printf "extra command\\n"/m'
 )
+
+# Renovate has to move the policy pins with the workflows. A matcher that reads nothing, or a pin
+# no matcher reads, leaves a bump that fails the policy.
+python3 -I - "$repo_root" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+paths = [p.relative_to(root).as_posix() for p in [*root.glob("Scripts/*.sh"), *root.glob(".github/workflows/*.yml")]]
+read = {}
+for manager in json.loads((root / "renovate.json").read_text())["customManagers"]:
+    files = [p for p in paths if any(re.search(f.strip("/"), p) for f in manager["managerFilePatterns"])]
+    found = 0
+    for pattern in manager["matchStrings"]:
+        for path in files:
+            for match in re.finditer(pattern.replace("(?<", "(?P<"), (root / path).read_text()):
+                found += 1
+                read.setdefault(path, []).append(match.span())
+    if not found:
+        sys.exit(f"renovate matcher reads nothing: {manager['matchStrings'][0]}")
+
+for path in ("Scripts/check-ci-policy.sh", "Scripts/check-release-workflow-policy.sh"):
+    for pin in re.finditer(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", (root / path).read_text()):
+        if not any(start < pin.end() and pin.start() < end for start, end in read.get(path, [])):
+            sys.exit(f"no renovate matcher reads {pin.group().split('@')[0]} in {path}")
+PY
 
 echo 'private dependency CI policy tests passed'

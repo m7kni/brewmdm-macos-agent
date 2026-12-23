@@ -1,4 +1,14 @@
+---
+kind: design
+reader: contributor
+design_status: proposed
+---
+
 # Least-privilege managed Homebrew access
+
+This page records a design. For how it works today, see the
+[Homebrew containment boundary](architecture.md#homebrew-containment-boundary)
+and [local brew commands](local-brew-commands.md).
 
 Status: BMA-0061 design for independent SECURITY review. This document authorises no
 implementation, activation, release, protocol cut, or endpoint mutation.

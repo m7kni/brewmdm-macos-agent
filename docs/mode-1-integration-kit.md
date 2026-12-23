@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Mode 1 integration kit
 
 Mode 1 installs the BrewMDM macOS agent through an organisation's existing device
