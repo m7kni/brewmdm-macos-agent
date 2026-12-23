@@ -153,6 +153,32 @@ struct AppAutoPatchInstallReceiptTests {
         #expect(observe() == observed(.failed, 130))
     }
 
+    @Test("records named with a fraction of a second count, and the later of two in one second decides")
+    func readsFractionalRecordTimes() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        func observed(_ stage: PatcherProgressStageV1, _ offset: UInt64) -> PatcherProgressEvidenceV1 {
+            .init(result: .observed, observedAt: scopeIssuedAt + offset, stage: stage)
+        }
+        func observe() -> PatcherProgressEvidenceV1 { fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) }
+        try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 90).2353559.json", eventType: "userDeferred")
+        #expect(observe() == observed(.deferred, 90))
+        // .1 is later than .0999999, although it has fewer digits.
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 100).0999999.json", eventType: "installationStarted")
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 100).1.json", eventType: "userDeferred")
+        #expect(observe() == observed(.deferred, 100))
+        try fixture.writeDeferral("sample-tool_\(scopeIssuedAt + 100).15.json", eventType: "installationStarted")
+        #expect(observe() == observed(.detected, 60))
+        // Names that hold no such time are not this label's records.
+        for time in ["\(scopeIssuedAt + 110).", ".5", "\(scopeIssuedAt + 110).5.1", "\(scopeIssuedAt + 110).5e1", "-1.5"] {
+            try fixture.writeDeferral("sample-tool_\(time).json", eventType: "userDeferred")
+        }
+        #expect(observe() == observed(.detected, 60))
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 130).6480641.json", status: "failure")
+        #expect(observe() == observed(.failed, 130))
+    }
+
     @Test("receipts in a folder that another account owns leave the title unknown")
     func refusesAFolderOfAnotherOwner() throws {
         let fixture = try InstallReceiptFixture()
@@ -262,7 +288,8 @@ private struct InstallReceiptFixture {
         try Data(body.utf8).write(to: receipts.appendingPathComponent(name))
     }
 
-    /// The members are those of `DeferralEventRecord` in the same package.
+    /// The members are those of a file that 4.1.0 (160) wrote on a Mac. Their
+    /// order there differs from file to file.
     func writeDeferral(_ name: String, eventType: String) throws {
         let history = support.appendingPathComponent("deferral-events", isDirectory: true)
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
@@ -271,6 +298,11 @@ private struct InstallReceiptFixture {
         {
           "id" : "0B8E6C1A-7D21-4C0B-9E3A-2F4B5C6D7E8F",
           "label" : "sample-tool",
+          "escalation" : {
+            "normal" : {
+
+            }
+          },
           "appName" : "sample-tool",
           "eventType" : "\(eventType)",
           "timestamp" : "\(Date(timeIntervalSince1970: time).formatted(.iso8601))",
