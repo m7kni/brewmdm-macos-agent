@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// The trust store BrewMDM owns, and its record of what it put there. It is a
 /// separate Homebrew configuration home, used only for the commands below. No
@@ -67,6 +68,20 @@ struct ManagedTapTrustStore: Sendable {
         guard lstat(configurationHome, &status) == 0, (status.st_mode & S_IFMT) == S_IFDIR,
               status.st_uid == geteuid(), (status.st_mode & (S_IRWXG | S_IRWXO)) == 0
         else { throw DarwinAtomicStateFileError.persistenceFailure }
+    }
+}
+
+/// The enrolment that this process works for. A launch takes managed taps only from a policy of
+/// that enrolment: the policy of an earlier one stays stored until the first refresh of the new
+/// one, which can be long after the start. Nothing is written, so setting it cannot fail.
+package enum ManagedTapTrustEnrolment {
+    private static let stored = Mutex<PolicyBootstrapAuthority?>(nil)
+
+    static var current: PolicyBootstrapAuthority? { stored.withLock { $0 } }
+
+    /// Call before the process runs Homebrew. Until then no managed tap is trusted.
+    package static func use(_ authority: PolicyBootstrapAuthority) {
+        stored.withLock { $0 = authority }
     }
 }
 
@@ -240,14 +255,20 @@ enum ManagedTapTrustError: Error, Equatable, Sendable {
 }
 
 /// The references a package command may trust, checked again at every launch.
-/// A tap must have been applied and still be in the accepted signed policy with
-/// its signed remote, so a new policy withdraws trust from the next command
+/// A tap must have been applied and still be in the accepted signed policy of the
+/// current enrolment with its signed remote, so a new policy withdraws trust from the next command
 /// even before the store itself is cleaned.
 struct ManagedTapTrustLaunchReader: Sendable {
     var store = ManagedTapTrustStore()
     var eligibility = ManagedTapEligibility()
     var acceptedTaps: @Sendable () throws -> [TapTrustEntryV1]? = {
-        guard case .valid(let state) = try DarwinAtomicPolicyTrustStore().currentRecord() else { return nil }
+        try Self.acceptedTaps(in: DarwinAtomicPolicyTrustStore().currentRecord(), enrolment: ManagedTapTrustEnrolment.current)
+    }
+
+    static func acceptedTaps(
+        in record: PolicyTrustStoreRecord, enrolment: PolicyBootstrapAuthority?
+    ) -> [TapTrustEntryV1]? {
+        guard case .valid(let state) = record, let enrolment, enrolment.covers(state.pinnedTrust) else { return nil }
         return state.lastKnownGood?.tapTrust
     }
 

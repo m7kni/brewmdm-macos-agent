@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OSLog
 
 /// How App Auto-Patch 4.1.0's newest install of one label at one version ended.
 package struct AppAutoPatchInstallRecord: Equatable, Sendable {
@@ -8,6 +9,10 @@ package struct AppAutoPatchInstallRecord: Equatable, Sendable {
         /// The receipt is there, but it cannot be trusted or understood.
         case unreadable
     }
+
+    /// There may be receipts, but no time can be given for one. It counts as later than any
+    /// sample, so nothing is known about the title.
+    static let undated = Self(observedAt: .max, outcome: .unreadable)
 
     package let observedAt: UInt64
     package let outcome: Outcome
@@ -31,18 +36,36 @@ struct AppAutoPatchInstallReceipts {
     /// App Auto-Patch keeps this many receipts for each label.
     private static let keptPerLabel = 20
 
+    /// Why the whole folder was refused. It names no title and no path.
+    enum FolderRefusal: String, Sendable {
+        case unexpectedOwner = "unexpected-owner"
+        case tooManyEntries = "too-many-entries"
+    }
+
     let directoryPath: String
     let maximumFileBytes: Int
     let owner: uid_t
+    var log: @Sendable (FolderRefusal) -> Void = { refusal in
+        Logger(subsystem: "brewmdm", category: "app-auto-patch-receipts")
+            .error("install receipts refused: \(refusal.rawValue, privacy: .public)")
+    }
 
     /// The newest install of the label at the version, or nil when the directory
-    /// shows none. A receipt for another version is passed over. One that cannot
+    /// shows none. A folder of another owner, or with more entries than are listed,
+    /// gives an undated record. A receipt for another version is passed over. One that cannot
     /// be read, or does not name its version, could be this one: it is unreadable.
     func latest(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
         guard !label.isEmpty,
-              let listing = DarwinAppAutoPatchStateReader.jsonFileNames(inDirectory: directoryPath),
-              listing.complete
+              let listing = DarwinAppAutoPatchStateReader.jsonFileNames(inDirectory: directoryPath)
         else { return nil }
+        guard listing.owner == owner else {
+            log(.unexpectedOwner)
+            return .undated
+        }
+        guard listing.complete else {
+            log(.tooManyEntries)
+            return .undated
+        }
         let installs = listing.names.compactMap { name in
             Self.installTime(name, label: label).map { (time: $0, name: name) }
         }

@@ -148,6 +148,7 @@ policy:
     Scripts/signing-trust.test.sh
     Scripts/check-containment-composition.test.sh
     Scripts/check-preauthorisation-composition.test.sh
+    Scripts/check-tap-trust-composition.test.sh
     Scripts/check-unchecked-sendable.test.sh
     Scripts/check-swiftlint-report.test.sh
     Scripts/check-license.sh

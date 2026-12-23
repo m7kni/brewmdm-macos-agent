@@ -34,7 +34,9 @@ service account and under the containment lock. It does not open a user's trust 
 
 Every package command still starts in a new home. When taps are applied, that home holds one file: a trust store
 with the applied taps that are still in the accepted policy. The agent checks this at each launch, so a new policy
-takes trust away from the next command even if the store has not been cleaned yet.
+takes trust away from the next command even if the store has not been cleaned yet. It also checks that
+the policy belongs to the current enrolment. A Mac that has enrolled again can still store the policy of its earlier
+enrolment. No tap is trusted then until a policy for the new enrolment has been accepted and applied.
 
 ## Rules
 

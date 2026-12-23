@@ -4,6 +4,7 @@ import BrewMDMProtocol
 import Darwin
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
@@ -578,6 +579,121 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(FileManager.default.fileExists(atPath: fixture.source.path))
     }
 
+    @Test("a newer staged token replaces the one left in custody")
+    func installReplacesRetainedToken() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+
+        try handoff.install()
+
+        #expect(try fixture.consumer().consume() == newer)
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.targetParent.path) == ["pre-authorisation.v1"])
+    }
+
+    @Test("a token whose claim is held stays in custody and the newer one stays staged")
+    func installKeepsTokenWithHeldClaim() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        #expect(try handoff.install() == .stored)
+        #expect(try handoff.install() == .nothingStaged)
+        let newer = try fixture.stage(0x32)
+        let claim = open(fixture.target.path, O_RDONLY)
+        try #require(claim >= 0)
+        #expect(flock(claim, LOCK_EX | LOCK_NB) == 0)
+
+        #expect(try handoff.install() == .claimHeld)
+
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+        _ = close(claim)
+        #expect(try fixture.consumer().consume()
+            == Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        #expect(try handoff.install() == .replaced)
+        #expect(try fixture.consumer().consume() == newer)
+
+        // A file that the installer did not put there is refused, not replaced.
+        _ = try fixture.stage(0x33)
+        try #require(chmod(fixture.target.path, 0o644) == 0)
+        #expect(try handoff.install() == .refused)
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+    }
+
+    // Each step below runs exactly between opening the token's file and locking it.
+    @Test("a token replaced before its lock is taken is not held")
+    func replacedBeforeLockIsNotHeld() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+        let consumer = fixture.consumer(beforeTokenLock: { try handoff.install() })
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.unsafeRecord) {
+            _ = try consumer.hold(Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        }
+        #expect(try fixture.consumer().consume() == newer)
+    }
+
+    @Test("a token replaced before its lock is taken reads as the newer one")
+    func replacedBeforeLockReadsAsNewer() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+
+        #expect(try fixture.consumer(beforeTokenLock: { try handoff.install() }).consume() == newer)
+    }
+
+    @Test("a token staged again before its lock is taken is still removed")
+    func replacedBeforeLockIsRemoved() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let same = try fixture.stage(0x31)
+
+        #expect(throws: Never.self) {
+            try fixture.consumer(beforeTokenLock: { try handoff.install() }).remove(same)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.target.path))
+    }
+
+    @Test("a token the daemon removes before the installer's lock is not reported as replaced")
+    func removedBeforeInstallerLockIsNotReplaced() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        try fixture.handoff(targetParentMode: 0o1770).install()
+        let newer = try fixture.stage(0x32)
+        let consumer = fixture.consumer()
+        let handoff = fixture.handoff(targetParentMode: 0o1770, beforeTokenLock: {
+            try consumer.remove(Data(repeating: 0x31, count: DeviceAuthenticationV2Limits.credentialBytes))
+        })
+
+        #expect(try handoff.install() == .stored)
+        #expect(try consumer.consume() == newer)
+    }
+
+    @Test("a token that is replaced on every try is reported as busy after a fixed number of tries")
+    func alwaysReplacedTokenIsBusy() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        try fixture.handoff(targetParentMode: 0o1770).install()
+        let same = try fixture.stage(0x31)
+        let tries = Mutex(0)
+        let replace: @Sendable () throws -> Void = { [target = fixture.target] in
+            tries.withLock { $0 += 1 }
+            try replaceWithCopy(target)
+        }
+        let attempts = DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.busy) {
+            _ = try fixture.consumer(beforeTokenLock: replace).hold(same)
+        }
+        #expect(tries.withLock { $0 } == attempts)
+        #expect(try fixture.handoff(targetParentMode: 0o1770, beforeTokenLock: replace).install() == .busy)
+        #expect(tries.withLock { $0 } == 2 * attempts)
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+        #expect(try fixture.consumer().consume() == same)
+    }
+
     @Test("handoff removes malformed staged one-shot material")
     func handoffRemovesMalformedSource() throws {
         let fixture = try PreauthorisationHandoffFixture(
@@ -806,6 +922,15 @@ private final class PreauthorisationFixture {
     }
 }
 
+/// Puts another file with the same bytes and metadata in place of `file`, as an installer does.
+func replaceWithCopy(_ file: URL) throws {
+    let copy = file.deletingLastPathComponent().appending(path: "replacement")
+    try Data(contentsOf: file).write(to: copy)
+    guard chown(copy.path, geteuid(), getegid()) == 0, chmod(copy.path, 0o600) == 0,
+          rename(copy.path, file.path) == 0
+    else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+}
+
 private final class PreauthorisationHandoffFixture {
     let container: URL
     let sourceParent: URL
@@ -849,7 +974,19 @@ private final class PreauthorisationHandoffFixture {
 
     deinit { try? FileManager.default.removeItem(at: container) }
 
-    func handoff(targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid()) -> DarwinBrewMDMPreauthorisationHandoff {
+    /// Stages another token the way a deployment tool does, and returns its bytes.
+    func stage(_ byte: UInt8) throws -> Data {
+        let material = Data(repeating: byte, count: DeviceAuthenticationV2Limits.credentialBytes)
+        try Data(DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material).utf8).write(to: source)
+        guard chown(source.path, geteuid(), getegid()) == 0, chmod(source.path, 0o600) == 0
+        else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        return material
+    }
+
+    func handoff(
+        targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid(),
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+    ) -> DarwinBrewMDMPreauthorisationHandoff {
         DarwinBrewMDMPreauthorisationHandoff(
             testSourcePath: source.path,
             testTargetPath: target.path,
@@ -862,14 +999,17 @@ private final class PreauthorisationHandoffFixture {
             targetParentGroup: getegid(),
             targetParentMode: targetParentMode,
             targetOwner: geteuid(),
-            targetGroup: getegid()
+            targetGroup: getegid(),
+            beforeTokenLock: beforeTokenLock
         )
     }
 
-    func consumer() -> DarwinBrewMDMPreauthorisationConsumer {
+    func consumer(
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+    ) -> DarwinBrewMDMPreauthorisationConsumer {
         DarwinBrewMDMPreauthorisationConsumer(
             testPath: target.path, parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
-            fileOwner: geteuid(), fileGroup: getegid()
+            fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
         )
     }
 }

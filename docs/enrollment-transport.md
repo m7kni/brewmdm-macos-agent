@@ -88,18 +88,32 @@ failure or success drops retained claim/proof/idempotency material.
 
 Only a bare HTTPS origin is accepted.
 [`URLSessionEnrollmentHTTPTransport`](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
-constructs the fixed claim, challenge and completion paths. For
-[managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon
-uses the enrolment token only in claim initiation. A token for one Mac and a
-token for many use the same path. The device signs the key-possession proof and
-the enrolment commitment as usual, and the agent verifies no signed server
-response before the claim. The daemon keeps no enrolment state on disk until the
-Mac is bound. The daemon repeats a claim, proof or completion that got no clear
-answer, a bounded number of times. The server answers a repeated claim with the
-one it already made, and accepts the same proof again for a token claim. Only the
-server's own refusal message counts as a refusal of the token. After a refusal, or
-when the retries run out, the daemon falls back to a new interactive claim, never
-to an approved session.
+constructs the fixed claim, challenge and completion paths. For [managed
+enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon uses the
+enrolment token only in claim initiation. A token for one Mac and a token for
+many use the same path. The device signs the key-possession proof and the
+enrolment commitment as usual, and the agent verifies no signed server response
+before the claim. The daemon keeps no enrolment state on disk until the Mac is
+bound. The daemon repeats a claim, proof or completion that got no clear answer,
+a bounded number of times. The server answers a repeated claim with the one it
+already made. Some server versions do so only for the same device name and
+refuse the token under another. If the Mac is renamed, the daemon therefore
+keeps the name of the earlier claim until that claim must have lapsed. That is
+one claim lifetime after the last try, because an answer that was lost does not
+show whether the server made a claim. After that it claims with the current
+name. The server also accepts the same proof again for a token claim. Only the
+server's own refusal message counts as a refusal of the token. After a refusal,
+or when the retries run out, the daemon falls back to a new interactive claim,
+never to an approved session. When the retries run out, the daemon keeps the
+claim in memory and goes on with it before the next interactive claim, unless an
+install, a profile or a change of the token source has put another token in
+place of its own. A claim whose
+proof the daemon knows to be accepted goes on, because its token is spent. A
+staged token file stays while its claim has no clear answer, so a restarted
+daemon claims with it again. When a profile token replaces such a claim, the
+daemon removes the file only if it still holds that claim's token. The name of
+the earlier claim is not kept over a restart: a restarted daemon uses the
+current name.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads
@@ -123,6 +137,9 @@ or diagnostics.
 ## Explicitly deferred
 
 Interactive pending claim state is intentionally abandoned on process exit.
-A token claim is abandoned in the same way. Durable sessions, reporting cadence and queueing,
+A token claim is abandoned in the same way, but a token whose proof was not
+accepted stays staged for the next start. A daemon that stops after the server
+accepted the proof, and before the Mac is enrolled, needs a new token or an
+interactive claim. Durable sessions, reporting cadence and queueing,
 package-operation authority, release signing, notarisation and distribution
 remain separate contracts.

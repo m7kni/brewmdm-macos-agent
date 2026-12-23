@@ -67,7 +67,7 @@ private let halfCeilingJitter: @Sendable (UInt64) -> UInt64 = { $0 / 2 }
 
 @Suite("daemon enrollment custody")
 struct BrewMDMEnrollmentCustodianTests {
-    @Test("managed file is removed once the claim is settled and failures use a new interactive claim",
+    @Test("managed file is removed once the token is settled and failures use a new interactive claim",
           arguments: ["success", "initiation", "proof", "completion"])
     func managedFileEnrollment(_ outcome: String) async throws {
         let issued = try issuedResult()
@@ -98,14 +98,20 @@ struct BrewMDMEnrollmentCustodianTests {
         )
         try await custodian.establishSession()
         let success = outcome == "success"
-        #expect(starter.events.withLock { $0 } == (success ? ["managed", "remove"] : ["managed", "remove", "interactive"]))
+        // A refused proof ends that claim only: the token stays until the Mac is enrolled.
+        let events = switch outcome {
+        case "success": ["managed", "remove"]
+        case "proof": ["managed", "interactive", "remove"]
+        default: ["managed", "remove", "interactive"]
+        }
+        #expect(starter.events.withLock { $0 } == events)
         #expect(managed.preapprovalCount == (outcome == "initiation" ? 0 : 1))
         #expect(interactive.preapprovalCount == (success ? 0 : 1))
         #expect(statuses.snapshots.compactMap(\.locatorCode) == (success ? [] : ["12HJKMNP"]))
         #expect(bindings.binding?.approvalProvenance == (success ? .organisationalAuthorisation : .interactive))
     }
 
-    @Test("a token enrolment retries each lost step and removes the file once the claim is held")
+    @Test("a token enrolment retries each lost step and removes the file once the proof is accepted")
     func tokenEnrolmentSurvivesLostResponses() async throws {
         let managed = try PendingEnrollmentFixture(
             locatorCode: "01HJKMNP",
@@ -160,6 +166,118 @@ struct BrewMDMEnrollmentCustodianTests {
         let encoded = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token)
         #expect(!logger.records.isEmpty)
         #expect(!logger.records.contains { $0.message.contains(encoded) })
+    }
+
+    @Test("an outage after the claim is held does not lose the token", arguments: ["proof", "lapsed claim", "completion"])
+    func outageAfterTheClaimResumesIt(_ step: String) async throws {
+        let outage = [Result<Void, Error>](repeating: .failure(EnrollmentTransportError.retryable(.preapproval)), count: 5)
+        let lostCompletions = [Result<EnrollmentResult, Error>](
+            repeating: .failure(EnrollmentTransportError.retryable(.completion)), count: 5
+        )
+        let proofs: [Result<Void, Error>] = switch step {
+        case "proof": outage + [.success(())]
+        // The outage outlived the claim, so the server refuses its proof.
+        case "lapsed claim": outage + [.failure(EnrollmentTransportError.terminal), .success(())]
+        default: [.success(())]
+        }
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP", preapprovalResults: proofs,
+            completionResults: (step == "completion" ? lostCompletions : []) + [.success(try issuedResult())]
+        )
+        // The server is back, but nobody approves this claim before it ends.
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [
+                .failure(EnrollmentTransportError.terminal), .success(try issuedResult()),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let custodian = try tokenCustodian(starter, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        let events = switch step {
+        case "proof": ["managed", "interactive", "remove"]
+        case "lapsed claim": ["managed", "interactive", "managed", "remove"]
+        default: ["managed", "remove", "interactive"]
+        }
+        #expect(starter.events.withLock { $0 } == events)
+        #expect(interactive.completionCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    // The server refuses to repeat a claim under another name, though the token is not spent.
+    @Test("a Mac renamed during an outage repeats its token claim under the first name", arguments: ["claim", "proof"])
+    func renamedMacKeepsItsTokenClaim(_ step: String) async throws {
+        let lost = [Result<Void, Error>](repeating: .failure(EnrollmentTransportError.retryable(.preapproval)), count: 5)
+        let managed = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP", preapprovalResults: (step == "proof" ? lost : []) + [.success(())],
+            completionResults: [.success(try issuedResult())]
+        )
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [
+                .failure(EnrollmentTransportError.terminal), .success(try issuedResult()),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
+            step == "proof" || events.contains("interactive") ? nil : .retryable(.preapproval)
+        })
+        let custodian = try renamedMac(starter)
+
+        try await custodian.establishSession()
+
+        #expect(Set(starter.claimedNames.withLock { $0 }) == ["Build Mac"])
+        #expect(starter.events.withLock { $0 }.suffix(2) == (step == "proof" ? ["interactive", "remove"] : ["managed", "remove"]))
+        #expect(interactive.completionCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    // A lost answer may hide a claim, so each unanswered claim counts from its last try.
+    @Test("a renamed Mac claims under its new name once no claim under the first name can be pending")
+    func renamedMacClaimsAnewAfterTheLapse() async throws {
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: .init(repeating: .failure(EnrollmentTransportError.terminal), count: 3)
+        )
+        let managed = try PendingEnrollmentFixture(locatorCode: "01HJKMNP", completionResults: [.success(try issuedResult())])
+        let fallbacks = { @Sendable (events: [String]) in events.count(where: { $0 == "interactive" }) }
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
+            fallbacks(events) < 3 ? .retryable(.preapproval) : nil
+        })
+        let lifetime = DeviceAuthenticationV2Limits.preauthorizationReservationLifetimeSeconds
+        // When each round of five tries runs: at the start, as the first claim lapses, soon
+        // after that round, and just past a whole lifetime with no try.
+        let rounds = [0, lifetime, lifetime + 200, 2 * lifetime + 201]
+        let start = ContinuousClock.now
+        let custodian = try renamedMac(starter, monotonicNow: {
+            start + .seconds(rounds[starter.events.withLock { fallbacks($0) }])
+        })
+
+        try await custodian.establishSession()
+
+        #expect(starter.claimedNames.withLock { $0 } == [String](repeating: "Build Mac", count: 15) + ["Renamed Mac"])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    /// A Mac whose name changes after its first claim.
+    private func renamedMac(
+        _ starter: ManagedStarterFixture,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) throws -> BrewMDMEnrollmentCustodian {
+        let origin = try configuration().origin
+        let named = { (name: String) in
+            BrewMDMEnrollmentConfiguration(
+                origin: origin, proposedDeviceName: name, proposedPlacement: nil, enrollmentTokenSource: .file
+            )
+        }
+        return BrewMDMEnrollmentCustodian(
+            configurationReader: SequencedConfigurationReaderFixture([
+                .success(named("Build Mac")), .success(named("Renamed Mac")),
+            ]),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in }, monotonicNow: monotonicNow
+        )
     }
 
     @Test("an interactive enrolment removes a token that was never settled")
@@ -2737,6 +2855,7 @@ private struct UnexpectedRetryError: Error {}
 // covered independently by the handoff and transport fixtures.
 private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPreauthorisationConsuming {
     let events = Mutex<[String]>([])
+    let claimedNames = Mutex<[String]>([])
     let managed: PendingEnrollmentFixture?
     let interactive: PendingEnrollmentFixture
     private let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
@@ -2761,9 +2880,10 @@ private final class ManagedStarterFixture: BrewMDMEnrollmentStarting, BrewMDMPre
     }
 
     func beginManaged(
-        configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
+        configuration: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey, token: Data
     ) async throws -> any BrewMDMPendingEnrollment {
         #expect(token == material)
+        claimedNames.withLock { $0.append(configuration.proposedDeviceName) }
         let soFar = events.withLock { events in
             events.append("managed")
             return events

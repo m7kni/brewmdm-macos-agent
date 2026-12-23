@@ -186,15 +186,18 @@ Choose one source before installing.
   the file's API origin and `token` containing the Owner-issued value. The
   file supplies the device name, the placement and the browser origin.
 - `file`: stage the token as a [protected token file](#protected-token-file).
-  The daemon removes the file when the server accepts or refuses the claim,
-  or when the Mac is enrolled another way.
+  The daemon removes the file when the server accepts the Mac's proof or
+  refuses the token, or when the Mac is enrolled another way. It also removes
+  the file when the configuration stops naming a token source, or when a
+  profile token replaces the unanswered claim made with that file.
 
 The daemon tries a claim, proof or completion up to five times when it gets no
 clear answer, with growing waits. On missing or refused material, or when those
-attempts fail, it starts an interactive claim. A token that the server accepted
-or refused is not offered again by the same process. A token that got no clear
-answer stays in place and is offered again with the next claim or after a
-restart. Each time the daemon replaces an interactive claim it reads the
+attempts fail, it starts an interactive claim. A token that the server refused,
+or whose proof it accepted, is not offered again by the same process. A token
+that got no clear answer stays in place and is offered again with the next claim
+or after a restart, so an outage between the claim and the proof does not lose
+it. Each time the daemon replaces an interactive claim it reads the
 configuration again, so a token or a source that arrives during the wait is
 used without a restart. A file without `enrollmentTokenSource` takes no token
 from the profile. The Mac still signs its own proofs. Check `brewmdm status` and confirm the device's group and placement
@@ -217,11 +220,15 @@ token as root before it installs the package:
    newline. Do not use a symbolic link.
 
 The installer moves an accepted file into its own custody and retires the
-staged file. Missing or unsafe staging does not fail the package install;
-verify enrolment separately with `brewmdm status`. If an interrupted
-installation lost the file, stage the token again while it has uses left and
-has not expired, or issue a new one. The staging directory belongs to the
-deployment tool, not the package.
+staged file. A new token replaces one from an earlier install that is still
+in custody. The exception is a token whose claim the daemon is completing at
+that moment: the installer then leaves the new file staged for the next
+install. The installer logs which of these happened, never the token.
+Missing or unsafe staging does not fail the package install; verify
+enrolment separately with `brewmdm status`. If an interrupted installation
+lost the file, stage the token again while it has uses left and has not
+expired, or issue a new one. The staging directory belongs to the deployment
+tool, not the package.
 
 ## Removal and replacement
 
