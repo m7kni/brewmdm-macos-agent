@@ -3,6 +3,19 @@
 # checks that finish quickly: the privacy sweep, the justfile format and actionlint. The policy suites,
 # the uninstaller check, the Swift lint, build and tests run in hosted CI.
 set -euo pipefail
+# Git gives one line per pushed ref on stdin: sweep what is pushed, which need not be what is checked
+# out. A deleted ref publishes nothing. Run by hand, with no lines, the hook sweeps HEAD.
+heads=''
+lines=0
+if [[ ! -t 0 ]]; then
+    while read -r _ local_sha _ || [[ -n "${local_sha:-}" ]]; do
+        [[ -n "$local_sha" ]] || continue
+        lines=1
+        # An id of zeros only is a deletion.
+        [[ "$local_sha" =~ ^0+$ ]] || heads+=" $local_sha"
+    done
+fi
+((lines)) || heads=HEAD
 cd "$(git rev-parse --show-toplevel)"
 # Git exports GIT_DIR to a hook run from a linked worktree. A command that builds its own repository
 # would then write into this one: its config, its identity and its current branch.
@@ -21,10 +34,12 @@ for remote in upstream "$resolved" "${1:-}" origin; do
         fi
     done
 done
-if ! just privacy "$base" </dev/null; then
-  echo "pre-push: just privacy failed; run 'just privacy $base </dev/null' to see the findings" >&2
-  exit 1
-fi
+for head in $heads; do
+  if ! just privacy "$base" "$head" </dev/null; then
+    echo "pre-push: just privacy failed; run 'just privacy \"$base\" $head </dev/null' to see the findings" >&2
+    exit 1
+  fi
+done
 if ! just fmt-check lint-workflows </dev/null; then
   echo "pre-push: a quick check failed; run 'just fmt-check lint-workflows </dev/null' to see it (git push --no-verify skips this hook)" >&2
   exit 1
