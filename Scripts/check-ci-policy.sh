@@ -80,7 +80,7 @@ jobs:
           EXPECTED_SHA256: ${{ inputs.package_sha256 }}"""
 header, marker, body = Path(sys.argv[1]).read_bytes().partition(b"\n        run: |\n")
 if (header != expected_header or not marker
-        or sha256(body).hexdigest() != "e177649c0d4a771c1330f98e55513cbb04d988fdcf8ea684374c851cedc52757"):
+        or sha256(body).hexdigest() != "3893ce91b03ceebe83003020bf07717acff117b32fa2bec7cd6a3e68d22393d3"):
     sys.exit(1)
 PY
     echo 'publisher workflow policy passed'
