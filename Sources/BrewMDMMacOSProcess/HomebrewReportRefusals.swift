@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -29,24 +30,26 @@ package final class HomebrewReportRefusals: Sendable {
         return (try? Data(contentsOf: marker)) == Data(attempt.utf8)
     }
 
-    /// Records one refusal and returns true when the attempt is now given up.
+    /// Records one refusal and returns true when the attempt is due to be given up.
     func refused(_ attempt: String, at now: UInt64) -> Bool {
-        let giveUp = count.withLock { value in
+        count.withLock { value in
             if value.attempt != attempt {
                 value = Count(attempt: attempt, refusals: 0, since: now, givenUp: value.givenUp)
             }
             value.refusals += 1
-            guard value.refusals >= Self.minimumRefusals, now >= value.since,
-                  now - value.since >= Self.minimumSeconds
-            else { return false }
-            value.givenUp = attempt
-            return true
+            return value.refusals >= Self.minimumRefusals && now >= value.since
+                && now - value.since >= Self.minimumSeconds
         }
-        guard giveUp else { return false }
+    }
+
+    func giveUp(_ attempt: String) {
+        count.withLock { $0.givenUp = attempt }
         // A failed write costs only a repeat of the count after a restart.
-        try? Data(attempt.utf8).write(to: marker, options: .atomic)
+        if (try? Data(attempt.utf8).write(to: marker, options: .atomic)) != nil {
+            // Every file the daemon keeps here is private to it.
+            _ = chmod(marker.path, S_IRUSR | S_IWUSR)
+        }
         onGiveUp()
-        return true
     }
 
     func delivered() {

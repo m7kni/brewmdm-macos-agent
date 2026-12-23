@@ -16,6 +16,8 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
     package let commandResult: @Sendable (Data) async throws -> Data
     package let failure: @Sendable (Data) async throws -> Data
     package let commandFailure: @Sendable (Data) async throws -> Data
+    // Succeeds only when a poll with a new session is answered.
+    package let confirmSession: @Sendable () async throws -> Void
 
     package init(
         receiveCommandOffer: @escaping @Sendable () async throws -> Data? = { nil },
@@ -35,6 +37,9 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
         },
         commandFailure: @escaping @Sendable (Data) async throws -> Data = { _ in
             throw HomebrewRemoteOperationClientError.deliveryFailed
+        },
+        confirmSession: @escaping @Sendable () async throws -> Void = {
+            throw HomebrewRemoteOperationClientError.deliveryFailed
         }
     ) {
         self.receiveCommandOffer = receiveCommandOffer
@@ -47,6 +52,7 @@ package struct HomebrewRemoteOperationHTTPPorts: Sendable {
         self.commandResult = commandResult
         self.failure = failure
         self.commandFailure = commandFailure
+        self.confirmSession = confirmSession
     }
 }
 
@@ -66,6 +72,9 @@ package enum HomebrewRemoteOperationClientError: Error, Equatable, Sendable {
     case cancelled
     /// The server judged the report and refused it.
     case refused
+    /// An operation route refused a new session too. This judges the report only
+    /// if the server is still accepting new sessions.
+    case unauthorized
 }
 
 // This client has no URL, credential, logging, or process-launch responsibility.
@@ -87,6 +96,10 @@ package struct HomebrewRemoteOperationClient: Sendable {
         self.ports = ports
         self.now = now
         self.wait = wait
+    }
+
+    package func confirmSession() async throws {
+        try await ports.confirmSession()
     }
 
     package func receiveOffer() async throws -> OperationOfferV1? {
@@ -442,6 +455,8 @@ package struct HomebrewRemoteOperationClient: Sendable {
             do { return try await operation() } catch HomebrewRemoteOperationClientError.refused {
                 // Sending the same bytes again at once cannot change a judgement.
                 throw HomebrewRemoteOperationClientError.refused
+            } catch HomebrewRemoteOperationClientError.unauthorized {
+                throw HomebrewRemoteOperationClientError.unauthorized
             } catch {
                 if Task.isCancelled { throw HomebrewRemoteOperationClientError.cancelled }
                 guard attempt + 1 < maximum else {

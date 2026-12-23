@@ -15,14 +15,14 @@ struct HomebrewRemoteReportRefusalTests {
         }
     }
 
-    @Test("a lasting 401 is a refusal on operation routes and a session fault for commands")
+    @Test("a lasting 401 is kept apart on operation routes and is a session fault for commands")
     func unauthorizedDependsOnTheRoute() {
         let operation = HomebrewRemoteAuthenticatedTransport.reportError(
             AgentOperationAuthenticationError.unauthorized, isCommand: false)
         let command = HomebrewRemoteAuthenticatedTransport.reportError(
             AgentOperationAuthenticationError.unauthorized, isCommand: true)
 
-        #expect(operation as? HomebrewRemoteOperationClientError == .refused)
+        #expect(operation as? HomebrewRemoteOperationClientError == .unauthorized)
         #expect(command as? AgentOperationAuthenticationError == .unauthorized)
     }
 

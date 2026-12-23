@@ -41,7 +41,9 @@ extension URLSessionAgentHTTPTransport {
       return try Self.decodeUpgradeSafetyStatusResponse(response.body, matching: status)
     case 401:
       throw AgentOperationAuthenticationError.unauthorized
-    case 409:
+    // The route answers 400 only for a status it has judged, and 503 when it
+    // cannot judge. Retrying either refusal would hold up every later offer.
+    case 400, 409:
       return .conflict
     case 410:
       return .expired

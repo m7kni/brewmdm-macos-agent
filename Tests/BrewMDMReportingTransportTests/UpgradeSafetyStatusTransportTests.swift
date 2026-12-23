@@ -69,6 +69,10 @@ struct UpgradeSafetyStatusTransportTests {
     let conflict = try await transport.reportUpgradeSafetyStatus(statusBytes, credential: credential)
     #expect(conflict == .conflict)
 
+    UpgradeSafetyStubURLProtocol.reset(plan: .init(statusCode: 400, headers: [:], body: Data()))
+    let judged = try await transport.reportUpgradeSafetyStatus(statusBytes, credential: credential)
+    #expect(judged == .conflict)
+
     UpgradeSafetyStubURLProtocol.reset(
       plan: .init(
         statusCode: 410,
