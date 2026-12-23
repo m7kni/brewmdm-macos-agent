@@ -18,8 +18,11 @@ private let deviceID = "123e4567-e89b-42d3-a456-426614174002"
 private let keyID = "123e4567-e89b-42d3-a456-426614174003"
 private let unixTime: UInt64 = 1_785_751_200
 private let stagedToken = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+private let newerToken = Data(repeating: 9, count: DeviceAuthenticationV2Limits.credentialBytes)
+private let otherToken = Data(repeating: 11, count: DeviceAuthenticationV2Limits.credentialBytes)
 
 private let tokenSource = #""enrollmentTokenSource":"file""#
+private let profileSource = #""enrollmentTokenSource":"profile""#
 /// The keys that a Mac set up for the retired one-use flow still has in its configuration.
 private let retiredCoordinate = #""instanceId":"11111111-1111-4111-8111-111111111111","#
     + #""authorizationId":"22222222-2222-4222-8222-222222222222""#
@@ -77,6 +80,225 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(binding.approvalProvenance == .organisationalAuthorisation)
     }
 
+    @Test("a token enrolment that stopped during a proof outage goes on after a restart")
+    func proofOutageSurvivesARestart() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let outage = ClaimRouteTransport(proofFailures: 1)
+
+        // The fixture stops at the first wait, as a daemon that is told to stop does.
+        await #expect(throws: CancellationError.self) { try await mac.custodian(outage).establishSession() }
+
+        #expect(await outage.steps == ["claim", "proof"])
+        try #require(mac.custodyHolds("pre-authorisation.v1"))
+
+        let restored = ClaimRouteTransport()
+        try await mac.custodian(restored).establishSession()
+
+        #expect(await restored.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("a token that replaces one with an unanswered claim is the one that enrols the Mac")
+    func newerTokenTakesOverFromAnUnansweredClaim() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try mac.stage(newerToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let installed = Mutex<[BrewMDMPreauthorisationHandoffOutcome]>([])
+        let custodian = mac.custodian(transport, sleep: { _ in }, whenInteractive: { [handoff = mac.handoff] in
+            let outcome = try handoff.install()
+            installed.withLock { $0.append(outcome) }
+        })
+
+        try await custodian.establishSession()
+
+        #expect(installed.withLock { $0 } == [.replaced])
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test(
+        "a token that a profile delivers later replaces one with an unanswered claim",
+        arguments: [profileSource, tokenSource]
+    )
+    func newerProfileTokenTakesOver(_ firstSource: String) async throws {
+        let mac = try EnrollingMac(tokenKeys: firstSource)
+        let profileToken = Mutex(stagedToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { profileToken.withLock { $0 } },
+            whenInteractive: { [mac] in
+                profileToken.withLock { $0 = newerToken }
+                try mac.configure(tokenKeys: profileSource)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        // A file that a claim used does not stay behind when a profile takes its place.
+        #expect(mac.custodyHolds("pre-authorisation.v1") == (firstSource == profileSource))
+    }
+
+    @Test("a token file that is selected later replaces a profile token with an unanswered claim")
+    func newerFileTokenTakesOverFromAProfile() async throws {
+        let mac = try EnrollingMac(tokenKeys: profileSource)
+        try mac.stage(newerToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { stagedToken },
+            whenInteractive: { [mac] in
+                try mac.handoff.install()
+                try mac.configure(tokenKeys: tokenSource)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("a profile token that takes over leaves a newer token file that nothing has claimed with")
+    func profileTakeoverKeepsANewerFile() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try mac.stage(newerToken)
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken, otherToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { otherToken },
+            whenInteractive: { [mac] in
+                try mac.handoff.install()
+                try mac.configure(tokenKeys: profileSource)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, otherToken])
+        #expect(mac.tokenInCustody() == newerToken)
+    }
+
+    @Test("a profile token that arrives after the proof was accepted does not replace that claim")
+    func provedClaimOutlivesANewerProfileToken() async throws {
+        let mac = try EnrollingMac(tokenKeys: profileSource)
+        let profileToken = Mutex(stagedToken)
+        // The proof is accepted, then all five tries of the completion fail.
+        let transport = ClaimRouteTransport(challengeFailures: 5, tokens: [stagedToken, newerToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { profileToken.withLock { $0 } },
+            whenInteractive: { profileToken.withLock { $0 = newerToken } }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken])
+        #expect(await transport.steps.suffix(2) == ["challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a profile token that the server refused does not replace an unanswered claim")
+    func refusedProfileTokenDoesNotTakeOver() async throws {
+        let mac = try EnrollingMac(tokenKeys: profileSource)
+        let transport = ClaimRouteTransport(
+            firstClaimAnswer: {
+                EnrollmentHTTPResponse(statusCode: 403, retryAfter: nil, body: Data(
+                    #"{"messageType":"preauthorized-claim-refused","protocolVersion":2,"reason":"authorization-refused"}"#.utf8
+                ))
+            },
+            proofFailures: 5, tokens: [otherToken, stagedToken]
+        )
+        // The configuration names the token file after the refusal, and the profile again once
+        // the file's claim has no answer (taken from the end). A third fallback means that this claim was dropped.
+        let sources = Mutex([profileSource, tokenSource])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { otherToken },
+            whenInteractive: { [mac] in
+                guard let next = sources.withLock({ $0.popLast() }) else {
+                    throw CancellationError()
+                }
+                try mac.configure(tokenKeys: next)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [otherToken, stagedToken])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("the staged token is locked against replacement while its claim is proved")
+    func claimLocksTheStagedToken() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let lockedDuringProof = Mutex<[Bool]>([])
+        let custodian = mac.custodian(
+            ClaimRouteTransport(proofFailures: 1), sleep: { [locked = mac.stagedTokenIsLocked] _ in
+                lockedDuringProof.withLock { $0.append(locked()) }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(lockedDuringProof.withLock { $0 } == [true])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("a token replaced as its claim is about to be held is claimed instead of the earlier one")
+    func tokenReplacedBeforeTheHoldTakesOver() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try mac.stage(newerToken)
+        let transport = ClaimRouteTransport(tokens: [stagedToken, newerToken])
+        let locks = Mutex(0)
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, whenInteractive: {},
+            beforeTokenLock: { [handoff = mac.handoff] in
+                // The first lock reads the token to claim with. The second holds it for the proof.
+                let isHold = locks.withLock { count in
+                    count += 1
+                    return count == 2
+                }
+                if isHold { try handoff.install() }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await transport.steps == ["claim", "claim", "proof", "challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("a claim whose token file kept changing is kept and proved with the next claim")
+    func busyTokenFileKeepsTheClaim() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport()
+        let locks = Mutex(0)
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, whenInteractive: {},
+            beforeTokenLock: { [file = mac.stagedTokenFile] in
+                // The first lock reads the token. Every try to hold it for the first proof finds a new file.
+                let count = locks.withLock { count in
+                    count += 1
+                    return count
+                }
+                let attempts = DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts
+                if (2 ... attempts + 1).contains(count) { try replaceWithCopy(file) }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("an enrolled Mac that still holds retired files and configuration starts normally")
     func enrolledMacWithRetiredStateResumes() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -110,7 +332,7 @@ struct OneDeviceTokenEnrollmentTests {
 
 /// Real configuration, custody and binding files owned by the test user. Production
 /// ownership and the live server are not exercised here.
-private final class EnrollingMac {
+private final class EnrollingMac: Sendable {
     private let root: URL
     private var custody: URL { root.appending(path: "custody") }
     private var configuration: URL { root.appending(path: "enrollment.v1.json") }
@@ -144,14 +366,46 @@ private final class EnrollingMac {
         try own(file, mode: 0o600)
     }
 
+    /// Stages a token for the next install, as a deployment tool does.
+    func stage(_ token: Data) throws {
+        let staging = root.appending(path: "staging")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try own(staging, mode: 0o700)
+        let file = staging.appending(path: "pre-authorisation.v1")
+        try Data(DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(token).utf8).write(to: file)
+        try own(file, mode: 0o600)
+    }
+
     func custodyHolds(_ name: String) -> Bool {
         FileManager.default.fileExists(atPath: custody.appending(path: name).path)
     }
+
+    /// The token that the file in custody holds, or nil when there is none.
+    func tokenInCustody() -> Data? {
+        guard let text = try? String(contentsOf: custody.appending(path: "pre-authorisation.v1"), encoding: .utf8)
+        else { return nil }
+        return try? DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+            text, expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
+        )
+    }
+
+    var stagedTokenFile: URL { custody.appending(path: "pre-authorisation.v1") }
 
     /// Reads the staged token's presence without holding this fixture.
     var stagedTokenIsHeld: @Sendable () -> Bool {
         let path = custody.appending(path: "pre-authorisation.v1").path
         return { FileManager.default.fileExists(atPath: path) }
+    }
+
+    /// Whether another process, such as the installer, would find the staged token locked.
+    var stagedTokenIsLocked: @Sendable () -> Bool {
+        let path = custody.appending(path: "pre-authorisation.v1").path
+        return {
+            let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+            guard descriptor >= 0 else { return false }
+            defer { _ = close(descriptor) }
+            return flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        }
     }
 
     private func own(_ url: URL, mode: mode_t) throws {
@@ -180,7 +434,10 @@ private final class EnrollingMac {
 
     func custodian(
         _ transport: ClaimRouteTransport,
-        sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() }
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() },
+        profileToken: @escaping @Sendable () -> Data? = { nil },
+        whenInteractive: (@Sendable () throws -> Void)? = nil,
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
             configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
@@ -188,14 +445,15 @@ private final class EnrollingMac {
                 expectedGroupID: getegid(), expectedMode: 0o644
             ),
             keyProvider: FixedKeyProvider(),
-            enrollmentStarter: ClaimRouteStarter(transport: transport),
+            enrollmentStarter: ClaimRouteStarter(transport: transport, whenInteractive: whenInteractive),
             preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(
                 testPath: custody.appending(path: "pre-authorisation.v1").path,
                 parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
-                fileOwner: geteuid(), fileGroup: getegid()
+                fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
-            statusUpdater: DiscardedStatus(), sleep: sleep
+            statusUpdater: DiscardedStatus(), sleep: sleep,
+            managedEnrollmentToken: { _ in profileToken() }
         )
     }
 }
@@ -203,6 +461,8 @@ private final class EnrollingMac {
 /// Runs the production claim client against the synthetic server below.
 private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
     let transport: ClaimRouteTransport
+    /// What happens on the Mac when the daemon falls back. The interactive claim itself then fails.
+    let whenInteractive: (@Sendable () throws -> Void)?
 
     func beginManaged(
         configuration: BrewMDMEnrollmentConfiguration, signingKey: any DeviceIdentitySigningKey, token: Data
@@ -220,8 +480,12 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
     func begin(
         configuration _: BrewMDMEnrollmentConfiguration, signingKey _: any DeviceIdentitySigningKey
     ) async throws -> any BrewMDMPendingEnrollment {
-        Issue.record("a staged one-device token must enrol through the claim route")
-        throw CancellationError()
+        guard let whenInteractive else {
+            Issue.record("a staged one-device token must enrol through the claim route")
+            throw CancellationError()
+        }
+        try whenInteractive()
+        throw EnrollmentTransportError.retryable(.preapproval)
     }
 }
 
@@ -230,9 +494,21 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
 private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     private(set) var steps = [String]()
     private var firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
+    /// How many proofs get a 503 before one is accepted.
+    private var proofFailures: Int
+    /// How many completion challenges get a 503 before one is issued.
+    private var challengeFailures: Int
+    private let tokens: [Data]
+    private(set) var claimedTokens = [Data]()
 
-    init(firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil) {
+    init(
+        firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil,
+        proofFailures: Int = 0, challengeFailures: Int = 0, tokens: [Data] = [stagedToken]
+    ) {
         self.firstClaimAnswer = firstClaimAnswer
+        self.proofFailures = proofFailures
+        self.challengeFailures = challengeFailures
+        self.tokens = tokens
     }
 
     func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
@@ -241,8 +517,9 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         let isReplay = steps.count > 1
         let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
         #expect(request["messageType"] as? String == "preauthorized-claim-initiation")
-        #expect(request["preAuthorization"] as? String
-            == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(stagedToken))
+        claimedTokens.append(try #require(tokens.first {
+            request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL($0)
+        }))
         let authorizationUseID = "123e4567-e89b-42d3-a456-426614174004"
         let projection: [String: Any] = [
             "authorizationUseId": authorizationUseID, "claimId": claimID, "challengeId": claimID,
@@ -273,6 +550,10 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     ) async throws -> EnrollmentHTTPResponse {
         steps.append("proof")
         try EnrollmentApplicationModels.validateProofSubmission(body)
+        if proofFailures > 0 {
+            proofFailures -= 1
+            return EnrollmentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+        }
         return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
     }
 
@@ -280,6 +561,10 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         body: Data, claimID _: String, claimSecret _: DeviceClaimSecret
     ) async throws -> EnrollmentHTTPResponse {
         steps.append("challenge")
+        if challengeFailures > 0 {
+            challengeFailures -= 1
+            return EnrollmentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
+        }
         return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try Self.json([
             "messageType": "enrollment-commitment-challenge", "protocolVersion": 1,
             "instanceId": instanceID, "proofKind": "enrollment-commitment",

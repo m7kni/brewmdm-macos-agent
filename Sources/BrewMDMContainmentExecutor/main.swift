@@ -405,6 +405,8 @@ enum BrewMDMContainmentExecutorMain {
         else {
             throw ContainmentCompositionError.unavailable
         }
+        // Every policy decision passes here first, so it is set before Homebrew runs.
+        ManagedTapTrustEnrolment.use(try binding.policyBootstrapAuthority())
         return ContainmentIdentity(binding: binding, signingKey: signingKey)
     }
 

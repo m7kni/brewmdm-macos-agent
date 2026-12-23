@@ -643,11 +643,19 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private let logger: any BrewMDMEndpointLogging
     private let sleep: @Sendable (UInt64) async throws -> Void
     private let now: @Sendable () -> UInt64
+    /// Counts sleep and never steps back, unlike `now`.
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
-    /// Digests of the enrolment tokens whose claim the server holds or refused. They are not offered again.
+    /// Digests of the enrolment tokens that the server refused or whose proof it accepted. They are not offered again.
     private var settledTokenDigests: Set<Data> = []
+    /// A token claim whose proof or completion got no clear answer. The next claim resumes it.
+    private var unansweredTokenClaim: TokenClaim?
+    /// The configuration of each token's last claim, by the token's digest, and when its last try
+    /// ended. A server may repeat a pending claim only for the same device name, and refuse the
+    /// token under another. The Mac may be renamed while it waits.
+    private var lastTokenClaims: [Data: (configuration: BrewMDMEnrollmentConfiguration, endedAt: ContinuousClock.Instant)] = [:]
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -730,6 +738,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         now: @escaping @Sendable () -> UInt64 = {
             UInt64(Date().timeIntervalSince1970.rounded(.down))
         },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         jitter: @escaping @Sendable (UInt64) -> UInt64 = { ceiling in
             UInt64.random(in: 0 ... ceiling)
         }
@@ -744,6 +753,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         self.logger = logger
         self.sleep = sleep
         self.now = now
+        self.monotonicNow = monotonicNow
         self.jitter = jitter
         self.managedEnrollmentToken = managedEnrollmentToken ?? { origin in
             ManagedEnrollmentPreference.read(origin: origin)
@@ -812,6 +822,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             // An interactive claim can finish while an unused token is still staged. The next
             // start refuses a file that cannot be removed now.
             if enrolledWith.enrollmentTokenSource == .file { try? discardStagedToken() }
+            unansweredTokenClaim = nil
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
@@ -1097,59 +1108,153 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
+    /// A claim that the server holds for a token.
+    private struct TokenClaim {
+        let token: Data
+        let source: BrewMDMEnrollmentConfiguration.TokenSource
+        let configuration: BrewMDMEnrollmentConfiguration
+        let pending: any BrewMDMPendingEnrollment
+        var isProved = false
+    }
+
     /// Enrols with a token, retrying lost and temporary failures a bounded number of times.
-    /// Nil means there is no token left to use, so the caller starts an interactive claim.
-    /// A token stays staged until the server holds its claim or refuses it, so one whose
+    /// Nil means the token cannot be used now, so the caller starts an interactive claim.
+    /// A token stays staged until the server accepts its proof or refuses it, so one whose
     /// retries ran out is offered again with the next claim or after a restart.
     private func managedEnrollment(
         source: BrewMDMEnrollmentConfiguration.TokenSource,
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> EnrollmentResult? {
-        let token: Data? = switch source {
-        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
-        case .file: try? preauthorisationConsumer.consume()
+        if let unanswered = unansweredTokenClaim {
+            unansweredTokenClaim = nil
+            if unanswered.configuration.origin == configuration.origin,
+               !isReplaced(unanswered, source: source, configuration: configuration) {
+                if let result = try await finishTokenClaim(unanswered) { return result }
+                // Still no clear answer: wait for the next claim. Otherwise this claim has
+                // ended, and a token that is still staged can claim again now.
+                guard unansweredTokenClaim == nil else { return nil }
+            }
         }
-        guard let token else { return nil }
-        guard !settledTokenDigests.contains(Data(SHA256.hash(data: token))) else {
+        guard let token = currentToken(source: source, configuration: configuration) else { return nil }
+        let digest = Data(SHA256.hash(data: token))
+        guard !settledTokenDigests.contains(digest) else {
             settleToken(token, source: source)
             return nil
         }
+        let claimed = claimConfiguration(for: digest, current: configuration)
         do {
-            let pending = try await claimWithToken(
-                token, source: source, configuration: configuration, signingKey: signingKey
+            let pending = try await beginTokenClaim(claimed, signingKey: signingKey, token: token, digest: digest)
+            return try await finishTokenClaim(TokenClaim(
+                token: token, source: source, configuration: claimed, pending: pending
+            ))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if case EnrollmentTransportError.tokenRefused = error { settleToken(token, source: source) }
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    /// The configuration of the last claim while the server may still hold that claim, then the
+    /// current one. A lost answer does not say whether a claim was made, so the time counts from
+    /// the end of the last try. A claim from any earlier try has lapsed by then too, because a
+    /// repeat does not extend it.
+    private func claimConfiguration(
+        for digest: Data, current: BrewMDMEnrollmentConfiguration
+    ) -> BrewMDMEnrollmentConfiguration {
+        guard let last = lastTokenClaims[digest], last.configuration.origin == current.origin,
+              monotonicNow() - last.endedAt
+                <= .seconds(DeviceAuthenticationV2Limits.preauthorizationReservationLifetimeSeconds)
+        else { return current }
+        return last.configuration
+    }
+
+    private func beginTokenClaim(
+        _ configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey, token: Data, digest: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        defer { lastTokenClaims[digest] = (configuration, monotonicNow()) }
+        return try await retryingTokenStep { [enrollmentStarter] in
+            try await enrollmentStarter.beginManaged(
+                configuration: configuration, signingKey: signingKey, token: token
             )
-            guard try await provePreapproval(pending, maximumAttempts: Self.tokenStepAttempts) else {
-                try Task.checkCancellation()
-                return nil
+        }
+    }
+
+    private func currentToken(
+        source: BrewMDMEnrollmentConfiguration.TokenSource, configuration: BrewMDMEnrollmentConfiguration
+    ) -> Data? {
+        switch source {
+        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
+        case .file: try? preauthorisationConsumer.consume()
+        }
+    }
+
+    /// Whether a profile, or a file that replaces a profile, now gives a usable token other than
+    /// the one this claim was made with. `holdStagedFile` decides this for a file that replaces
+    /// a file. A proved claim has spent its token, so it goes on.
+    private func isReplaced(
+        _ claim: TokenClaim,
+        source: BrewMDMEnrollmentConfiguration.TokenSource,
+        configuration: BrewMDMEnrollmentConfiguration
+    ) -> Bool {
+        guard source == .profile || claim.source == .profile, !claim.isProved,
+              let current = currentToken(source: source, configuration: configuration), current != claim.token,
+              !settledTokenDigests.contains(Data(SHA256.hash(data: current)))
+        else { return false }
+        // Only the replaced claim's own file goes. A newer one, which nothing has claimed with, stays.
+        if claim.source == .file { try? preauthorisationConsumer.remove(claim.token) }
+        return true
+    }
+
+    /// Proves and completes a token claim. When the server gives no clear answer the claim is
+    /// kept, because only the same proof can go on from one that the server did accept.
+    private func finishTokenClaim(_ held: TokenClaim) async throws -> EnrollmentResult? {
+        var claim = held
+        let pending = claim.pending
+        let hold: BrewMDMPreauthorisationHold?
+        do {
+            hold = try holdStagedFile(claim)
+        } catch BrewMDMPreauthorisationCustodyError.busy {
+            // The file kept changing, so it is not known which token it holds. The next claim looks again.
+            logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: .enrollmentRetryablePreapproval))
+            unansweredTokenClaim = claim
+            return nil
+        } catch {
+            // An install put a newer token in its place. That one is claimed instead.
+            logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
+            return nil
+        }
+        defer { hold?.release() }
+        do {
+            if !claim.isProved {
+                do {
+                    try await retryingTokenStep { try await pending.provePreapproval() }
+                } catch EnrollmentTransportError.preapprovalOutcomeUnknown {
+                    // The completion shows whether the server accepted it.
+                }
+                claim.isProved = true
+                hold?.release()
+                settleToken(claim.token, source: claim.source)
             }
             return try await retryingTokenStep { try await pending.complete() }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
+            if case .retryable? = error as? EnrollmentTransportError { unansweredTokenClaim = claim }
             return nil
         }
     }
 
-    private func claimWithToken(
-        _ token: Data,
-        source: BrewMDMEnrollmentConfiguration.TokenSource,
-        configuration: BrewMDMEnrollmentConfiguration,
-        signingKey: any DeviceIdentitySigningKey
-    ) async throws -> any BrewMDMPendingEnrollment {
-        do {
-            let pending = try await retryingTokenStep { [enrollmentStarter] in
-                try await enrollmentStarter.beginManaged(
-                    configuration: configuration, signingKey: signingKey, token: token
-                )
-            }
-            settleToken(token, source: source)
-            return pending
-        } catch EnrollmentTransportError.tokenRefused {
-            settleToken(token, source: source)
-            throw EnrollmentTransportError.tokenRefused
-        }
+    /// Keeps the installer from replacing the file while the claim made with it is proved.
+    /// Throws when the file holds another token, the installer is replacing it now, or it was
+    /// replaced on every try to lock it (`busy`).
+    private func holdStagedFile(_ claim: TokenClaim) throws -> BrewMDMPreauthorisationHold? {
+        guard claim.source == .file, !claim.isProved else { return nil }
+        return try preauthorisationConsumer.hold(claim.token)
     }
 
     /// Stops offering a token and removes its staged file. A file that cannot be removed
@@ -1388,9 +1493,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private func provePreapproval(
-        _ pending: any BrewMDMPendingEnrollment, maximumAttempts: Int = .max
-    ) async throws -> Bool {
+    private func provePreapproval(_ pending: any BrewMDMPendingEnrollment) async throws -> Bool {
         var retryableFailures = 0
         while true {
             do {
@@ -1405,7 +1508,6 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     cause: Self.logCause(error)
                 ))
                 retryableFailures += 1
-                guard retryableFailures < maximumAttempts else { return false }
                 try await errorRetryDelay(failureOrdinal: retryableFailures)
             } catch let error as EnrollmentTransportError
                 where error == .preapprovalOutcomeUnknown
