@@ -562,25 +562,52 @@ struct UpgradeSafetyIntegrationTests {
             blockingBehavior: .defer,
             deadlineAt: startTime + 86_400,
             initialNow: startTime,
-            initialRunning: [],
-            leaseDuration: 3_600
+            initialRunning: []
         )
         defer { harness.cleanup() }
 
         await harness.statusServer.setRefusing(true)
         _ = await harness.worker.runCycle()
+        let sent = await harness.statusServer.attempts
+        let refused = try #require(sent.first)
+
+        // Refused often enough, but not for long enough.
+        harness.clock.set(startTime + 299)
         for _ in 0 ..< 5 {
             #expect(await harness.upgradeSafety.drainPendingDeliveries() == false)
         }
+
+        // The first offer's lease has ended, so the server offers the upgrade again.
+        let renewed = try harness.makeOffer(
+            operationID: "40000000-0000-4000-8000-000000000096",
+            deliveryAttemptID: "50000000-0000-4000-8000-000000000096",
+            offeredAt: startTime + 300,
+            leaseExpiresAt: startTime + 420
+        )
+        await harness.operationServer.enqueueOffer(renewed)
         harness.clock.set(startTime + 300)
 
-        #expect(await harness.upgradeSafety.drainPendingDeliveries())
-        #expect(await harness.statusServer.statuses().isEmpty)
-
-        // Dropping the status is not permission to upgrade, even once the server accepts again.
-        await harness.statusServer.setRefusing(false)
+        // The status is dropped while the renewed offer is valid. That is no permission to upgrade.
+        let decision = await harness.upgradeSafety.evaluateBeforePreflight(
+            operation: try UpgradeSafetyHarness.operation(from: renewed),
+            policy: harness.policy
+        )
+        #expect(decision == .deferred(retryAfterSeconds: 60, offerInvalidated: false))
+        let pending = try #require(try harness.store.load()).pendingDeliveries
+        #expect(!pending.contains { $0.wireBytes == refused })
         _ = await harness.worker.runCycle()
         #expect(await harness.executor.executionCount == 0)
+        #expect(await harness.statusServer.statuses().isEmpty)
+
+        // Once the server accepts statuses again, the renewed offer is evaluated and runs.
+        await harness.statusServer.setRefusing(false)
+        for _ in 0 ..< 2 {
+            _ = await harness.worker.runCycle()
+        }
+        #expect(await harness.executor.executionCount == 1)
+        let statuses = await harness.statusServer.statuses()
+        #expect(statuses.map(\.state) == [.evaluating, .ready, .started])
+        #expect(statuses.allSatisfy { $0.operationId == renewed.operationId })
     }
 
     @Test("the detector sees an application from a different user's session")
