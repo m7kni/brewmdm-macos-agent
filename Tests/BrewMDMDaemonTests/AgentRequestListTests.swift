@@ -292,6 +292,9 @@ struct AgentRequestSender: Sendable {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
+        // macOS gives a new directory its parent's group, and `/private/tmp` belongs to another.
+        // The log outbox takes only a directory of this process's own group.
+        try #require(chown(directory.path, geteuid(), getegid()) == 0)
         try await body(directory)
     }
 
