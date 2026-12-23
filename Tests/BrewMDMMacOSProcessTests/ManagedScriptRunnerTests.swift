@@ -34,6 +34,14 @@ struct ManagedScriptRunnerTests {
         #expect(result.revision == script.revision)
     }
 
+    @Test("no interpreter comes from Homebrew or from the stub that asks to install developer tools", arguments: [
+        (ManagedScriptInterpreter.zsh, "/bin/zsh"), (.bash, "/bin/bash"),
+        (.python3, "/Library/Developer/CommandLineTools/usr/bin/python3"),
+    ])
+    func interpretersAreAFixedList(interpreter: ManagedScriptInterpreter, path: String) {
+        #expect(interpreter.executablePaths == [path])
+    }
+
     @Test("a death by signal is not an exit status")
     func reportsSignal() async throws {
         let result = try await WorkspaceRoot().run(makeScript("kill -9 $$"))

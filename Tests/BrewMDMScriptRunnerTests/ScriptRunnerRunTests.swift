@@ -177,6 +177,9 @@ struct ScriptRunnerRunTests {
         #expect(!ScriptRunnerInterpreter.belongsToRoot("/bin"))
         #expect(ScriptRunnerInterpreter.belongsToRoot("/bin/bash"))
 
+        #expect(ScriptRunnerInterpreter.python == "/Library/Developer/CommandLineTools/usr/bin/python3")
+        // On a Mac with Homebrew's own Python, this is the real program.
+        #expect(!ScriptRunnerInterpreter.belongsToRoot("/opt/homebrew/bin/python3"))
         let found = ScriptRunnerInterpreter.find(
             Vocabulary.interpreterPython3, shellStartupFile: mac.path + "/zshenv", pythonSites: { [] },
             owner: ScriptRunnerFixture.owner
