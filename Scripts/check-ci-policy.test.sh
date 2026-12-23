@@ -394,6 +394,16 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  ci-success:)/  zizmor:\n    uses: rknightion\/.github\/.github\/workflows\/zizmor.yml\@main\n\n$1/m' "$temporary_root/ci.yml"
 expect_failure metadata-job-back-in-ci "$temporary_root/ci.yml"
 
+# The docs check stays, pinned, and fails on a page without its kind.
+for mutation in \
+  'docs-check-removed:s/^      - name: Check the docs\n        if: [^\n]*\n        uses: [^\n]*\n//m' \
+  'docs-check-floating:s/(actions\/docs-check)\@[0-9a-f]{40} # v[0-9.]+/$1\@main/' \
+  'docs-check-warns:s/(uses: [^\n]*actions\/docs-check[^\n]*\n)/$1        with:\n          page-kinds: warn\n/'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
+
 # A close merge must not cancel the run of the main commit before it.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' "$temporary_root/ci.yml"

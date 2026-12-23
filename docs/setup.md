@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Set up the macOS agent
 
 ## Before installation

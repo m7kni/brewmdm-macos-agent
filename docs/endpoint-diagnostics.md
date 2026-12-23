@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Diagnose the macOS agent
 
 Start in **BrewMDM** on the affected Mac. The app shows the status it receives
@@ -12,7 +17,7 @@ package installation, not that the daemon can reply or reach BrewMDM.
 | Status unavailable | Run `/usr/local/bin/brewmdm doctor`. An unavailable reply does not tell you whether the daemon is stopped or whether the local status connection failed. |
 | Enrolled but not applying policy | Check the blocking reason, if present, and the last successful check-in. Record both from the diagnostics bundle. |
 | `brew` says the package policy could not be verified | Run `/usr/local/bin/brewmdm doctor` and read `policy-trust-state-present`. `no policy is assigned` is a pass: no package policy restrictions apply, and the log shows `policy-converged` with cause `no-policy-assigned`. `could not be verified` is a failure: managed changes stay refused until the Mac receives a policy it can verify. |
-| `brew` reports a prefix permission error | [Check shell resolution and launcher health](brew-command-path-shim.md#troubleshoot-local-brew-commands) before retrying. |
+| `brew` reports a prefix permission error | [Check shell resolution and launcher health](local-brew-commands.md#troubleshoot-local-brew-commands) before retrying. |
 | Agent update has not applied | Look for `endpoint-update-poll-failed` in the bundle. The `stage` says where the poll failed and `cause` says why. A compatibility refusal means the Mac or agent version is outside the release window. A trust refusal at admission means the manifest was not trusted. See [how updates work](endpoint-update.md). |
 
 `doctor` checks the local daemon reply and the presence of local executables. It

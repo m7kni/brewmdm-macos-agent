@@ -315,7 +315,11 @@ test "$(grep -Fxc '  cancel-in-progress: ${{ github.event_name == '\''pull_reque
 # The metadata jobs live in pr-metadata.yml now (asserted when the checker runs on that file). Their
 # reusables, their job ids and their results must not reappear here.
 test "$(grep -Ec '^  (ac-evidence|backlog-freeze|zizmor|pr-metadata|pr-metadata-success):' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'rknightion/.github' "$workflow")" -eq 0 || fail
+# The one hub action here is the docs check, pinned by release SHA in the always-run policy job, with
+# no input that downgrades it to a warning.
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Ecx '        uses: rknightion/\.github/\.github/actions/docs-check@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+')" -eq 1 || fail
+test "$(grep -Fc 'rknightion/.github' "$workflow")" -eq 1 || fail
+test "$(grep -Fc 'page-kinds' "$workflow")" -eq 0 || fail
 test "$(grep -Ec 'needs\.(ac-evidence|backlog-freeze|zizmor|pr-metadata)' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'enforce' "$workflow")" -eq 0 || fail
 test "$(grep -Ec '^[[:space:]]+[A-Za-z0-9_-]+:[[:space:]]+write$' "$workflow")" -eq 0 || fail
@@ -426,7 +430,7 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 19 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 20 || fail
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 6 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail

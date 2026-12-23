@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: contributor
+---
+
 # Architecture
 
 This document is the canonical repository record for settled native-agent
@@ -5,9 +10,8 @@ boundaries. Delivery status and exact evidence remain in GitHub issues.
 
 ## Repository and licence boundary
 
-`m7kni/brewmdm-macos-agent` is Apache-2.0-licensed endpoint code. The repository
-remains private until a separately approved project-wide public-release gate.
-It never vendors AGPL control-plane implementation code.
+`m7kni/brewmdm-macos-agent` is Apache-2.0-licensed endpoint code in a public
+repository. It never vendors AGPL control-plane implementation code.
 
 The language-neutral inventory protocol belongs to `m7kni/brewmdm-protocol`. This
 package consumes the `BrewMDMProtocol` Swift product at the exact revision in

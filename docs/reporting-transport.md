@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Reporting transport
 
 `BrewMDMReportingTransport` sends Homebrew inventory and other agent requests.
@@ -26,7 +31,7 @@ command arguments or diagnostics.
 
 The transport accepts only a bare HTTPS origin: no path, query, fragment or
 embedded user information. The fixed route families in
-[`URLSessionAgentHTTPTransport`](../Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
+[`URLSessionAgentHTTPTransport`](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMReportingTransport/URLSessionAgentHTTPTransport.swift)
 use two prefixes:
 
 - `/agent/v1/` for authentication, inventory, policy, operations, catalogue,

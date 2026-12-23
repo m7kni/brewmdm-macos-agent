@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Enrollment transport
 
 `BrewMDMEnrollmentTransport` implements device enrolment by an enrolment token
@@ -82,7 +87,7 @@ failure or success drops retained claim/proof/idempotency material.
 ## HTTP and secret custody
 
 Only a bare HTTPS origin is accepted.
-[`URLSessionEnrollmentHTTPTransport`](../Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
+[`URLSessionEnrollmentHTTPTransport`](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
 constructs the fixed claim, challenge and completion paths. For
 [managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon
 uses the enrolment token only in claim initiation. A token for one Mac and a

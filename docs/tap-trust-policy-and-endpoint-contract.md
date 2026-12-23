@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: operator
+---
+
 # Managed tap trust
 
 Homebrew loads code from a tap outside its own organisation only when that tap is trusted. BrewMDM can sign a

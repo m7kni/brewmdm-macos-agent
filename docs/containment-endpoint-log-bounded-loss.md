@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: contributor
+---
+
 # Containment endpoint-log bounded loss
 
 Containment writes its ordinary local diagnostic log before endpoint streaming. After the
