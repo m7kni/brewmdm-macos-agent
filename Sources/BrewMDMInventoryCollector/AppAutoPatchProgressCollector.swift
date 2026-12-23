@@ -549,14 +549,14 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         let entries = listing.names.compactMap { name in
             AppAutoPatchInstallReceipts.recordTime(name, label: label).map { (time: $0, name: name) }
         }
-        guard let newest = entries.filter({ $0.time <= notAfter }).max(by: { $0.time < $1.time }),
+        guard let newest = entries.filter({ $0.time.seconds <= notAfter }).max(by: { $0.time < $1.time }),
               case .file(let data, _) = readStateFile("\(directoryPath)/\(newest.name)"),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Self.hasUniqueTopLevelMembers(data, count: object.count),
               let eventType = object["eventType"] as? String,
               ["userDeferred", "focusSuppressed"].contains(eventType)
         else { return nil }
-        return newest.time
+        return newest.time.seconds
     }
 
     private func hasInstalledExecutable() -> Bool {
