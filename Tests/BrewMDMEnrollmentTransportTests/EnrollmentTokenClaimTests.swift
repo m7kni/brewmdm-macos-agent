@@ -139,6 +139,27 @@ struct EnrollmentTokenClaimTests {
     }
   }
 
+  // A server that does not know a later claim revision refuses it, so the bytes are pinned here.
+  @Test("a token claim is sent as these exact version 2 bytes", arguments: [false, true])
+  func tokenClaimBytes(_ identified: Bool) async throws {
+    let identity = identified
+      ? EnrollmentMacIdentity(serialNumber: "SERIAL0001", hardwareUUID: "66666666-6666-4666-8666-66666666666A")
+      : nil
+    let signingKey = EnrollmentTestSigningKey()
+    let publicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(try await signingKey.publicKeyX963())
+    let transport = TokenClaimTransport(status: 201)
+    _ = try await begin(transport: transport, identity: identity, signingKey: signingKey)
+    let hardware = identified ? #","hardwareUuid":"66666666-6666-4666-8666-66666666666a""# : ""
+    let serial = identified ? #","serialNumber":"SERIAL0001""# : ""
+    let expected = [
+      #"{"endpointUpdateVariant":"\#(BrewMDMAgentBuild.variant.rawValue)"\#(hardware)"#,
+      #","messageType":"preauthorized-claim-initiation""#,
+      #","preAuthorization":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","proposedDeviceName":"Lab Mac mini""#,
+      #","protocolVersion":2,"publicKey":"\#(publicKey)"\#(serial)}"#,
+    ].joined()
+    #expect(await transport.claimBodies.map { String(decoding: $0, as: UTF8.self) } == [expected])
+  }
+
   @Test("the proof digest matches the protocol vector")
   func proofDigestMatchesTheProtocolVector() throws {
     let url = protocolRoot().appending(path: "vectors/valid/preauthorised-claim-proof-projection-v1.json")
@@ -172,11 +193,12 @@ struct EnrollmentTokenClaimTests {
   }
 
   private func begin(
-    transport: TokenClaimTransport, identity: EnrollmentMacIdentity? = nil
+    transport: TokenClaimTransport, identity: EnrollmentMacIdentity? = nil,
+    signingKey: EnrollmentTestSigningKey = EnrollmentTestSigningKey()
   ) async throws -> PreauthorisedPendingEnrollmentCapability {
     try await InteractiveDeviceEnrollmentClient(
       origin: try EnrollmentOrigin(#require(URL(string: "https://brewmdm.uk"))),
-      signingKey: EnrollmentTestSigningKey(), macIdentity: identity, transport: transport,
+      signingKey: signingKey, macIdentity: identity, transport: transport,
       platformPrefixValidator: TopologyOmittingPlatformPrefixValidator(),
       unixSeconds: { 1_785_753_600 }, idempotencyKey: { "managed-operation-0001" }
     ).beginManaged(
@@ -201,6 +223,7 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   /// Answers the first proof in place of an acceptance.
   private var firstProofAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
   private(set) var proofBodies = [Data]()
+  private(set) var claimBodies = [Data]()
   init(
     status: Int, ignoresIdentity: Bool = false,
     firstFailure: EnrollmentHTTPTransportError? = nil, responseBody: Data? = nil,
@@ -214,6 +237,7 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   }
   func claimCount() -> Int { count }
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
+    claimBodies.append(body)
     let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
     #expect(request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 7, count: 32)))
     #expect(request["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.rawValue)
