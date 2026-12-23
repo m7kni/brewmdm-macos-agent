@@ -447,16 +447,6 @@ jobs:
         shell: bash
         run: BREWMDM_PROTOCOL_ROOT="$GITHUB_WORKSPACE/.private-dependencies/protocol-7f0642708a1e306bb7ff789448a36340e0367fc6" just packaging-check
 
-      # The gate builds the release configuration and asserts the compiled daemon took the branch
-      # its variant implies, for each variant. The build here is the same one the gate runs.
-      - name: Check the compiled build variant
-        shell: bash
-        run: |
-          set -euo pipefail
-          for variant in production test; do
-            BREWMDM_BUILD_VARIANT="$variant" just variant-check
-          done
-
   swift-test:
     name: Swift tests (${{ matrix.variant }})
     needs: policy

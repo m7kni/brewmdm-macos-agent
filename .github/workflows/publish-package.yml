@@ -52,10 +52,12 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-wave\.(0|[1-9][0-9]*)\.[0-9a-f]{7,12}$ ]] || fail 'Invalid release version'
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-wave\.[1-9][0-9]*\.[0-9a-f]{7,12}$ ]] || fail 'Invalid release version'
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,18}$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid artifact ID or package digest'
           tag="v$VERSION"
           package="BrewMDM-$VERSION-production.pkg"
+          # The control plane refuses a release without both packages.
+          preparation="BrewMDM-Homebrew-Preparation-$VERSION-production.pkg"
           api="repos/$GITHUB_REPOSITORY"
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
@@ -80,12 +82,15 @@ jobs:
           gh api "$api/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
           printf '%s  artifact.zip\n' "${archive_digest#sha256:}" | sha256sum --check --status || fail 'Actions archive digest mismatch'
           # Read only the named members, never unpack or run the bundle.
-          for file in "$package" "$package.sha256" "$package.provenance.json" "$package.broad.endpoint-update-manifest.json"; do
+          for file in "$package" "$package.sha256" "$package.provenance.json" "$package.broad.endpoint-update-manifest.json" \
+            "$preparation" "$preparation.sha256"; do
             unzip -p artifact.zip "$file" > member
             mv -- member "$file"
           done
           printf '%s  %s\n' "$EXPECTED_SHA256" "$package" | cmp -s - "$package.sha256" || fail 'Checksum sidecar does not match the qualified package'
           sha256sum --check --status "$package.sha256" || fail 'Package digest mismatch'
+          preparation_sha256=$(sha256sum "$preparation" | cut -d ' ' -f 1)
+          printf '%s  %s\n' "$preparation_sha256" "$preparation" | cmp -s - "$preparation.sha256" || fail 'Preparation package does not match its checksum sidecar'
           jq -es --arg pkg "$package" --arg version "$VERSION-production" --arg sha "$source_sha" \
             --arg repo "$GITHUB_REPOSITORY" --arg digest "$EXPECTED_SHA256" --argjson size "$(stat -c %s "$package")" '
             length == 1 and (.[0] | .schemaVersion == "brewmdm.release-provenance/v1"
@@ -115,19 +120,19 @@ jobs:
           upload_url=$(jq -er '.upload_url' draft.json)
           upload_url=${upload_url%\{*}
           [[ "$upload_url" == "https://uploads.github.com/$api/releases/$release_id/assets" ]] || fail 'Unexpected release upload URL'
-          for file in "$package" "$package.sha256"; do
+          assets=("$package" "$package.sha256" "$preparation" "$preparation.sha256")
+          for file in "${assets[@]}"; do
             gh api --method POST "$upload_url?name=$file" \
               -H 'Content-Type: application/octet-stream' --input "$file" > /dev/null
           done
-          sidecar_digest=$(sha256sum "$package.sha256" | cut -d ' ' -f 1)
+          expected_assets=$(sha256sum "${assets[@]}" |
+            jq -Rs 'split("\n") | map(select(. != "") | split("  ") | {name: .[1], digest: ("sha256:" + .[0])}) | sort_by(.name)')
           verify_assets() {
-            jq -e --arg tag "$tag" --arg pkg "$package" --arg digest "sha256:$EXPECTED_SHA256" \
-              --arg sidecar "sha256:$sidecar_digest" --argjson draft "$1" '
+            jq -e --arg tag "$tag" --argjson expected "$expected_assets" --argjson draft "$1" '
               .tag_name == $tag and .draft == $draft and .prerelease == false
               and ($draft or .immutable == true)
-              and (.assets | length == 2 and all(.[]; .state == "uploaded")
-                and any(.[]; .name == $pkg and .digest == $digest)
-                and any(.[]; .name == ($pkg + ".sha256") and .digest == $sidecar))' > /dev/null
+              and (.assets | length == 4 and all(.[]; .state == "uploaded")
+                and (map({name, digest}) | sort_by(.name)) == $expected)' > /dev/null
           }
           gh api "$api/releases/$release_id" | verify_assets true || fail 'Draft assets do not match the qualified files'
           verify_tag

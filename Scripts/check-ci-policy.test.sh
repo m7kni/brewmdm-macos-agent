@@ -238,18 +238,15 @@ cp "$repo_root/justfile" "$temporary_root/justfile"
 perl -0pi -e 's/(variant-check variant=env\([^\n]*\)): build/$1:/' "$temporary_root/justfile"
 expect_failure variant-check-without-build "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
-# The packaging job runs the build-variant check, once per variant, after the packaging gate.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/      # The gate builds the release configuration.*?\n      - name: Check the compiled build variant\n.*?done\n\n//s' "$temporary_root/ci.yml"
-expect_failure missing-variant-check-step "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/for variant in production test; do/for variant in production; do/' "$temporary_root/ci.yml"
-expect_failure variant-check-skips-test-variant "$temporary_root/ci.yml"
-
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/            BREWMDM_BUILD_VARIANT="\$variant" just variant-check/            just variant-check/' "$temporary_root/ci.yml"
-expect_failure variant-check-ignores-variant "$temporary_root/ci.yml"
+# The packaging gate checks the compiled branch of the daemon it builds for each variant.
+for mutation in \
+  'dropped-production-variant-check:s/^[^\n]*"\$release_artifacts\/brewmdmd" production\n//m' \
+  'dropped-test-variant-check:s/^[^\n]*"\$test_release_artifacts\/brewmdmd" test\n//m' \
+  'test-variant-check-reads-production:s/"\$test_release_artifacts\/brewmdmd" test$/"\$release_artifacts\/brewmdmd" test/m'; do
+  cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/test-package-skeleton.sh"
+  expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
+done
 
 # ci-success must keep failing on a core job that was skipped or never ran.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -594,6 +591,130 @@ reject_lint_mutation lint-without-self-test 's/^      - name: Prove independent 
   echo 'disposable qualification policy refused all mutations'
 )
 
+# Run the publisher's own shell against a stand-in GitHub API. The control plane refuses a release
+# that lacks either package, and a release is immutable once published. The publisher runs on Linux
+# and uses GNU tools, so this block does too.
+if test "$(uname -s)" = Linux; then
+  python3 -I - "$repo_root/.github/workflows/publish-package.yml" <<'PY'
+import hashlib, io, json, os, subprocess, sys, tempfile, textwrap, zipfile
+from pathlib import Path
+
+body = textwrap.dedent(Path(sys.argv[1]).read_text().partition("\n        run: |\n")[2])
+repository = "m7kni/brewmdm-macos-agent"
+sha = "0123456789abcdef0123456789abcdef01234567"
+
+fake_gh = '''#!/usr/bin/env python3
+import hashlib, json, os, sys
+from pathlib import Path
+root = Path(os.environ["FIXTURE_DIR"])
+fixture = json.loads((root / "fixture.json").read_text())
+args = sys.argv[2:]
+method = args[args.index("--method") + 1] if "--method" in args else "GET"
+path = next(a for a in args if a.startswith(("repos/", "https://")))
+assets = root / "assets.json"
+uploaded = json.loads(assets.read_text()) if assets.exists() else []
+def release(draft):
+    return {"id": 7, "tag_name": fixture["tag"], "draft": draft, "prerelease": False, "immutable": not draft,
+            "upload_url": "https://uploads.github.com/" + fixture["api"] + "/releases/7/assets{?name,label}",
+            "assets": uploaded + (fixture["extra_assets"] if uploaded else [])}
+if method == "POST" and path.startswith("https://uploads.github.com/"):
+    data = Path(args[args.index("--input") + 1]).read_bytes()
+    name = path.partition("?name=")[2]
+    uploaded.append({"name": name, "state": "uploaded", "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+    assets.write_text(json.dumps(uploaded))
+elif method == "POST":
+    (root / "drafted").touch()
+    print(json.dumps(release(True)))
+elif method == "PATCH":
+    (root / "published").touch()
+elif path.endswith("/zip"):
+    sys.stdout.buffer.write((root / "artifact.zip").read_bytes())
+elif "/actions/artifacts/" in path:
+    print(json.dumps(fixture["artifact"]))
+elif path.endswith("/release-package.yml"):
+    print(1)
+elif "/actions/runs/" in path:
+    print(json.dumps(fixture["run"]))
+elif "/commits/tags/" in path:
+    print(fixture["sha"])
+elif path.endswith("per_page=100"):
+    print("[[]]")
+elif path.endswith("/releases/7"):
+    print(json.dumps(release(not (root / "published").exists())))
+elif path == fixture["api"]:
+    print("public")
+else:
+    sys.exit("unexpected gh request")
+'''
+
+def publish(wave="1", omit=None, bad_sidecar=False, extra_assets=()):
+    version = f"1.2.3-wave.{wave}.{sha[:7]}"
+    package = f"BrewMDM-{version}-production.pkg"
+    preparation = f"BrewMDM-Homebrew-Preparation-{version}-production.pkg"
+    files = {}
+    for name in (package, preparation):
+        files[name] = name.encode()
+        files[name + ".sha256"] = f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n".encode()
+    if bad_sidecar:
+        files[preparation + ".sha256"] = f"{'0' * 64}  {preparation}\n".encode()
+    digest = hashlib.sha256(files[package]).hexdigest()
+    files[package + ".provenance.json"] = json.dumps({
+        "schemaVersion": "brewmdm.release-provenance/v1", "build": {"variant": "production"},
+        "source": {"repository": repository, "revision": sha},
+        "package": {"identifier": "app.brewmdm.agent.production", "filename": package,
+                    "version": version + "-production", "sha256": digest, "byteSize": len(files[package])}}).encode()
+    files[package + ".broad.endpoint-update-manifest.json"] = json.dumps({
+        "channel": "stable", "rolloutRing": "broad", "packageIdentifier": "app.brewmdm.agent.production",
+        "releaseVersion": version + "-production"}).encode()
+    if omit is not None:
+        del files[preparation + omit]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, data in files.items():
+            bundle.writestr(name, data)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "artifact.zip").write_bytes(archive.getvalue())
+        (root / "gh").write_text(fake_gh)
+        (root / "gh").chmod(0o755)
+        (root / "fixture.json").write_text(json.dumps({
+            "api": "repos/" + repository, "tag": "v" + version, "sha": sha, "extra_assets": list(extra_assets),
+            "artifact": {"workflow_run": {"id": 2, "head_sha": sha}, "expired": False,
+                         "name": "brewmdm-macos-agent-production-" + sha,
+                         "digest": "sha256:" + hashlib.sha256(archive.getvalue()).hexdigest()},
+            "run": {"workflow_id": 1, "repository": {"full_name": repository},
+                    "head_repository": {"full_name": repository}, "head_branch": "main",
+                    "event": "workflow_dispatch", "actor": {"login": "maintainer"},
+                    "triggering_actor": {"login": "maintainer"}, "status": "completed",
+                    "conclusion": "success", "head_sha": sha}}))
+        environment = {"PATH": f"{root}:{os.environ['PATH']}", "TMPDIR": directory, "FIXTURE_DIR": directory,
+                       "GITHUB_REPOSITORY": repository, "GITHUB_ACTOR": "maintainer", "VERSION": version,
+                       "ARTIFACT_ID": "3", "EXPECTED_SHA256": digest}
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+                                env=environment, capture_output=True, text=True, timeout=60)
+        assets = root / "assets.json"
+        names = sorted(a["name"] for a in json.loads(assets.read_text())) if assets.exists() else []
+        expected = sorted(n + suffix for n in (package, preparation) for suffix in ("", ".sha256"))
+        return result, names, expected, (root / "drafted").exists(), (root / "published").exists()
+
+def require(condition, message, result):
+    if not condition:
+        sys.exit(f"publisher behaviour: {message}\n{result.stdout}{result.stderr}")
+
+result, names, expected, drafted, published = publish()
+require(names == expected, f"expected assets {expected}, uploaded {names}", result)
+require(result.returncode == 0 and published, "a qualified build was not published", result)
+for case, arguments in (("no preparation package", {"omit": ""}), ("no preparation checksum", {"omit": ".sha256"}),
+                        ("wrong preparation checksum", {"bad_sidecar": True}), ("wave zero", {"wave": "0"})):
+    result, names, expected, drafted, published = publish(**arguments)
+    require(result.returncode != 0 and not drafted, f"{case} reached a draft release", result)
+result, names, expected, drafted, published = publish(
+    extra_assets=[{"name": "extra", "state": "uploaded", "digest": "sha256:" + "0" * 64}])
+require(result.returncode != 0 and drafted and not published, "a fifth asset was published", result)
+print("publisher behaviour passed")
+PY
+fi
+
 # Only this repository's exact publisher path earns its hosted-runner exception.
 # Mutate inert copies behind the same checker entry point, never a workflow in the repository.
 (
@@ -645,6 +766,9 @@ reject_lint_mutation lint-without-self-test 's/^      - name: Prove independent 
   reject_publisher_mutation publisher-global-write 's/^permissions: \{\}/permissions: write-all/m'
   reject_publisher_mutation publisher-extra-permission 's/^      contents: write$/      contents: write\n      id-token: write/m'
   reject_publisher_mutation publisher-actions-write 's/^      actions: read$/      actions: write/m'
+  reject_publisher_mutation publisher-without-preparation-assets 's/ "\$preparation" "\$preparation\.sha256"\)$/)/m'
+  reject_publisher_mutation publisher-without-preparation-checksum 's/^          printf [^\n]*"\$preparation\.sha256" \|\| fail [^\n]*\n//m'
+  reject_publisher_mutation publisher-open-asset-count 's/length == 4/length >= 2/'
   reject_publisher_mutation publisher-body-without-visibility-readback 's/^          .*gh api .*\.visibility.*\n//m'
   reject_publisher_mutation publisher-extra-shell-command 's/^(          set -euo pipefail)$/$1\n          printf "extra command\\n"/m'
 )
