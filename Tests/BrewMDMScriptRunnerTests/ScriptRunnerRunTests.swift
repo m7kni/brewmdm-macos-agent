@@ -557,6 +557,41 @@ struct ScriptRunnerRunTests {
         #expect(try mac.history().running == nil)
     }
 
+    @Test("a pass says that it runs from before it reads the work until its last script has ended")
+    func passIsAnnounced() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.advance(milliseconds: 1_000)
+        let pass = mac.stateDirectory + "/results/pass.v1"
+        #expect(access(pass, F_OK) != 0)
+        try mac.deliver(mac.document([mac.entry(body: "[ -e '\(pass)' ] && touch '\(mac.path)/during'")], from: server))
+        var configuration = mac.configuration()
+        // The job asks for this Mac's key just before it reads the work.
+        configuration.devicePublicKey = {
+            if access(pass, F_OK) == 0 { try mac.place(Data("x".utf8), at: mac.path + "/before") }
+            return mac.deviceKey.publicKey.x963Representation
+        }
+        try await mac.pass(configuration)
+        #expect(mac.text("before") != nil)
+        #expect(mac.text("during") != nil)
+        #expect(access(pass, F_OK) != 0)
+    }
+
+    @Test("a pass that stopped still counts until the next one has ended what it left")
+    func stoppedPassStaysAnnounced() async throws {
+        // Root can read the file whatever its mode.
+        guard geteuid() != 0 else { return }
+        let (mac, _) = try await ScriptRunnerFixture.enrolled()
+        let pass = mac.stateDirectory + "/results/pass.v1"
+        try mac.place(Data("x".utf8), at: pass, mode: 0o640)
+        // Without its history the job cannot tell what still runs.
+        #expect(chmod(mac.record("history.v1.json"), 0) == 0)
+        await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.pass() }
+        #expect(access(pass, F_OK) == 0)
+        #expect(chmod(mac.record("history.v1.json"), 0o600) == 0)
+        try await mac.pass()
+        #expect(access(pass, F_OK) != 0)
+    }
+
     @Test("a script does not run when its start cannot be written down")
     func unwrittenStartRunsNothing() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()

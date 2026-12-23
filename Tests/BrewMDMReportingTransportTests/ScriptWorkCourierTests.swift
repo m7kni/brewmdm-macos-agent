@@ -65,9 +65,10 @@ struct ScriptWorkCourierTests {
     #expect(server.storedWork() == Data("work".utf8))
   }
 
-  @Test("policy scripts wait until stored work has ended when the work route goes away", arguments: [
-    // Work lasts a day, and a script that started last may take an hour.
-    (0, false), (24 * 60 + 30, false), (25 * 60 + 10, true),
+  @Test("stored work holds policy scripts for its day when the work route goes away", arguments: [
+    (0, false), (24 * 60 - 1, false), (24 * 60 + 1, true),
+    // The runner allows a server clock that is five minutes ahead, and no more.
+    (-4, false), (-10, true),
   ])
   func storedWorkHoldsPolicyScripts(ageMinutes: Int, policyScriptsMayRun: Bool) async throws {
     let server = try CourierServer()
@@ -78,9 +79,34 @@ struct ScriptWorkCourierTests {
 
     server.answer { $0.work = 404 }
     #expect(await server.courier().exchange() == policyScriptsMayRun)
-    // It stays while it may still count, and goes before the first policy script.
+    // It stays while it is good, and goes before the first policy script.
     #expect(server.storedWork() == (policyScriptsMayRun ? nil : document))
     #expect(await server.courier().exchange() == policyScriptsMayRun)
+  }
+
+  @Test("policy scripts wait for the runner's pass, however its work went", arguments: ["ended", "withdrawn"])
+  func runningPassHoldsPolicyScripts(work: String) async throws {
+    let server = try CourierServer()
+    let document = try signedWork(ageMinutes: work == "ended" ? 26 * 60 : 0)
+    server.answer { $0.work = 200; $0.workBody = document }
+    _ = await server.courier().exchange()
+    let pass = server.resultsDirectory + "/pass.v1"
+    try Data().write(to: URL(fileURLWithPath: pass))
+    if work == "withdrawn" {
+      server.answer { $0.work = 204 }
+      #expect(await server.courier().exchange() == false)
+    }
+
+    // No clock ends this wait: a script can sleep with its Mac.
+    server.answer { $0.work = 404 }
+    #expect(await server.courier().exchange() == false)
+    #expect(await server.courier().exchange() == false)
+    // The pass can start nothing more.
+    #expect(server.storedWork() == nil)
+    #expect(server.seen.runs.isEmpty)
+
+    try FileManager.default.removeItem(atPath: pass)
+    #expect(await server.courier().exchange())
   }
 
   @Test("stored bytes that are not work are removed before policy scripts run")
@@ -221,7 +247,7 @@ struct ScriptWorkCourierTests {
 /// Work in the form a server sends it. The courier does not check the signature, so this one is empty.
 private func signedWork(ageMinutes: Int) throws -> Data {
   let now = UInt64(Date().timeIntervalSince1970 * 1000)
-  let issuedAt = now - UInt64(ageMinutes) * 60_000
+  let issuedAt = UInt64(Int64(now) - Int64(ageMinutes) * 60_000)
   let payload = ScriptWorkPayloadV1(
     instanceId: "10000000-0000-4000-8000-000000000001", signingKeyEpoch: 1,
     deviceKeySha256: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(repeating: 1, count: 32)),
