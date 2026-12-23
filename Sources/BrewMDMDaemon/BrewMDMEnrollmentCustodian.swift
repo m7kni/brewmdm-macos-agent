@@ -28,6 +28,8 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     private var endpointLogBootstrapResolved: Bool
     private var snapshot = BrewMDMDaemonStatusSnapshot(state: .starting)
     private var noPolicyAssigned = false
+    /// Why policy is blocked. It outlives a runtime start and ends with the next answered refresh.
+    private var policyBlock: BrewMDMDaemonBlockingReason?
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
@@ -45,50 +47,78 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
 
     package func update(_ snapshot: BrewMDMDaemonStatusSnapshot) {
         lock.withLock {
-            if snapshot.state == .awaitingApproval,
-               let verificationURI = snapshot.verificationURI,
-               let locatorCode = snapshot.locatorCode,
-               let expiresAt = snapshot.expiresAt,
-               let merged = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
-                verificationURI: verificationURI,
-                locatorCode: locatorCode,
-                expiresAt: expiresAt,
-                locatorRotated: snapshot.locatorRotated,
-                endpointLogStream: self.snapshot.endpointLogStream
-               )
-            {
-                self.snapshot = merged
-                return
+            if let reason = snapshot.blockingReason, Self.isPolicyBlock(reason) {
+                policyBlock = reason
             }
-            guard snapshot.state != .awaitingApproval,
-                  snapshot.lastCheckInAt == nil,
-                  snapshot.compliance == .notEvaluated,
-                  snapshot.activeOperation == nil,
-                  snapshot.recentOperation == nil,
-                  let merged = try? BrewMDMDaemonStatusSnapshot.status(
-                    state: snapshot.state,
-                    blockingReason: snapshot.blockingReason,
-                    lastCheckInAt: self.snapshot.lastCheckInAt,
-                    compliance: self.snapshot.compliance,
-                    complianceOutcome: self.snapshot.complianceOutcome,
-                    activeOperation: self.snapshot.activeOperation,
-                    recentOperation: self.snapshot.recentOperation,
-                    operationHistory: self.snapshot.operationHistory,
-                    installedVersions: self.snapshot.installedVersions,
-                    administratorContact: self.snapshot.administratorContact,
-                    endpointLogStream: self.snapshot.endpointLogStream,
-                    enrollmentApprovalSource: snapshot.enrollmentApprovalSource
-                        ?? self.snapshot.enrollmentApprovalSource,
-                    upgradeDeferrals: snapshot.upgradeDeferrals.isEmpty
-                        ? self.snapshot.upgradeDeferrals
-                        : snapshot.upgradeDeferrals
-                  )
-            else {
-                self.snapshot = snapshot
-                return
-            }
-            self.snapshot = merged
+            apply(blockedByPolicy(snapshot))
         }
+    }
+
+    private static func isPolicyBlock(_ reason: BrewMDMDaemonBlockingReason) -> Bool {
+        reason == .policyTrustUnavailable || reason == .policyAuthorityChanged
+    }
+
+    /// "Enrolled" does not hide a policy fault: the runtime also starts during one.
+    private func blockedByPolicy(
+        _ snapshot: BrewMDMDaemonStatusSnapshot
+    ) -> BrewMDMDaemonStatusSnapshot {
+        guard snapshot.state == .enrolled, let policyBlock else { return snapshot }
+        return (try? BrewMDMDaemonStatusSnapshot.status(
+            state: .enrolledNotConverging,
+            blockingReason: policyBlock,
+            lastCheckInAt: nil,
+            compliance: .notEvaluated,
+            activeOperation: nil,
+            recentOperation: nil,
+            enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+        )) ?? snapshot
+    }
+
+    /// The caller holds the lock.
+    private func apply(_ snapshot: BrewMDMDaemonStatusSnapshot) {
+        if snapshot.state == .awaitingApproval,
+           let verificationURI = snapshot.verificationURI,
+           let locatorCode = snapshot.locatorCode,
+           let expiresAt = snapshot.expiresAt,
+           let merged = try? BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: verificationURI,
+            locatorCode: locatorCode,
+            expiresAt: expiresAt,
+            locatorRotated: snapshot.locatorRotated,
+            endpointLogStream: self.snapshot.endpointLogStream
+           )
+        {
+            self.snapshot = merged
+            return
+        }
+        guard snapshot.state != .awaitingApproval,
+              snapshot.lastCheckInAt == nil,
+              snapshot.compliance == .notEvaluated,
+              snapshot.activeOperation == nil,
+              snapshot.recentOperation == nil,
+              let merged = try? BrewMDMDaemonStatusSnapshot.status(
+                state: snapshot.state,
+                blockingReason: snapshot.blockingReason,
+                lastCheckInAt: self.snapshot.lastCheckInAt,
+                compliance: self.snapshot.compliance,
+                complianceOutcome: self.snapshot.complianceOutcome,
+                activeOperation: self.snapshot.activeOperation,
+                recentOperation: self.snapshot.recentOperation,
+                operationHistory: self.snapshot.operationHistory,
+                installedVersions: self.snapshot.installedVersions,
+                administratorContact: self.snapshot.administratorContact,
+                endpointLogStream: self.snapshot.endpointLogStream,
+                enrollmentApprovalSource: snapshot.enrollmentApprovalSource
+                    ?? self.snapshot.enrollmentApprovalSource,
+                upgradeDeferrals: snapshot.upgradeDeferrals.isEmpty
+                    ? self.snapshot.upgradeDeferrals
+                    : snapshot.upgradeDeferrals
+              )
+        else {
+            self.snapshot = snapshot
+            return
+        }
+        self.snapshot = merged
     }
 
     /// Notes how the latest policy refresh ended. A refresh that got no answer
@@ -102,6 +132,11 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
                 break
             case nil, .authorityChanged, .stateUnavailable, .responseRejected:
                 noPolicyAssigned = false
+            }
+            guard failure == nil || failure == .noPolicyAssigned else { return }
+            policyBlock = nil
+            if let reason = snapshot.blockingReason, Self.isPolicyBlock(reason) {
+                apply(BrewMDMDaemonStatusSnapshot(state: .enrolled))
             }
         }
     }

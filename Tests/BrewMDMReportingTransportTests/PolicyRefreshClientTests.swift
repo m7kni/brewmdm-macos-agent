@@ -544,13 +544,13 @@ struct PolicyRefreshClientTests {
     #expect(await store.encodedRecordForTesting() == staleBytes)
   }
 
-  @Test("same-instance new-device refresh requires the exact pinned root")
-  func sameInstanceNewDeviceRefreshRequiresPinnedRoot() async throws {
+  @Test("a new enrolment with the same instance gets policy under its own root", arguments: [false, true])
+  func sameInstanceNewDeviceRefreshes(keyChanged: Bool) async throws {
     let stale = try PolicyTestFixture()
     let fresh = try PolicyTestFixture(
       instanceId: stale.instanceId,
       deviceId: "423e4567-e89b-42d3-a456-426614174001",
-      rootKey: stale.rootKey
+      rootKey: keyChanged ? nil : stale.rootKey, policyKeyEpoch: keyChanged ? 4 : 3
     )
     let store = InMemoryPolicyTrustStore()
     let manager = PolicyTrustManager(store: store)

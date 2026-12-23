@@ -96,7 +96,16 @@ The exact transport and state contract is
 verified-state boundary. Bootstrap requires package-scoped enrollment authority
 that current runtime targets cannot construct. The sole atomic record is either
 trust-only or a last-known-good policy; corrupt state is never equivalent to
-absence and never permits repinning.
+absence and never permits repinning. A completed new enrolment resets trust: the
+bootstrap verified against it replaces the stored root and policy, with the same
+instance or another. It does not replace a damaged trust record: the Mac then
+stays blocked, with no policy it can use. For an enrolled device only a signed
+root transition can change the root.
+
+Policy does not sign everything the server sets. Diagnostics settings and the
+server's Homebrew configuration come with the agent update poll, over the
+enrolled device's session. They keep applying while policy cannot be refreshed
+or verified.
 
 A root transition can pin epoch N+1 while retaining an N-signed policy only for
 offline evaluation. From that transition onward an N-only bundle cannot update

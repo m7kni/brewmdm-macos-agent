@@ -72,13 +72,17 @@ enum CommandObservationRuntimeStartup {
 
 enum DaemonRuntimeSurfaceStartup: Equatable, Sendable {
   case start(policyAssigned: Bool)
+  /// Policy could not be refreshed. Work that needs no policy starts anyway.
+  case startAwaitingPolicy
   case retry
 
   init(_ outcome: BrewMDMDaemonPolicyConvergenceOutcome) {
     switch outcome {
     case .converged(let policyAssigned):
       self = .start(policyAssigned: policyAssigned)
-    case .notConverging, .cancelled:
+    case .notConverging:
+      self = .startAwaitingPolicy
+    case .cancelled:
       self = .retry
     }
   }
@@ -129,6 +133,30 @@ struct DaemonStartupRecovery: Sendable {
       }
     }
     return nil
+  }
+}
+
+/// Work that policy controls: remote operations, policy scripts and tap trust. When startup
+/// got no policy answer, this work waits here until a refresh gets one. Inventory, reporting
+/// and agent updates do not wait.
+struct DaemonPolicyGatedWork: Sendable {
+  let recovery: DaemonStartupRecovery
+
+  func run(
+    awaitingPolicy: Bool,
+    refresh: @escaping @Sendable () async throws -> Void,
+    beforeRetry: @escaping @Sendable () async -> Void = {},
+    work: @Sendable () async -> Void
+  ) async {
+    if awaitingPolicy {
+      // The status store clears the fault itself when a refresh is answered.
+      let answered: Void? = await recovery.acquire(
+        attempt: refresh, beforeRetry: beforeRetry, updateHealth: { _ in }
+      )
+      guard answered != nil else { return }
+    }
+    guard !Task.isCancelled else { return }
+    await work()
   }
 }
 
@@ -410,32 +438,34 @@ let daemonRuntime = Task {
           statusUpdater: statusStore,
           logger: endpointLogger
         )
-        await policyApplicationAcknowledgementReporter.flushPending()
-        await versionLockReceiptReporter.flushPending()
-        let convergenceOutcome = await convergence.run {
-          do {
-            _ = try await policyRefresh.refresh(authority: authority)
-            statusStore.recordPolicyRefresh(failure: nil)
-            return .converged(policyAssigned: true)
-          } catch let error as PolicyRefreshError {
-            statusStore.recordPolicyRefresh(failure: error)
-            return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
-          } catch is CancellationError {
-            return .cancelled
-          } catch {
-            return .terminalFailure(.policyTrustUnavailable)
-          }
+        let convergePolicy: @Sendable () async -> DaemonRuntimeSurfaceStartup = {
+          await policyApplicationAcknowledgementReporter.flushPending()
+          await versionLockReceiptReporter.flushPending()
+          return DaemonRuntimeSurfaceStartup(await convergence.run {
+            do {
+              _ = try await policyRefresh.refresh(authority: authority)
+              statusStore.recordPolicyRefresh(failure: nil)
+              return .converged(policyAssigned: true)
+            } catch let error as PolicyRefreshError {
+              statusStore.recordPolicyRefresh(failure: error)
+              return BrewMDMDaemonPolicyConvergence.refreshAttempt(for: error)
+            } catch is CancellationError {
+              return .cancelled
+            } catch {
+              return .terminalFailure(.policyTrustUnavailable)
+            }
+          })
         }
-        guard case .start(let policyAssigned) = DaemonRuntimeSurfaceStartup(convergenceOutcome) else {
+        let policyStartup = await convergePolicy()
+        guard policyStartup != .retry else {
           throw DaemonStartupRecoveryError.policyDidNotConverge
         }
         try statusStore.recordCheckIn(at: currentUnixSeconds())
         await custodian.releaseEstablishedSession()
-        let catalogueFormulaIdentities: [String]
-        if policyAssigned {
+        // Throws when this enrolment has no accepted policy.
+        let presentAcceptedPolicy: @Sendable () async throws -> Void = {
           let enforcementContext = try await PolicyTrustManager(store: policyStore)
             .enforcementContext(authority: authority)
-          catalogueFormulaIdentities = enforcementContext.catalogueFormulaIdentities
           try statusStore.recordAdministratorContact(
             try await VerifiedPolicyAdministratorContactPresentationProvider(
               store: policyStore
@@ -446,8 +476,22 @@ let daemonRuntime = Task {
             event: .policyTrustRoots,
             policyTrustRoots: .pinnedPolicyRoot
           ))
-        } else {
-          catalogueFormulaIdentities = []
+        }
+        switch policyStartup {
+        case .start(policyAssigned: true):
+          try await presentAcceptedPolicy()
+        case .startAwaitingPolicy:
+          // The last accepted policy, if this enrolment has one.
+          try? await presentAcceptedPolicy()
+        case .start(policyAssigned: false), .retry:
+          break
+        }
+        let refreshAwaitedPolicy: @Sendable () async throws -> Void = {
+          await runtimeSurfaceStatusReporter.flushPending()
+          guard case .start(let policyAssigned) = await convergePolicy() else {
+            throw DaemonStartupRecoveryError.policyDidNotConverge
+          }
+          if policyAssigned { try? await presentAcceptedPolicy() }
         }
         let reportedSignatureLatch = HomebrewInventoryReportedSignatureLatch()
         let dependencyEdgeBuffer = HomebrewDependencyEdgePublicationBuffer()
@@ -474,9 +518,12 @@ let daemonRuntime = Task {
             let snapshot = try await HomebrewInventoryCollectionLoggingBoundary(
               logger: endpointLogger
             ).collect {
-              try await inventoryCollector.collect(
+              // Read for each collection: the first policy can arrive after startup.
+              let policy = try? await PolicyTrustManager(store: policyStore)
+                .enforcementContext(authority: authority)
+              return try await inventoryCollector.collect(
                 agentVersion: agentVersion,
-                catalogueFormulaIdentities: catalogueFormulaIdentities
+                catalogueFormulaIdentities: policy?.catalogueFormulaIdentities ?? []
               )
             }
             try statusStore.recordInstalledVersions(
@@ -502,7 +549,9 @@ let daemonRuntime = Task {
           customAttributeReporter,
           deviceFactsReporter,
           userOriginReporter,
-          runtimeSurfaceStatusReporter
+          runtimeSurfaceStatusReporter,
+          policyStartup == .startAwaitingPolicy,
+          refreshAwaitedPolicy
         )
       } catch {
         await custodian.releaseEstablishedSession()
@@ -527,7 +576,9 @@ let daemonRuntime = Task {
     customAttributeReporter,
     deviceFactsReporter,
     userOriginReporter,
-    runtimeSurfaceStatusReporter
+    runtimeSurfaceStatusReporter,
+    awaitingPolicy,
+    refreshAwaitedPolicy
   ) = startup
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
     report: { _ in
@@ -596,18 +647,31 @@ let daemonRuntime = Task {
       now: currentUnixSeconds
     ).run()
   }
-  await runtimeSurfaceStatusReporter.recordAndDeliver(.surfacesReady)
-  await HomebrewRemoteOperationComposition(
-    agentVersion: agentVersion,
-    custodian: custodian,
-    bindingStore: bindingStore,
-    keyProvider: deviceIdentityKeyProvider,
-    policyStore: policyStore,
-    inventoryCollector: inventoryCollector,
-    statusStore: statusStore,
-    inventoryChangeMonitor: inventoryChangeMonitor,
-    logger: endpointLogger
-  ).run()
+  await DaemonPolicyGatedWork(recovery: startupRecovery).run(
+    awaitingPolicy: awaitingPolicy,
+    refresh: refreshAwaitedPolicy,
+    beforeRetry: {
+      await recordRuntimeSurfaceStatus(
+        .startupRetrying,
+        journal: runtimeSurfaceStatusJournal,
+        now: currentUnixMilliseconds
+      )
+    },
+    work: {
+      await runtimeSurfaceStatusReporter.recordAndDeliver(.surfacesReady)
+      await HomebrewRemoteOperationComposition(
+        agentVersion: agentVersion,
+        custodian: custodian,
+        bindingStore: bindingStore,
+        keyProvider: deviceIdentityKeyProvider,
+        policyStore: policyStore,
+        inventoryCollector: inventoryCollector,
+        statusStore: statusStore,
+        inventoryChangeMonitor: inventoryChangeMonitor,
+        logger: endpointLogger
+      ).run()
+    }
+  )
   endpointUpdateTask.cancel()
   await endpointUpdateTask.value
   endpointLogStreamTask.cancel()
