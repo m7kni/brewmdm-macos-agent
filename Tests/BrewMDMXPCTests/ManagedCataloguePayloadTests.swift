@@ -32,7 +32,9 @@ struct ManagedCataloguePayloadTests {
     let json = try #require(String(bytes: encoded, encoding: .utf8))
     let frame = Data((json.replacingOccurrences(of: "<", with: #"\u003c"#) + "\n").utf8)
     let query = try BrewMDMManagedCatalogueQuery(search: nil, cursor: nil)
-    #expect(try BrewMDMManagedCataloguePayload.page(frame, for: query) == page)
+    #expect(
+      try BrewMDMManagedCataloguePayload.page(frame, for: query)
+        == BrewMDMManagedCataloguePage(version: .packages, items: rows, nextCursor: nil))
     #expect(frame.count > CatalogueLimitsV1.managedPageResponseBytesMaximum)
     let oversize = frame + Data(repeating: 32, count: CatalogueLimitsV1.managedPageV2ResponseBytesMaximum - frame.count + 1)
     #expect(throws: BrewMDMDaemonCatalogueClientError.invalidReply) {
@@ -100,6 +102,19 @@ struct ManagedCataloguePayloadTests {
     let unarchived = try NSKeyedUnarchiver.unarchivedObject(ofClass: BrewMDMManagedCatalogueQueryXPC.self, from: archive)
     let decoded = try #require(unarchived)
     #expect(decoded.query.category == "Productivity")
+    #expect(decoded.query.search == "Synthetic")
+    #expect(decoded.query.version == .storeApps)
+  }
+
+  @Test("a call from a companion that predates App Store items is read as a signed-package query")
+  func queryWithoutVersionReadsPackages() throws {
+    let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+    archiver.encode(UUID() as NSUUID, forKey: "identifier")
+    archiver.encode("Synthetic" as NSString, forKey: "search")
+    archiver.finishEncoding()
+    let unarchiver = try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+    let decoded = try #require(BrewMDMManagedCatalogueQueryXPC(coder: unarchiver))
+    #expect(decoded.query.version == .packages)
     #expect(decoded.query.search == "Synthetic")
   }
 

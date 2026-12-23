@@ -312,7 +312,7 @@ extension BrewMDMDaemonStatusClient: BrewMDMPendingNativeUpdatesRequesting {
 }
 
 extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
-  package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> ManagedCatalogueQueryResponseV2 {
+  package func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> BrewMDMManagedCataloguePage {
     let identifier = UUID()
     let payload = try await managedCataloguePayload(identifier: identifier) { proxy, reply in
       proxy.managedCatalogue(BrewMDMManagedCatalogueQueryXPC(identifier: identifier, query: query), reply: reply)
@@ -330,5 +330,16 @@ extension BrewMDMDaemonStatusClient: BrewMDMManagedCatalogueRequesting {
         BrewMDMManagedCatalogueSelectionXPC(identifier: identifier, key: key, selection: selection), reply: reply)
     }
     return try BrewMDMManagedCataloguePayload.result(payload, for: selection)
+  }
+
+  package func requestManagedStoreApp(
+    _ selection: BrewMDMManagedCatalogueStoreSelection, key: UUID
+  ) async throws -> ManagedCatalogueStoreRequestSummaryV3 {
+    let identifier = UUID()
+    let payload = try await managedCataloguePayload(identifier: identifier) { proxy, reply in
+      proxy.managedCatalogueStoreRequest(
+        BrewMDMManagedCatalogueStoreSelectionXPC(identifier: identifier, key: key, selection: selection), reply: reply)
+    }
+    return try BrewMDMManagedCataloguePayload.storeResult(payload, for: selection)
   }
 }

@@ -594,6 +594,11 @@ public protocol BrewMDMDaemonStatusProviding: Sendable {
     reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
   )
 
+  func managedCatalogueStoreRequest(
+    _ request: BrewMDMManagedCatalogueStoreSelectionXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  )
+
   func companionNotices(reply: @escaping (Data?) -> Void)
   func pendingNativeUpdates(reply: @escaping (Data?) -> Void)
 
@@ -1565,6 +1570,17 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     let key = request.key
     performManagedCatalogue(request.identifier, reply: reply) { submitter, user in
       await submitter.requestManagedPackage(selection, key: key, for: user)
+    }
+  }
+
+  public func managedCatalogueStoreRequest(
+    _ request: BrewMDMManagedCatalogueStoreSelectionXPC,
+    reply: @escaping (BrewMDMDaemonCatalogueXPCReply) -> Void
+  ) {
+    let selection = request.selection
+    let key = request.key
+    performManagedCatalogue(request.identifier, reply: reply) { submitter, user in
+      await submitter.requestManagedStoreApp(selection, key: key, for: user)
     }
   }
 

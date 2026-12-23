@@ -189,17 +189,39 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
     _ query: BrewMDMManagedCatalogueQuery, for user: BrewMDMLocalMacOSUser
   ) async -> BrewMDMDaemonCataloguePayloadResult {
     do {
-      let body = try Self.encodeManaged(ManagedCatalogueQueryRequestV2(
-        schemaVersion: 2, localUser: try Self.managedUser(user), search: query.search, category: query.category,
-        cursor: query.cursor
-      ))
+      let localUser = try Self.managedUser(user)
       let (transport, credential) = try await requestContext()
-      let response = try await transport.managedCatalogueQuery(body: body, credential: credential)
-      return Self.managedResult(response, success: [200]) { data in
-        _ = try BrewMDMManagedCataloguePayload.page(data, for: query)
-      }
+      let result = try await Self.managedPage(query, for: localUser, transport: transport, credential: credential)
+      // A server that does not know v3 answers its first query with a data-free 400. A
+      // later page keeps the version of its cursor, so it has nothing to fall back to.
+      guard query.version == .storeApps, query.cursor == nil, result == .unavailable(.httpStatus(400)) else { return result }
+      let packages = try BrewMDMManagedCatalogueQuery(
+        search: query.search, category: query.category, cursor: nil, version: .packages)
+      return try await Self.managedPage(packages, for: localUser, transport: transport, credential: credential)
     } catch {
       return Self.managedTransportFailure(error)
+    }
+  }
+
+  private static func managedPage(
+    _ query: BrewMDMManagedCatalogueQuery, for user: CatalogueLocalMacOSUserV1,
+    transport: any AgentHTTPTransport, credential: DeviceSessionCredential
+  ) async throws -> BrewMDMDaemonCataloguePayloadResult {
+    let body =
+      switch query.version {
+      case .packages:
+        try encodeManaged(ManagedCatalogueQueryRequestV2(
+          schemaVersion: 2, localUser: user, search: query.search, category: query.category, cursor: query.cursor))
+      case .storeApps:
+        try encodeManaged(ManagedCatalogueQueryRequestV3(
+          schemaVersion: 3, localUser: user, search: query.search, category: query.category, cursor: query.cursor))
+      }
+    let response = try await transport.managedCatalogueQuery(body: body, credential: credential)
+    return managedResult(response, success: [200]) { data in
+      // A server answers each query in its own version.
+      guard try BrewMDMManagedCataloguePayload.page(data, for: query).version == query.version else {
+        throw AgentHTTPTransportError.invalidResponse
+      }
     }
   }
 
@@ -217,6 +239,26 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       )
       return Self.managedResult(response, success: [200, 201]) { data in
         _ = try BrewMDMManagedCataloguePayload.result(data, for: selection)
+      }
+    } catch {
+      return Self.managedTransportFailure(error)
+    }
+  }
+
+  package func requestManagedStoreApp(
+    _ selection: BrewMDMManagedCatalogueStoreSelection, key: UUID, for user: BrewMDMLocalMacOSUser
+  ) async -> BrewMDMDaemonCataloguePayloadResult {
+    do {
+      let body = try Self.encodeManaged(ManagedCatalogueStoreSelectionRequestV3(
+        schemaVersion: 3, source: .licensedStore, itemId: selection.itemID, offerId: selection.offerID,
+        localUser: try Self.managedUser(user)
+      ))
+      let (transport, credential) = try await requestContext()
+      let response = try await transport.managedCatalogueRequest(
+        body: body, idempotencyKey: key.uuidString.lowercased(), credential: credential
+      )
+      return Self.managedResult(response, success: [200, 201]) { data in
+        _ = try BrewMDMManagedCataloguePayload.storeResult(data, for: selection)
       }
     } catch {
       return Self.managedTransportFailure(error)

@@ -5,16 +5,41 @@ import SwiftUI
 
 @MainActor
 final class BrewMDMManagedCatalogueModel: ObservableObject {
+  /// What a request is bound to: an exact package revision, or a licensed App Store app.
+  enum Target: Equatable {
+    case package(BrewMDMManagedCatalogueSelection)
+    case storeApp(BrewMDMManagedCatalogueStoreSelection)
+
+    init?(_ row: ManagedCatalogueItemV2) {
+      guard let selection = try? BrewMDMManagedCatalogueSelection(row) else { return nil }
+      self = .package(selection)
+    }
+
+    init?(_ row: ManagedCatalogueStoreItemV3) {
+      guard let selection = try? BrewMDMManagedCatalogueStoreSelection(row) else { return nil }
+      self = .storeApp(selection)
+    }
+
+    /// Swift compares strings by canonical equivalence; a version is compared by its bytes.
+    func matches(_ other: Target) -> Bool {
+      guard self == other else { return false }
+      guard case .package(let mine) = self, case .package(let theirs) = other else { return true }
+      return mine.targetVersion.utf8.elementsEqual(theirs.targetVersion.utf8)
+    }
+  }
+
   struct Selection: Equatable {
     let pageID: UUID
     let key: UUID
-    let package: BrewMDMManagedCatalogueSelection
+    let target: Target
     let title: String
   }
 
   struct Page {
     let id = UUID()
+    let version: BrewMDMManagedCatalogueVersion
     var rows: [ManagedCatalogueItemV2]
+    var storeRows: [ManagedCatalogueStoreItemV3]
     let next: String?
     /// The category this page is filtered to; nil browses every category.
     var category: String?
@@ -32,13 +57,19 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   private struct Intent {
     enum Phase { case submitting, retry, recorded }
 
-    let package: BrewMDMManagedCatalogueSelection
+    let target: Target
     let key: UUID
     var phase: Phase = .submitting
+  }
 
-    func matches(_ other: BrewMDMManagedCatalogueSelection) -> Bool {
-      package == other && package.targetVersion.utf8.elementsEqual(other.targetVersion.utf8)
-    }
+  private struct Offer {
+    let title: String
+    let requestAvailable: Bool
+  }
+
+  private enum Recorded {
+    case package(ManagedCatalogueRequestSummaryV1)
+    case storeApp(ManagedCatalogueStoreRequestSummaryV3)
   }
 
   enum Presentation {
@@ -78,12 +109,16 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   }
 
   func nextPage() async {
-    guard case .ready(let page) = presentation, let cursor = page.next, let last = page.rows.last else { return }
-    await load(search: search, category: category, cursor: cursor, after: last.itemId)
+    // The server pages both kinds of item as one run in item order.
+    guard case .ready(let page) = presentation, let cursor = page.next,
+      let last = [page.rows.last?.itemId, page.storeRows.last?.itemId].compactMap(\.self).max()
+    else { return }
+    await load(search: search, category: category, cursor: cursor, after: last, version: page.version)
   }
 
   private func load(
-    search: String?, category: String?, cursor: String?, after lastItemID: String?, clearsRecordedIntent: Bool = true
+    search: String?, category: String?, cursor: String?, after lastItemID: String?,
+    version: BrewMDMManagedCatalogueVersion = .storeApps, clearsRecordedIntent: Bool = true
   ) async {
     guard !Task.isCancelled else { return }
     let ticket = UUID()
@@ -92,7 +127,9 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     // Re-entering the pane is not a fresh request or an explicit refresh.
     if clearsRecordedIntent, intent?.phase == .recorded { intent = nil }
     presentation = .loading
-    guard let query = try? BrewMDMManagedCatalogueQuery(search: search, category: category, cursor: cursor) else {
+    guard let query = try? BrewMDMManagedCatalogueQuery(
+      search: search, category: category, cursor: cursor, version: version)
+    else {
       presentation = .failed("The search is too long or the category is not valid. Change it and try again.")
       return
     }
@@ -102,76 +139,115 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
       let reply = try await client.managedCatalogue(query)
       guard exchange == ticket else { return }
       guard !Task.isCancelled else { invalidatePage(); return }
-      guard lastItemID.map({ last in reply.items.first.map { $0.itemId > last } ?? true }) ?? true else {
+      let first = [reply.items.first?.itemId, reply.storeItems.first?.itemId].compactMap(\.self).min()
+      guard lastItemID.map({ last in first.map { $0 > last } ?? true }) ?? true else {
         presentation = .failed("This catalogue page is no longer current. Start a new search.")
         return
       }
-      present(Page(rows: reply.items, next: reply.nextCursor, category: query.category))
+      present(Page(
+        version: reply.version, rows: reply.items, storeRows: reply.storeItems, next: reply.nextCursor,
+        category: query.category))
     } catch {
       guard exchange == ticket else { return }
       guard !Task.isCancelled else { invalidatePage(); return }
-      presentation = .failed("The signed package catalogue could not be loaded. Start a new search.")
+      presentation = .failed("The catalogue could not be loaded. Start a new search.")
     }
   }
 
   func canSelect(_ row: ManagedCatalogueItemV2) -> Bool {
-    selectionPackage(for: row) != nil
+    selection(for: row) != nil
+  }
+
+  func canSelect(_ row: ManagedCatalogueStoreItemV3) -> Bool {
+    selection(for: row) != nil
   }
 
   func selection(for row: ManagedCatalogueItemV2) -> Selection? {
-    guard case .ready(let page) = presentation, let package = selectionPackage(for: row) else { return nil }
-    return Selection(pageID: page.id, key: UUID(), package: package, title: row.displayName)
+    guard case .ready(let page) = presentation, page.rows.contains(row) else { return nil }
+    return selection(Target(row), title: row.displayName, in: page)
   }
 
-  private func selectionPackage(for row: ManagedCatalogueItemV2) -> BrewMDMManagedCatalogueSelection? {
-    guard case .ready(let page) = presentation, page.rows.contains(row), intent?.phase != .submitting,
-      row.requestAvailable, let package = try? BrewMDMManagedCatalogueSelection(row), intent?.matches(package) != true
-    else { return nil }
-    if case .refused = page.action { return nil }
-    return package
+  func selection(for row: ManagedCatalogueStoreItemV3) -> Selection? {
+    guard case .ready(let page) = presentation, page.storeRows.contains(row) else { return nil }
+    return selection(Target(row), title: row.displayName, in: page)
+  }
+
+  private func selection(_ target: Target?, title: String, in page: Page) -> Selection? {
+    guard let target, selectable(target, in: page) else { return nil }
+    return Selection(pageID: page.id, key: UUID(), target: target, title: title)
+  }
+
+  private func selectable(_ target: Target, in page: Page) -> Bool {
+    guard offer(for: target, in: page)?.requestAvailable == true, intent?.phase != .submitting,
+      intent?.target.matches(target) != true
+    else { return false }
+    if case .refused = page.action { return false }
+    return true
   }
 
   func request(_ selection: Selection) async {
-    let sending = Intent(package: selection.package, key: selection.key)
+    let sending = Intent(target: selection.target, key: selection.key)
     guard !Task.isCancelled, case .ready(let page) = presentation, page.id == selection.pageID,
-      let row = matchingRow(for: sending, in: page), row.requestAvailable
+      offer(for: sending.target, in: page)?.requestAvailable == true
     else { return }
-    if intent?.matches(selection.package) == true {
+    if intent?.target.matches(selection.target) == true {
       guard intent?.phase == .retry, intent?.key == selection.key else { return }
     } else {
-      guard canSelect(row) else { return }
+      guard selectable(selection.target, in: page) else { return }
     }
     // Only a confirmed distinct selection replaces an unresolved intent.
     intent = sending
     present(page)
     do {
-      let request = try await client.requestManagedPackage(sending.package, key: sending.key)
+      let recorded = try await submit(sending)
       guard intent?.key == sending.key else { return }
-      if sending.package.matches(request) {
-        record(request, on: selection.pageID)
-      } else {
-        handleRequestFailure(BrewMDMDaemonCatalogueClientError.invalidReply, on: selection.pageID)
-      }
+      record(recorded, on: selection.pageID)
     } catch {
       guard intent?.key == sending.key else { return }
       handleRequestFailure(error, on: selection.pageID)
     }
   }
 
-  private func record(_ request: ManagedCatalogueRequestSummaryV1, on pageID: UUID) {
+  /// Sends the request to the daemon, which decides it. Nothing is installed here.
+  private func submit(_ intent: Intent) async throws -> Recorded {
+    switch intent.target {
+    case .package(let selection):
+      let request = try await client.requestManagedPackage(selection, key: intent.key)
+      guard selection.matches(request) else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+      return .package(request)
+    case .storeApp(let selection):
+      let request = try await client.requestManagedStoreApp(selection, key: intent.key)
+      guard selection.matches(request) else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+      return .storeApp(request)
+    }
+  }
+
+  private func record(_ recorded: Recorded, on pageID: UUID) {
     intent?.phase = .recorded
     guard case .ready(var page) = presentation else { return }
     // A late result settles the intent, but only the original page can use
     // its row data. A newer page retains the catalogue response it loaded.
     if page.id == pageID {
-      page.rows = page.rows.map { row in
-        guard row.itemId == request.itemId else { return row }
-        return ManagedCatalogueItemV2(
-          itemId: row.itemId, displayName: row.displayName, offerId: row.offerId,
-          revisionId: row.revisionId, targetVersion: row.targetVersion, approval: row.approval,
-          requestAvailable: false, request: request,
-          description: row.description, category: row.category, iconPng: row.iconPng
-        )
+      switch recorded {
+      case .package(let request):
+        page.rows = page.rows.map { row in
+          guard row.itemId == request.itemId else { return row }
+          return ManagedCatalogueItemV2(
+            itemId: row.itemId, displayName: row.displayName, offerId: row.offerId,
+            revisionId: row.revisionId, targetVersion: row.targetVersion, approval: row.approval,
+            requestAvailable: false, request: request,
+            description: row.description, category: row.category, iconPng: row.iconPng
+          )
+        }
+      case .storeApp(let request):
+        page.storeRows = page.storeRows.map { row in
+          guard row.itemId == request.itemId else { return row }
+          return ManagedCatalogueStoreItemV3(
+            itemId: row.itemId, displayName: row.displayName, offerId: row.offerId, appStoreId: row.appStoreId,
+            requestAvailable: false, request: request,
+            description: row.description, category: row.category, iconPng: row.iconPng
+          )
+        }
       }
     }
     present(page)
@@ -179,7 +255,9 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   private func handleRequestFailure(_ error: Error, on pageID: UUID) {
     switch error as? BrewMDMDaemonCatalogueClientError {
-    case .denied, .unavailable(.httpStatus(429)):
+    // A conflict is an answer, not an unknown result: the offer changed, or something
+    // else already delivers the item. Sending the same key again cannot succeed.
+    case .denied, .unavailable(.httpStatus(409)), .unavailable(.httpStatus(429)):
       intent = nil
       if case .ready(var page) = presentation, page.id == pageID {
         page.action = .refused
@@ -206,20 +284,60 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
       case .submitting:
         page.action = .submitting
       case .retry:
-        if let row = matchingRow(for: intent, in: page), row.requestAvailable {
-          page.action = .retry(Selection(pageID: page.id, key: intent.key, package: intent.package, title: row.displayName))
+        if let offer = self.offer(for: intent.target, in: page), offer.requestAvailable {
+          page.action = .retry(Selection(pageID: page.id, key: intent.key, target: intent.target, title: offer.title))
         }
       case .recorded:
-        if matchingRow(for: intent, in: page) != nil { page.action = .recorded }
+        if offer(for: intent.target, in: page) != nil { page.action = .recorded }
       }
     }
     presentation = .ready(page)
   }
 
-  private func matchingRow(for intent: Intent, in page: Page) -> ManagedCatalogueItemV2? {
-    page.rows.first { row in
-      guard let package = try? BrewMDMManagedCatalogueSelection(row) else { return false }
-      return intent.matches(package)
+  private func offer(for target: Target, in page: Page) -> Offer? {
+    switch target {
+    case .package:
+      page.rows.first { Target($0)?.matches(target) == true }
+        .map { Offer(title: $0.displayName, requestAvailable: $0.requestAvailable) }
+    case .storeApp:
+      page.storeRows.first { Target($0)?.matches(target) == true }
+        .map { Offer(title: $0.displayName, requestAvailable: $0.requestAvailable) }
+    }
+  }
+}
+
+/// What the companion says about a licensed App Store request. The server reports a state
+/// and, for a held or ended request, a short code or a sentence from the device.
+enum BrewMDMStoreRequestText {
+  static func state(_ state: ManagedCatalogueStoreStateV3) -> String {
+    switch state {
+    case .awaitingLicence: "Requested, waiting for a licence"
+    case .onHold: "On hold"
+    case .queued: "Requested, waiting to install"
+    case .awaitingConfirmation: "Requested, waiting for this Mac to confirm the install"
+    case .confirmed: "Installed"
+    case .failed: "Not installed"
+    }
+  }
+
+  static func reason(_ reason: String) -> String {
+    switch reason {
+    case "patcher-title-held", "app-declared-elsewhere":
+      "Your organisation already manages this app on this Mac in another way."
+    case "delivery-unavailable": "This Mac cannot receive App Store apps from your organisation at the moment."
+    case "device-not-eligible", "target-unsupported", "asset-platform-unsupported": "This Mac cannot use this app."
+    case "licence-failed", "licence-rejected", "Error.LicenseNotFound": "No licence could be assigned to this Mac."
+    case "offer-withdrawn": "Your organisation no longer offers this app to this Mac."
+    case "re-enrolled": "This Mac was enrolled again after the request."
+    case "superseded": "A later request replaced this one."
+    case "delivery-lost": "The install ended without an answer from this Mac."
+    case "install-failed", "Error.InstallFailed": "This Mac could not install the app."
+    case "Error.DownloadFailed": "This Mac could not download the app."
+    case "Error.AppStoreDisabled": "The App Store is turned off on this Mac."
+    case "Error.UnmanagedAppAlreadyInstalled": "A copy your organisation does not manage is already installed."
+    case "Error.UserRejected": "The install was declined on this Mac."
+    // A sentence is shown as sent. A code this companion does not know is named, not hidden.
+    default: reason.contains(" ") ? reason : "Reported reason: \(reason)"
     }
   }
 }
