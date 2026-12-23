@@ -336,8 +336,7 @@ struct ScriptRunnerRunTests {
         #expect(directories.allSatisfy { $0.hasPrefix("/usr/share/zsh/") })
     }
 
-    /// Any account can give such a file a second name where it may pass through the directory. That
-    /// gives no way to change it, so it must not look damaged.
+    /// The owner and the mode decide who can change these files. The number of names does not.
     @Test("a second name for a file that only root can write changes nothing", arguments: [
         "history", "trust", "pin", "enrolment", "zshenv",
     ])

@@ -29,6 +29,42 @@ struct EndpointUpdateApplyCompositionTests {
         #expect(try system.installedReleaseVersion() == "0.3.14-wave7.abcdef0-test")
     }
 
+    @Test("a second hard link on the daemon Info.plist is accepted, and its owner and mode still count")
+    func rootReaderAcceptsSecondHardLinkOnDaemonInfo() throws {
+        let directory = try ApplyTestDirectory()
+        let infoPath = directory.path + "/Info.plist"
+        try writeDaemonInfo(
+            to: infoPath,
+            values: ["BrewMDMEndpointUpdateReleaseVersion": "0.3.14-wave7.abcdef0-test"]
+        )
+        let linked = link(infoPath, directory.path + "/Info-second.plist")
+        try #require(linked == 0)
+        let system = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid(),
+            expectedGroupID: getegid()
+        )
+        let otherOwner = DarwinEndpointUpdateApplySystem(
+            testDirectory: directory.path,
+            daemonInfoPath: infoPath,
+            expectedOwnerID: geteuid() + 1,
+            expectedGroupID: getegid()
+        )
+
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try otherOwner.installedReleaseVersion()
+        }
+        let version = try? system.installedReleaseVersion()
+        #expect(version == "0.3.14-wave7.abcdef0-test")
+
+        let changed = chmod(infoPath, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH)
+        try #require(changed == 0)
+        #expect(throws: EndpointUpdateApplyError.persistence) {
+            try system.installedReleaseVersion()
+        }
+    }
+
     @Test("the root reader fails closed when the exact packaged release identity is absent")
     func rootReaderRefusesCompatibilityVersionFallback() throws {
         let directory = try ApplyTestDirectory()
