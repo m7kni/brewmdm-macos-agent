@@ -263,7 +263,14 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '    runs-on: ubuntu-24.04' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          persist-credentials: false' "$workflow")" -eq 1 || fail
     test "$(grep -Ecx '        uses: zizmorcore/zizmor-action@[0-9a-f]{40} # v[0-9.]+' "$workflow")" -eq 1 || fail
-    test "$(grep -Fxc '          bash "$RUNNER_TEMP/collect-workflow-policy"' "$workflow")" -eq 1 || fail
+    # The base comes from the checked merge commit, and the engine is read from that base.
+    test "$(grep -Fxc '          if [ "$merge" != "$GITHUB_SHA" ] || [ "$head" != "$HEAD_SHA" ] || [ -n "$extra" ]; then' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '          echo "BASE=$base" >> "$GITHUB_ENV"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc 'BASE=' "$workflow")" -eq 1 || fail
+    test "$(grep -Ec '^[[:space:]]+BASE:' "$workflow")" -eq 0 || fail
+    test "$(grep -Fxc '            git -C candidate cat-file blob "$BASE:.github/workflow-policy/$file" > "$RUNNER_TEMP/workflow-policy/$file"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '        run: ruby "$RUNNER_TEMP/workflow-policy/collect.rb"' "$workflow")" -eq 1 || fail
+    test "$(grep -Fxc '        run: python3 -I "$RUNNER_TEMP/workflow-policy/self-test"' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          "$RUNNER_TEMP/actionlint" -config-file .github/actionlint.yaml .github/workflows/*' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '      - name: Prove independent pull request workflow policy' "$workflow")" -eq 1 || fail
     if grep -Eq 'pull_request_target:|workflow_run:|persist-credentials:[[:space:]]*true' "$workflow"; then fail; fi
