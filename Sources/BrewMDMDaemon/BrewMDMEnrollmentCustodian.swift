@@ -652,9 +652,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private var settledTokenDigests: Set<Data> = []
     /// A token claim whose proof or completion got no clear answer. The next claim resumes it.
     private var unansweredTokenClaim: TokenClaim?
-    /// The configuration of each token's first claim, by the token's digest. The server repeats a
-    /// claim only for the same device name, and the Mac may be renamed while it waits.
-    private var firstTokenClaims: [Data: BrewMDMEnrollmentConfiguration] = [:]
+    /// The configuration of each token's last claim, by the token's digest, and when its last try
+    /// ended. A server may repeat a pending claim only for the same device name, and refuse the
+    /// token under another. The Mac may be renamed while it waits.
+    private var lastTokenClaims: [Data: (configuration: BrewMDMEnrollmentConfiguration, endedAt: ContinuousClock.Instant)] = [:]
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -1141,16 +1142,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             settleToken(token, source: source)
             return nil
         }
-        let first = firstTokenClaims[digest].flatMap { $0.origin == configuration.origin ? $0 : nil } ?? configuration
-        firstTokenClaims[digest] = first
+        let claimed = claimConfiguration(for: digest, current: configuration)
         do {
-            let pending = try await retryingTokenStep { [enrollmentStarter] in
-                try await enrollmentStarter.beginManaged(
-                    configuration: first, signingKey: signingKey, token: token
-                )
-            }
+            let pending = try await beginTokenClaim(claimed, signingKey: signingKey, token: token, digest: digest)
             return try await finishTokenClaim(TokenClaim(
-                token: token, source: source, configuration: first, pending: pending
+                token: token, source: source, configuration: claimed, pending: pending
             ))
         } catch is CancellationError {
             throw CancellationError()
@@ -1158,6 +1154,32 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             if case EnrollmentTransportError.tokenRefused = error { settleToken(token, source: source) }
             try Task.checkCancellation()
             return nil
+        }
+    }
+
+    /// The configuration of the last claim while the server may still hold that claim, then the
+    /// current one. A lost answer does not say whether a claim was made, so the time counts from
+    /// the end of the last try. A claim from any earlier try has lapsed by then too, because a
+    /// repeat does not extend it.
+    private func claimConfiguration(
+        for digest: Data, current: BrewMDMEnrollmentConfiguration
+    ) -> BrewMDMEnrollmentConfiguration {
+        guard let last = lastTokenClaims[digest], last.configuration.origin == current.origin,
+              monotonicNow() - last.endedAt
+                <= .seconds(DeviceAuthenticationV2Limits.preauthorizationReservationLifetimeSeconds)
+        else { return current }
+        return last.configuration
+    }
+
+    private func beginTokenClaim(
+        _ configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey, token: Data, digest: Data
+    ) async throws -> any BrewMDMPendingEnrollment {
+        defer { lastTokenClaims[digest] = (configuration, monotonicNow()) }
+        return try await retryingTokenStep { [enrollmentStarter] in
+            try await enrollmentStarter.beginManaged(
+                configuration: configuration, signingKey: signingKey, token: token
+            )
         }
     }
 
