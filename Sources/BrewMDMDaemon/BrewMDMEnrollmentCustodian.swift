@@ -611,8 +611,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     /// Draws the jittered wait for an error backoff, given its ceiling in seconds.
     private let jitter: @Sendable (UInt64) -> UInt64
     private var runState = RunState.idle
-    /// Digests of the enrolment tokens already offered to the server. Each token is offered once.
-    private var offeredTokenDigests: Set<Data> = []
+    /// Digests of the enrolment tokens whose claim the server holds or refused. They are not offered again.
+    private var settledTokenDigests: Set<Data> = []
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -774,6 +774,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                 signingKey: signingKey
             )
             try await finishEnrollment(result, configuration: enrolledWith, signingKey: signingKey, fingerprint: fingerprint)
+            // An interactive claim can finish while an unused token is still staged. The next
+            // start refuses a file that cannot be removed now.
+            if enrolledWith.enrollmentTokenSource == .file { try? discardStagedToken() }
             runState = .established
             statusUpdater.update(BrewMDMDaemonStatusSnapshot(
                 state: .enrolled,
@@ -1059,43 +1062,92 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    // Retire a staged file before dispatch and let the token leave scope before
-    // proof or fallback. No enrolment state is written before the binding.
-    // Nil when there is no token, or only one that was already offered.
-    private func managedClaim(
-        source: BrewMDMEnrollmentConfiguration.TokenSource,
-        configuration: BrewMDMEnrollmentConfiguration,
-        signingKey: any DeviceIdentitySigningKey
-    ) async throws -> (any BrewMDMPendingEnrollment)? {
-        let token: Data?
-        switch source {
-        case .profile:
-            token = managedEnrollmentToken(configuration.origin.url.absoluteString)
-        case .file:
-            token = try preauthorisationConsumer.consume()
-            if let token { try preauthorisationConsumer.remove(token) }
-        }
-        guard let token, offeredTokenDigests.insert(Data(SHA256.hash(data: token))).inserted else { return nil }
-        return try await enrollmentStarter.beginManaged(
-            configuration: configuration, signingKey: signingKey, token: token
-        )
-    }
-
+    /// Enrols with a token, retrying lost and temporary failures a bounded number of times.
+    /// Nil means there is no token left to use, so the caller starts an interactive claim.
+    /// A token stays staged until the server holds its claim or refuses it, so one whose
+    /// retries ran out is offered again with the next claim or after a restart.
     private func managedEnrollment(
         source: BrewMDMEnrollmentConfiguration.TokenSource,
         configuration: BrewMDMEnrollmentConfiguration,
         signingKey: any DeviceIdentitySigningKey
     ) async throws -> EnrollmentResult? {
+        let token: Data? = switch source {
+        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
+        case .file: try? preauthorisationConsumer.consume()
+        }
+        guard let token else { return nil }
+        guard !settledTokenDigests.contains(Data(SHA256.hash(data: token))) else {
+            settleToken(token, source: source)
+            return nil
+        }
         do {
-            guard let pending = try await managedClaim(source: source, configuration: configuration, signingKey: signingKey)
-            else { return nil }
-            try await pending.provePreapproval()
-            return try await pending.complete()
+            let pending = try await claimWithToken(
+                token, source: source, configuration: configuration, signingKey: signingKey
+            )
+            guard try await provePreapproval(pending, maximumAttempts: Self.tokenStepAttempts) else {
+                try Task.checkCancellation()
+                return nil
+            }
+            return try await retryingTokenStep { try await pending.complete() }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
             return nil
+        }
+    }
+
+    private func claimWithToken(
+        _ token: Data,
+        source: BrewMDMEnrollmentConfiguration.TokenSource,
+        configuration: BrewMDMEnrollmentConfiguration,
+        signingKey: any DeviceIdentitySigningKey
+    ) async throws -> any BrewMDMPendingEnrollment {
+        do {
+            let pending = try await retryingTokenStep { [enrollmentStarter] in
+                try await enrollmentStarter.beginManaged(
+                    configuration: configuration, signingKey: signingKey, token: token
+                )
+            }
+            settleToken(token, source: source)
+            return pending
+        } catch EnrollmentTransportError.tokenRefused {
+            settleToken(token, source: source)
+            throw EnrollmentTransportError.tokenRefused
+        }
+    }
+
+    /// Stops offering a token and removes its staged file. A file that cannot be removed
+    /// safely is left for the next start to refuse; it does not undo the claim.
+    private func settleToken(_ token: Data, source: BrewMDMEnrollmentConfiguration.TokenSource) {
+        settledTokenDigests.insert(Data(SHA256.hash(data: token)))
+        guard source == .file else { return }
+        do {
+            try preauthorisationConsumer.remove(token)
+        } catch {
+            logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
+        }
+    }
+
+    private static let tokenStepAttempts = Int(OperationTransportLimitsV1.maximumDeliveryAttempts)
+
+    private func retryingTokenStep<Value: Sendable>(
+        _ step: @Sendable () async throws -> Value
+    ) async throws -> Value {
+        var failures = 0
+        while true {
+            do {
+                return try await step()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
+                failures += 1
+                guard case .retryable? = error as? EnrollmentTransportError,
+                      failures < Self.tokenStepAttempts
+                else { throw error }
+                try await errorRetryDelay(failureOrdinal: failures)
+            }
         }
     }
 
@@ -1301,7 +1353,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    private func provePreapproval(_ pending: any BrewMDMPendingEnrollment) async throws -> Bool {
+    private func provePreapproval(
+        _ pending: any BrewMDMPendingEnrollment, maximumAttempts: Int = .max
+    ) async throws -> Bool {
         var retryableFailures = 0
         while true {
             do {
@@ -1316,6 +1370,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     cause: Self.logCause(error)
                 ))
                 retryableFailures += 1
+                guard retryableFailures < maximumAttempts else { return false }
                 try await errorRetryDelay(failureOrdinal: retryableFailures)
             } catch let error as EnrollmentTransportError
                 where error == .preapprovalOutcomeUnknown
@@ -1437,7 +1492,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         if let transportError = error as? EnrollmentTransportError {
             return switch transportError {
             case .invalidInput: .enrollmentInvalidInput
-            case .terminal: .enrollmentTerminal
+            case .terminal, .tokenRefused: .enrollmentTerminal
             case .splitOriginInteractiveClaimNotFound: .enrollmentSplitOriginClaimNotFound
             case .cancelled: .cancelled
             case .retryable(.preapproval): .enrollmentRetryablePreapproval

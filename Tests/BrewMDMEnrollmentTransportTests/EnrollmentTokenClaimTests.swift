@@ -17,13 +17,79 @@ func protocolRoot() -> URL {
 
 @Suite("enrolment token claim")
 struct EnrollmentTokenClaimTests {
-  @Test("a gateway failure on a pre-authorised claim is retryable", arguments: [502, 504])
+  @Test(
+    "a status that is not the server's refusal leaves a token claim retryable",
+    arguments: [400, 401, 403, 404, 409, 429, 500, 502, 503, 504])
   func gatewayFailureRetriesPreauthorisedClaim(_ status: Int) async throws {
     let transport = TokenClaimTransport(status: status)
     await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
       _ = try await begin(transport: transport)
     }
     #expect(await transport.claimCount() == 1)
+  }
+
+  @Test("a transport failure on a pre-authorised claim is reported as an enrolment error", arguments: [
+    (.transportFailedPostDispatch, .retryable(.preapproval)), (.invalidResponse, .retryable(.preapproval)),
+    (.responseTooLarge, .retryable(.preapproval)), (.cancelledPostDispatch, .retryable(.preapproval)),
+    (.cancelledPreDispatch, .cancelled), (.invalidRequest, .terminal),
+  ] as [(EnrollmentHTTPTransportError, EnrollmentTransportError)])
+  func transportFailureIsAnEnrolmentError(
+    _ failure: EnrollmentHTTPTransportError, _ expected: EnrollmentTransportError
+  ) async throws {
+    await #expect(throws: expected) {
+      _ = try await begin(transport: TokenClaimTransport(status: 201, firstFailure: failure))
+    }
+  }
+
+  @Test("only the server's own refusal message ends a pre-authorised claim", arguments: [
+    (#"{"messageType":"preauthorized-claim-refused","protocolVersion":2,"reason":"authorization-refused"}"#, .tokenRefused),
+    ("<html>blocked by a proxy</html>", .retryable(.preapproval)), ("", .retryable(.preapproval)),
+  ] as [(String, EnrollmentTransportError)])
+  func onlyTheRefusalMessageRefusesTheToken(_ body: String, _ expected: EnrollmentTransportError) async throws {
+    await #expect(throws: expected) {
+      _ = try await begin(transport: TokenClaimTransport(status: 403, responseBody: Data(body.utf8)))
+    }
+  }
+
+  @Test("a malformed answer to a token claim is retryable", arguments: [200, 201], ["", "{}", "<html></html>"])
+  func malformedClaimIsRetryable(_ status: Int, _ body: String) async throws {
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      _ = try await begin(transport: TokenClaimTransport(status: status, responseBody: Data(body.utf8)))
+    }
+  }
+
+  // The server accepts the same token proof again, so nil (a lost answer) is safe to repeat too.
+  @Test(
+    "a token proof with no clear answer is sent again unchanged",
+    arguments: [nil, 429, 500, 502, 503, 504] as [Int?])
+  func unclearProofIsRepeated(_ status: Int?) async throws {
+    let transport = TokenClaimTransport(
+      status: 201,
+      firstProofAnswer: {
+        guard let status else { throw EnrollmentHTTPTransportError.transportFailedPostDispatch }
+        return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
+      })
+    let pending = try await begin(transport: transport)
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      try await pending.provePreapproval()
+    }
+    try await pending.provePreapproval()
+    let sent = await transport.proofBodies
+    try #require(sent.count == 2)
+    #expect(sent[0] == sent[1])
+  }
+
+  @Test("a token proof cancelled while it is sent is sent again unchanged")
+  func cancelledProofIsRepeated() async throws {
+    let transport = TokenClaimTransport(status: 201, firstProofAnswer: { throw CancellationError() })
+    let pending = try await begin(transport: transport)
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      try await pending.provePreapproval()
+    }
+    try await pending.provePreapproval()
+    let sent = await transport.proofBodies
+    try #require(sent.count == 2)
+    #expect(sent[0] == sent[1])
   }
 
   @Test("managed enrolment goes straight to the claim and proves the device key")
@@ -68,7 +134,7 @@ struct EnrollmentTokenClaimTests {
     try await begin(transport: replay, identity: identity).provePreapproval()
     #expect(await replay.signedProofVerified)
     let created = TokenClaimTransport(status: 201, ignoresIdentity: true)
-    await #expect(throws: EnrollmentTransportError.terminal) {
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
       _ = try await begin(transport: created, identity: identity)
     }
   }
@@ -128,8 +194,22 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   private var count = 0
   private var claim: EnrollmentTrustedClaim?
   private(set) var signedProofVerified = false
-  init(status: Int, ignoresIdentity: Bool = false) {
+  /// Thrown once, after the server has recorded the first claim.
+  private var firstFailure: EnrollmentHTTPTransportError?
+  /// Sent in place of the created claim.
+  private let responseBody: Data?
+  /// Answers the first proof in place of an acceptance.
+  private var firstProofAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
+  private(set) var proofBodies = [Data]()
+  init(
+    status: Int, ignoresIdentity: Bool = false,
+    firstFailure: EnrollmentHTTPTransportError? = nil, responseBody: Data? = nil,
+    firstProofAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil
+  ) {
+    self.firstProofAnswer = firstProofAnswer
     self.status = status
+    self.firstFailure = firstFailure
+    self.responseBody = responseBody
     self.ignoresIdentity = ignoresIdentity
   }
   func claimCount() -> Int { count }
@@ -155,8 +235,12 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
         serialNumber: claimedIdentity["serialNumber"], hardwareUUID: claimedIdentity["hardwareUuid"])
     )
     count += 1
+    if let failure = firstFailure {
+      firstFailure = nil
+      throw failure
+    }
     return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil,
-      body: try JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
+      body: try responseBody ?? JSONSerialization.data(withJSONObject: created, options: [.sortedKeys, .withoutEscapingSlashes]))
   }
   func provePreapproval(body: Data, claimID: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
     let expected = try #require(claim)
@@ -168,6 +252,11 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
       envelope: expected.preapprovalEnvelope
     )
     guard signedProofVerified else { throw EnrollmentHTTPTransportError.invalidRequest }
+    proofBodies.append(body)
+    if let answer = firstProofAnswer {
+      firstProofAnswer = nil
+      return try answer()
+    }
     return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
   }
   func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {
