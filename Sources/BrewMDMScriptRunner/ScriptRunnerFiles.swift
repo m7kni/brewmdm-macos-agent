@@ -24,8 +24,7 @@ enum ScriptRunnerFile {
     /// No symbolic link is followed anywhere in the path, and opening never blocks.
     ///
     /// `hasOneName` refuses a file with a second hard link. It is only for a file that another
-    /// account writes. Linking a file needs no right to read or change it, so for root's own files
-    /// the count says nothing, and refusing them would let another account stop this job.
+    /// account writes. For root's own files the owner and the mode decide.
     static func read(
         path: String, maximumBytes: Int, owner: uid_t, group: gid_t? = nil, mode: mode_t? = nil,
         hasOneName: Bool = false

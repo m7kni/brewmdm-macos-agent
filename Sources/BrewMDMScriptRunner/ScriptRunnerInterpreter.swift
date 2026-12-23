@@ -3,8 +3,8 @@ import BrewMDMProtocol
 import Darwin
 import Foundation
 
-/// A program that may run a script as root. The list is fixed, and holds no program that the
-/// Homebrew account could replace.
+/// A program that may run a script as root. The list is fixed, and holds only
+/// programs that come from Apple.
 struct ScriptRunnerInterpreter: Equatable, Sendable {
     /// Every zsh reads this file first, and no option stops it.
     static let shellStartupFile = "/private/etc/zshenv"
