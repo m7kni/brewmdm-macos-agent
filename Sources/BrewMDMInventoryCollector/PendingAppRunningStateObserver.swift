@@ -167,11 +167,13 @@ package enum BoundedFileReadResult: Equatable, Sendable {
 
 package enum BoundedRegularFileReader {
     /// Bounds reads and refuses a symlink at the leaf. Fixed-path callers can
-    /// also refuse links in parent components and hard links at the leaf.
+    /// also refuse links in parent components, hard links at the leaf and a file
+    /// that another user owns.
     package static func read(
         atPath path: String,
         maximumBytes: Int,
-        requireConfinedPath: Bool = false
+        requireConfinedPath: Bool = false,
+        requiredOwner: uid_t? = nil
     ) -> BoundedFileReadResult {
         guard maximumBytes > 0, !path.isEmpty else { return .unreadable }
         let noFollow = requireConfinedPath ? O_NOFOLLOW_ANY : O_NOFOLLOW
@@ -185,6 +187,7 @@ package enum BoundedRegularFileReader {
         guard fstat(descriptor, &metadata) == 0,
               (metadata.st_mode & S_IFMT) == S_IFREG,
               (!requireConfinedPath || metadata.st_nlink == 1),
+              requiredOwner == nil || metadata.st_uid == requiredOwner,
               metadata.st_size >= 0,
               metadata.st_size <= off_t(maximumBytes)
         else {

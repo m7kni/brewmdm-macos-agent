@@ -101,6 +101,19 @@ struct AppAutoPatchInstallReceiptTests {
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
     }
 
+    @Test("more receipts than the reader lists are no evidence, not a partial answer")
+    func refusesAnOversizedDirectory() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", outcome: "failure")
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .failed)
+        for index in 0 ..< 4_100 {
+            try Data().write(to: fixture.receipts.appendingPathComponent("other-tool_\(index).json"))
+        }
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .detected)
+    }
+
     @Test("a download that was cut off leaves the update detected")
     func keepsAnInterruptedDownloadDetected() throws {
         let fixture = try InstallReceiptFixture()
