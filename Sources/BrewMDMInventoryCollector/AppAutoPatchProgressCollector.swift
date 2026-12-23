@@ -139,12 +139,12 @@ package struct AppAutoPatchLocalState: Equatable, Sendable {
 
 package protocol AppAutoPatchStateReading: Sendable {
     func read(expectedRelease: String) -> AppAutoPatchLocalState
-    /// The newest 4.1.0 install receipt of one label, or nil without one.
-    func latestInstall(label: String) -> AppAutoPatchInstallRecord?
+    /// The newest 4.1.0 install receipt of one label at one version, or nil without one.
+    func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord?
 }
 
 extension AppAutoPatchStateReading {
-    package func latestInstall(label _: String) -> AppAutoPatchInstallRecord? { nil }
+    package func latestInstall(label _: String, targetVersion _: String) -> AppAutoPatchInstallRecord? { nil }
 }
 
 package enum AppAutoPatchReleaseMatcher {
@@ -277,7 +277,7 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         if installedApp.usesShortComplianceVersion {
             return observeStable(
                 compliance,
-                lastInstall: stateReader.latestInstall(label: target.patcherLabel),
+                lastInstall: stateReader.latestInstall(label: target.patcherLabel, targetVersion: target.targetVersion),
                 target: target,
                 sampledAt: sampledAt
             )
@@ -323,8 +323,9 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
         )
     }
 
-    /// Combines the last check, from the documented snapshot, with the label's
-    /// newest install receipt. The newer one says where the title stands.
+    /// Combines the last check, from the documented snapshot, with the newest
+    /// install receipt of the label at the scoped version. The newer one says
+    /// where the title stands.
     private func observeStable(
         _ compliance: AppAutoPatchComplianceSnapshot,
         lastInstall: AppAutoPatchInstallRecord?,
@@ -426,11 +427,11 @@ public struct AppAutoPatchProgressCollector: AppAutoPatchProgressObserving {
     }
 }
 
-/// Reads local state once for each expected release and label in one pass.
+/// Reads local state once for each expected release, and for each label and version, in one pass.
 private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
     private let source: any AppAutoPatchStateReading
     private let states = Mutex<[String: AppAutoPatchLocalState]>([:])
-    private let installs = Mutex<[String: AppAutoPatchInstallRecord?]>([:])
+    private let installs = Mutex<[[String]: AppAutoPatchInstallRecord?]>([:])
 
     init(source: any AppAutoPatchStateReading) {
         self.source = source
@@ -445,11 +446,12 @@ private final class AppAutoPatchPassStateReader: AppAutoPatchStateReading {
         }
     }
 
-    func latestInstall(label: String) -> AppAutoPatchInstallRecord? {
-        installs.withLock { installs in
-            if let known = installs[label] { return known }
-            let install = source.latestInstall(label: label)
-            installs.updateValue(install, forKey: label)
+    func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
+        let key = [label, targetVersion]
+        return installs.withLock { installs in
+            if let known = installs[key] { return known }
+            let install = source.latestInstall(label: label, targetVersion: targetVersion)
+            installs.updateValue(install, forKey: key)
             return install
         }
     }
@@ -510,10 +512,10 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         )
     }
 
-    package func latestInstall(label: String) -> AppAutoPatchInstallRecord? {
+    package func latestInstall(label: String, targetVersion: String) -> AppAutoPatchInstallRecord? {
         AppAutoPatchInstallReceipts(
             directoryPath: "\(supportDirectoryPath)/receipts", maximumFileBytes: maximumFileBytes, owner: receiptOwner
-        ).latest(label: label)
+        ).latest(label: label, targetVersion: targetVersion)
     }
 
     private func hasInstalledExecutable() -> Bool {
