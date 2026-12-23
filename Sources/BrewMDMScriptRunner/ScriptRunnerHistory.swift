@@ -43,7 +43,8 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
     var issuedAtFloor: UInt64
     /// Names the newest accepted document. Nil in a new history, which accepts only later ones.
     var payloadDigest: String?
-    /// Results deleted for room before they were a week old.
+    /// Results deleted for room, and run-once ones deleted for age. The runner cannot know which of
+    /// them the server already had, so it counts them all.
     var droppedResults: UInt64
     var starts: [String: Start]
     var requests: [String: Request]

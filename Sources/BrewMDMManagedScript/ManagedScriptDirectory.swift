@@ -1,8 +1,9 @@
 import Darwin
 import Foundation
 
-/// Removal relative to a directory descriptor. No path is resolved and no
-/// symbolic link is followed, so nothing outside the directory is reached.
+/// Removal relative to a directory descriptor. No path is resolved, no symbolic
+/// link is followed and no other volume is entered, so nothing outside the
+/// directory is reached.
 package enum ManagedScriptDirectory {
     /// Each level holds a descriptor. A local guard, not a protocol bound.
     private static let maximumDepth = 64
@@ -40,6 +41,12 @@ package enum ManagedScriptDirectory {
         let directory = openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard directory >= 0 else { return false }
         defer { _ = close(directory) }
+        // An account can mount a volume on a directory it owns. What is on it is not the script's.
+        var above = stat()
+        var opened = stat()
+        guard fstat(parent, &above) == 0, fstat(directory, &opened) == 0, above.st_dev == opened.st_dev else {
+            return false
+        }
         guard let children = entries(of: directory) else { return false }
         var emptied = true
         for child in children where !remove(

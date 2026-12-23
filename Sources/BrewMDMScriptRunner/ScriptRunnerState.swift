@@ -13,7 +13,7 @@ enum ScriptRunnerStateReading<Value: Sendable>: Sendable {
 /// The runner's own records, in a directory that only root can write.
 struct ScriptRunnerState: Sendable {
     /// A local guard, not a protocol bound.
-    private static let maximumBytes = 4 * 1024 * 1024
+    static let maximumBytes = 4 * 1024 * 1024
 
     let directory: ScriptRunnerDirectory
     let owner: ScriptRunnerOwner
@@ -45,7 +45,10 @@ struct ScriptRunnerState: Sendable {
     }
 
     func save(_ value: some Encodable, as file: ScriptRunnerFileName) throws {
-        try directory.replace(file, with: try Self.encode(value), owner: owner, mode: 0o600)
+        let data = try Self.encode(value)
+        // `load` would refuse it, and this Mac would forget what it ran.
+        guard data.count <= Self.maximumBytes else { throw ScriptRunnerFileError.unavailable }
+        try directory.replace(file, with: data, owner: owner, mode: 0o600)
     }
 
     func remove(_ file: ScriptRunnerFileName) throws {

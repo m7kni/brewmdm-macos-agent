@@ -177,9 +177,13 @@ struct ScriptRunnerPass: Sendable {
     private func report(
         _ intake: ScriptRunnerIntake, history: ScriptRunnerHistory? = nil, waiting: [ScriptWorkWaitingV1] = []
     ) throws {
+        let key = intake.key
         let status = try ScriptWorkProtocolV1.encodeStatus(ScriptWorkStatusV1(
             runnerVersion: configuration.runnerVersion,
             trustState: intake.trustState,
+            keyEpoch: key?.root.signingKeyEpoch,
+            keyFingerprint: try key.map { try EffectivePolicyProtocolV2.keyFingerprint($0.root.publicKey) },
+            pinned: key?.pinned,
             issuedAtFloor: history?.issuedAtFloor ?? 0,
             waiting: Array(waiting.prefix(Int(ScriptWorkLimitsV1.waitingEntries))),
             droppedResults: history?.droppedResults ?? 0,

@@ -1,10 +1,11 @@
 import BrewMDMProtocol
-import CryptoKit
 import Foundation
 
 /// What one look at the work file found.
 struct ScriptRunnerIntake: Sendable {
     var trustState: String
+    /// The server key that this Mac trusts now, if any.
+    var key: ScriptRunnerTrustedKey?
     var lastRefusal: String?
     var history: ScriptRunnerHistory?
     /// Signed by the trusted server, for this Mac, and not older than anything accepted before.
@@ -25,16 +26,19 @@ struct ScriptRunnerIntakeReader: Sendable {
     let state: ScriptRunnerState
 
     func read() async throws -> ScriptRunnerIntake {
-        let root: PolicyRootV1
+        let key: ScriptRunnerTrustedKey
         switch try await ScriptRunnerTrust(configuration: configuration, state: state).current() {
         case .refused(let trustState, let refusal): return .refused(state: trustState, refusal: refusal)
-        case .trusted(let trusted): root = trusted
+        case .trusted(let trusted): key = trusted
         }
+        let root = key.root
 
         var history: ScriptRunnerHistory
         switch state.load(ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion) {
         case .unknownVersion:
-            return .refused(state: Vocabulary.trustStateReady, refusal: Vocabulary.refusalStateVersionUnknown)
+            return ScriptRunnerIntake(
+                trustState: Vocabulary.trustStateReady, key: key, lastRefusal: Vocabulary.refusalStateVersionUnknown
+            )
         case .value(let stored) where stored.instanceId == root.instanceId:
             history = stored
         case .value, .absent, .unreadable:
@@ -44,10 +48,10 @@ struct ScriptRunnerIntakeReader: Sendable {
             try state.save(history, as: ScriptRunnerPaths.history)
         }
 
-        var intake = ScriptRunnerIntake(trustState: Vocabulary.trustStateReady, history: history)
-        guard let key = try? await configuration.devicePublicKey(),
+        var intake = ScriptRunnerIntake(trustState: Vocabulary.trustStateReady, key: key, history: history)
+        guard let publicKey = try? await configuration.devicePublicKey(),
               let device = try? ScriptWorkProtocolV1.deviceKeySHA256(
-                  publicKey: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(key)
+                  publicKey: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(publicKey)
               )
         else {
             intake.trustState = Vocabulary.trustStateIdentityUnavailable
@@ -69,7 +73,7 @@ struct ScriptRunnerIntakeReader: Sendable {
         let now = configuration.nowMilliseconds()
         intake.clockIsBehind = history.clockIsBehind(nowMilliseconds: now)
         do {
-            let payload = try ScriptWorkProtocolV1.authenticate(
+            let accepted = try ScriptWorkProtocolV1.authenticate(
                 document,
                 trust: ScriptWorkTrustV1(
                     instanceId: root.instanceId, signingKeyEpoch: root.signingKeyEpoch,
@@ -78,7 +82,8 @@ struct ScriptRunnerIntakeReader: Sendable {
                 // Work that waits for the clock is still listed in the status.
                 nowMilliseconds: intake.clockIsBehind ? history.issuedAtFloor : now
             )
-            let digest = try Self.payloadDigest(document)
+            let payload = accepted.payload
+            let digest = accepted.payloadSha256
             guard history.admits(issuedAt: payload.issuedAt, digest: digest) else {
                 throw ScriptWorkRefusalV1(code: Vocabulary.refusalOlderThanAccepted)
             }
@@ -96,12 +101,5 @@ struct ScriptRunnerIntakeReader: Sendable {
             }
         }
         return intake
-    }
-
-    /// The payload text has one spelling, so its digest names the payload whatever the signature.
-    private static func payloadDigest(_ document: Data) throws -> String {
-        struct Envelope: Decodable { let payload: String }
-        let payload = try JSONDecoder().decode(Envelope.self, from: document).payload
-        return DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: Data(payload.utf8))))
     }
 }

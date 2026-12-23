@@ -146,6 +146,23 @@ struct ScriptRunnerRunTests {
         #expect(try mac.results().isEmpty)
     }
 
+    @Test("a script that is withdrawn while another one runs does not start")
+    func withdrawalCountsBetweenScripts() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.advance(milliseconds: 1_000)
+        let next = mac.path + "/next"
+        let first = mac.entry(body: "mv '\(next)' '\(mac.workFile)'")
+        let second = mac.entry(script: Self.otherScript)
+        try mac.place(mac.document([first], from: server, issuedAt: mac.now + 1), at: next, mode: 0o600)
+        try mac.deliver(mac.document([first, second], from: server))
+        try await mac.pass()
+        #expect(try mac.results().map(\.scriptId) == [first.scriptId])
+        #expect(try mac.history().issuedAtFloor == mac.now + 1)
+
+        // The control: offered again, the second script runs.
+        #expect(try await mac.run(first, second, from: server).map(\.scriptId) == [first.scriptId, second.scriptId])
+    }
+
     // MARK: - With what
 
     @Test("only programs that root alone can change may run a script")
@@ -259,6 +276,33 @@ struct ScriptRunnerRunTests {
         #expect(mac.text("kept/file") == "kept")
     }
 
+    @Test("cleaning up never enters a volume that is mounted in the run's directory")
+    func cleanupStaysOnItsVolume() async throws {
+        let (mac, _) = try await ScriptRunnerFixture.enrolled()
+        let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
+        _ = try pass.runs.newChild("run", owner: ScriptRunnerFixture.owner, mode: 0o700)
+        let volume = mac.stateDirectory + "/runs/run/volume"
+        #expect(mkdir(volume, 0o700) == 0)
+        let image = mac.path + "/volume.dmg"
+        try #require(try hdiutil("create", "-size", "4m", "-fs", "HFS+", "-volname", "kept", image) == 0)
+        try #require(try hdiutil("attach", "-nobrowse", "-mountpoint", volume, image) == 0)
+        try mac.place(Data("kept".utf8), at: volume + "/file")
+        #expect(!ManagedScriptDirectory.remove("run", from: pass.runs.descriptor, repairsPermissions: false))
+        #expect(mac.text("state/runs/run/volume/file") == "kept")
+        #expect(try hdiutil("detach", "-force", volume) == 0)
+        #expect(ManagedScriptDirectory.remove("run", from: pass.runs.descriptor, repairsPermissions: false))
+    }
+
+    private func hdiutil(_ arguments: String...) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
     @Test("results are readable by the service account's group and writable by root alone")
     func resultsAreNotWritable() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
@@ -274,7 +318,7 @@ struct ScriptRunnerRunTests {
         #expect(status.st_mode & 0o7777 == 0o750)
     }
 
-    @Test("old results go, then the oldest recurring ones beyond the count")
+    @Test("old results go, then the oldest recurring ones beyond the count, and lost ones are counted")
     func resultsAreBounded() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
@@ -284,11 +328,13 @@ struct ScriptRunnerRunTests {
             run.runId = String(format: "50000000-0000-4000-8000-%012d", index)
             try pass.results.save(run, isRecurring: recurring, now: time)
         }
-        let old = mac.now - ScriptRunnerResults.maximumAgeMilliseconds - 1
+        let old = mac.now - ScriptWorkLimitsV1.resultUploadMilliseconds - 1
         try save(1, recurring: false, at: old)
         try save(2, recurring: false, at: old + 2)
         for index in 3...260 { try save(index, recurring: true, at: old + UInt64(index)) }
-        #expect(try pass.results.prune(now: mac.now) == 3)
+        // A later run replaces an old recurring result, so only the run-once one counts for its age.
+        try save(261, recurring: true, at: old)
+        #expect(try pass.results.prune(now: mac.now) == 1 + 3)
         #expect(try mac.results().count == ScriptRunnerResults.maximumCount)
         #expect(try !pass.results.contains(runId: "50000000-0000-4000-8000-000000000001"))
         #expect(try pass.results.contains(runId: "50000000-0000-4000-8000-000000000002"))
@@ -360,6 +406,25 @@ struct ScriptRunnerRunTests {
         #expect(rmdir(blocked) == 0)
         try await mac.pass()
         #expect(mac.text("count") == "x\nx\n")
+    }
+
+    @Test("a script does not run when the history would grow past what can be read back")
+    func fullHistoryRunsNothing() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        try await mac.run(from: server)
+        var history = try mac.history()
+        func fill(_ count: Int) throws -> Data {
+            history.starts = [String(repeating: "x", count: count): .init(startedAt: nil, seenAt: mac.now)]
+            return try ScriptRunnerState.encode(history)
+        }
+        let full = try fill(1 + ScriptRunnerState.maximumBytes - fill(1).count)
+        #expect(full.count == ScriptRunnerState.maximumBytes)
+        try mac.place(full, at: mac.stateDirectory + "/history.v1.json", mode: 0o600)
+
+        let entry = mac.entry(body: "touch '\(mac.path)/ran'")
+        await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.run(entry, from: server) }
+        #expect(mac.text("ran") == nil)
+        #expect(try mac.history().starts == history.starts)
     }
 
     private func expectGone(_ name: String, _ mac: ScriptRunnerFixture) throws {

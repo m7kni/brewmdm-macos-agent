@@ -87,9 +87,70 @@ struct ScriptRunnerTrustTests {
             let status = try await mac.pass()
             #expect(status.trustState == Vocabulary.trustStateReady)
             #expect(status.lastRefusal == nil)
+            #expect(status.pinned == (place == "profile"))
             #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
             #expect(mac.requests.withLock { $0.isEmpty })
         }
+    }
+
+    @Test("the profile that the server sends is read as it is")
+    func serverProfileIsAPin() throws {
+        let server = FixtureServer(epoch: 3)
+        // The names and types of the settings in the server's trust profile.
+        let profile = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>PolicyTrust</key><dict>
+        <key>instanceId</key><string>\(server.instanceID)</string>
+        <key>keyEpoch</key><integer>3</integer>
+        <key>origin</key><string>\(server.address)</string>
+        <key>publicKey</key><string>\(server.root.publicKey)</string>
+        <key>schemaVersion</key><integer>1</integer>
+        </dict></dict></plist>
+        """
+        let settings = try #require(
+            try PropertyListSerialization.propertyList(from: Data(profile.utf8), format: nil) as? [String: Any]
+        )
+        #expect(ScriptRunnerPin.classify(settings["PolicyTrust"], forced: true) == .pin(server.root))
+    }
+
+    @Test("a pin for another server than the configured one holds work")
+    func pinForAnotherServerHoldsWork() async throws {
+        let mac = try ScriptRunnerFixture()
+        let other = FixtureServer(address: "https://other.example.test")
+        mac.trust(FixtureServer())
+        try await mac.pass()
+        mac.managedPin.withLock { $0 = .pin(other.root) }
+        try mac.deliver(mac.document(from: other, issuedAt: mac.now + 1_000))
+        let status = try await mac.pass()
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalWrongServer)
+        #expect(status.pinned == nil)
+        #expect(try mac.history().payloadDigest == nil)
+
+        // The control: the address and the pin name the same server.
+        mac.managedAddress.withLock { $0 = other.address }
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
+        #expect(try mac.history().payloadDigest != nil)
+    }
+
+    @Test("the status names the trusted key and says whether a profile set it")
+    func statusNamesTheKey() async throws {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer(epoch: 4)
+        func expectKey(pinned: Bool?) async throws {
+            let status = try await mac.pass()
+            let fingerprint = try EffectivePolicyProtocolV2.keyFingerprint(server.root.publicKey)
+            #expect(status.pinned == pinned)
+            #expect(status.keyEpoch == (pinned == nil ? nil : 4))
+            #expect(status.keyFingerprint == (pinned == nil ? nil : fingerprint))
+        }
+        try await expectKey(pinned: nil)
+        mac.trust(server)
+        try await expectKey(pinned: false)
+        mac.managedPin.withLock { $0 = .pin(server.root) }
+        try await expectKey(pinned: true)
+        mac.managedPin.withLock { $0 = .malformed }
+        try await expectKey(pinned: nil)
     }
 
     @Test("a changed pin counts at once, and work under the old key is refused")

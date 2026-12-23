@@ -1,7 +1,6 @@
 import BrewMDMManagedScript
 import Darwin
 import Foundation
-import os
 import SystemConfiguration
 
 /// The person whose session is on the screen.
@@ -50,7 +49,6 @@ struct ScriptRunnerUserStart: Codable, Equatable, Sendable {
 /// becomes the script's interpreter.
 struct ScriptRunnerUserMode: Sendable {
     static let argument = "as-user"
-    private static let logger = Logger(subsystem: "app.brewmdm", category: "script-runner")
 
     let configuration: ScriptRunnerConfiguration
 
@@ -62,7 +60,8 @@ struct ScriptRunnerUserMode: Sendable {
         ]
     }
 
-    /// Returns only when the script could not start. The script's own error output then says so.
+    /// Returns only when the script could not start. The mark, not the status, tells the runner so,
+    /// because a script can end with any status.
     func run(runId: String, userID: String) -> Int32 {
         guard UUID(uuidString: runId)?.uuidString.lowercased() == runId,
               let user = uid_t(userID).flatMap({ ScriptRunnerUser.account($0) }),
@@ -70,19 +69,22 @@ struct ScriptRunnerUserMode: Sendable {
               let interpreter = ScriptRunnerInterpreter.find(
                   start.interpreter, shellStartupFile: configuration.shellStartupFile, owner: configuration.root
               )
-        else { return Self.failed(EX_CONFIG) }
+        else { return EX_CONFIG }
         let paths = ScriptRunnerRunPaths(stateDirectory: configuration.stateDirectory, runId: runId)
         guard Self.closeInheritedFiles(),
+              let mark = ScriptRunnerBeginMark(path: paths.mark),
               ScriptRunnerPrivileges.system.become(user),
               chdir(paths.temporary) == 0
-        else { return Self.failed(EX_OSERR) }
+        else { return EX_OSERR }
         let variables = start.environment.map { "\($0.key)=\($0.value)" }.sorted()
         withManagedScriptCStrings(interpreter.command(script: paths.script)) { arguments in
             withManagedScriptCStrings(variables) { variables in
+                guard mark.set() else { return }
                 _ = execve(interpreter.path, arguments, variables)
+                mark.clear()
             }
         }
-        return Self.failed(EX_OSERR)
+        return EX_OSERR
     }
 
     /// Only the runner can have made this file, so nobody else can feed this mode.
@@ -103,11 +105,31 @@ struct ScriptRunnerUserMode: Sendable {
         }
         return true
     }
+}
 
-    private static func failed(_ status: Int32) -> Int32 {
-        logger.error("user-start-failed")
-        FileHandle.standardError.write(Data("BrewMDM could not start this script as the signed-in user.\n".utf8))
-        return status
+/// Says that a user's script began. The second half makes the file while it is root, in a directory
+/// that only root can change, and its descriptor closes when the script starts. So neither the
+/// script nor its user can set or clear it. Empty means begun, and only from just before the
+/// interpreter takes over.
+struct ScriptRunnerBeginMark {
+    private let descriptor: Int32
+
+    /// Nil when the file is already there or cannot be written.
+    init?(path: String) {
+        descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0, clear() else { return nil }
+    }
+
+    func set() -> Bool { ftruncate(descriptor, 0) == 0 }
+
+    @discardableResult
+    func clear() -> Bool { pwrite(descriptor, [UInt8(0x30)], 1, 0) == 1 }
+
+    static func isSet(in runs: ScriptRunnerDirectory, runId: String, owner: ScriptRunnerOwner) -> Bool {
+        var status = stat()
+        return fstatat(
+            runs.descriptor, runId + "/" + ScriptRunnerRunPaths.markFileName, &status, AT_SYMLINK_NOFOLLOW
+        ) == 0 && (status.st_mode & S_IFMT) == S_IFREG && status.st_uid == owner.userID && status.st_size == 0
     }
 }
 

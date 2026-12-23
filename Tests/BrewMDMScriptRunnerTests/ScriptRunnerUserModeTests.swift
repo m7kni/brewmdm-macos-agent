@@ -73,6 +73,42 @@ struct ScriptRunnerUserModeTests {
         ]))
     }
 
+    @Test("a script that never began is reported as not started, and one that began keeps its status", arguments: [
+        (nil, false), ("0", false), ("", true),
+    ] as [(String?, Bool)])
+    func unstartedScriptIsToldApart(mark: String?, begins: Bool) async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.userScriptMark.withLock { $0 = mark }
+        let entry = mac.entry(runAs: Vocabulary.runAsSignedInUser)
+        let run = try #require(try await mac.run(entry, from: server).first)
+        #expect(run.outcome == (begins ? Vocabulary.outcomeExited : Vocabulary.outcomeStartFailed))
+        #expect(run.exitCode == (begins ? 71 : nil))
+        #expect(run.stdout == (begins ? "said\n" : ""))
+    }
+
+    @Test("only an empty mark of root's own says that a script began")
+    func markBelongsToRoot() throws {
+        let mac = try ScriptRunnerFixture()
+        let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
+        let runId = "60000000-0000-4000-8000-000000000001"
+        _ = try pass.runs.newChild(runId, owner: ScriptRunnerFixture.owner, mode: 0o711)
+        let path = ScriptRunnerRunPaths(stateDirectory: mac.stateDirectory, runId: runId).mark
+        func isSet(owner: ScriptRunnerOwner = ScriptRunnerFixture.owner) -> Bool {
+            ScriptRunnerBeginMark.isSet(in: pass.runs, runId: runId, owner: owner)
+        }
+        #expect(!isSet())
+        let mark = try #require(ScriptRunnerBeginMark(path: path))
+        #expect(!isSet())
+        #expect(mark.set())
+        #expect(isSet())
+        #expect(!isSet(owner: ScriptRunnerOwner(userID: geteuid() + 1, groupID: getegid())))
+        #expect(mark.clear())
+        #expect(!isSet())
+        // A mark that is already there is never taken over.
+        #expect(ScriptRunnerBeginMark(path: path) == nil)
+    }
+
     @Test("the second half takes its input only from a file that root closed to others")
     func startComesFromRootAlone() throws {
         let mac = try ScriptRunnerFixture()

@@ -155,10 +155,11 @@ remove_app_bundle_and_prove_absent() {
 }
 
 # The script runner's own directory. It holds its records, its results and what
-# a stopped script left behind, so it goes as a whole.
+# a stopped script left behind, so it goes as a whole. A user can mount a volume
+# in their own run's directory, and -x keeps out of it.
 remove_scripts_bundle_and_prove_absent() {
     asset="/private/var/db/brewmdm-scripts"
-    /bin/rm -rf -- "$asset"
+    /bin/rm -rfx -- "$asset"
     if [ -e "$asset" ] || [ -L "$asset" ]; then
         exit 74
     fi

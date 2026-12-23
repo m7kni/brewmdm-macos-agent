@@ -115,13 +115,20 @@ struct ScriptRunnerTrustRecord: Codable, Equatable, Sendable {
     }
 }
 
+struct ScriptRunnerTrustedKey: Equatable, Sendable {
+    let root: PolicyRootV1
+    /// A management profile sets it now. The recovery file does not count.
+    let pinned: Bool
+}
+
 enum ScriptRunnerTrustAnswer: Equatable, Sendable {
-    case trusted(PolicyRootV1)
+    case trusted(ScriptRunnerTrustedKey)
     case refused(state: String, refusal: String?)
 }
 
-/// Decides which server key counts. A pin decides alone and at once. Without one, the key comes
-/// over TLS when there is no record or the address changed, and never replaces a key that stands.
+/// Decides which server key counts. A pin decides alone and at once, and blocks work when it names
+/// another server than the one this Mac is set to use. Without one, the key comes over TLS when there
+/// is no record or the address changed, and never replaces a key that stands.
 /// Nothing here reads a file that the service account can write.
 struct ScriptRunnerTrust: Sendable {
     private typealias Vocabulary = ScriptWorkVocabularyV1
@@ -145,13 +152,21 @@ struct ScriptRunnerTrust: Sendable {
             recordIsUsable = stored != nil
         }
 
-        switch pin() {
+        let address = ScriptRunnerServerAddress.configured(configuration)
+        // The profile wins over the file, even when the profile cannot be used.
+        let managed = configuration.managedPin()
+        let pin = managed == .absent
+            ? ScriptRunnerPin.file(path: configuration.pinFile, owner: configuration.root) : managed
+        switch pin {
         case .malformed:
             return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalMalformed)
         case .pin(let root):
+            guard address == nil || address == root.origin else {
+                return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalWrongServer)
+            }
             // The history belongs to the instance, so it stays when only the key changes.
             if stored != root { try save(root) }
-            return .trusted(root)
+            return .trusted(ScriptRunnerTrustedKey(root: root, pinned: managed != .absent))
         case .absent:
             break
         }
@@ -160,8 +175,9 @@ struct ScriptRunnerTrust: Sendable {
         guard recordIsUsable else {
             return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalMalformed)
         }
-        let address = ScriptRunnerServerAddress.configured(configuration)
-        if let stored, address == nil || address == stored.origin { return .trusted(stored) }
+        if let stored, address == nil || address == stored.origin {
+            return .trusted(ScriptRunnerTrustedKey(root: stored, pinned: false))
+        }
         guard let address else {
             return .refused(state: Vocabulary.trustStateServerAddressMissing, refusal: nil)
         }
@@ -172,14 +188,7 @@ struct ScriptRunnerTrust: Sendable {
         // The history goes first. A crash between the two then asks the server again.
         try state.remove(ScriptRunnerPaths.history)
         try save(root)
-        return .trusted(root)
-    }
-
-    /// The profile wins over the file, even when the profile cannot be used.
-    private func pin() -> ScriptRunnerPinReading {
-        let managed = configuration.managedPin()
-        guard managed == .absent else { return managed }
-        return ScriptRunnerPin.file(path: configuration.pinFile, owner: configuration.root)
+        return .trusted(ScriptRunnerTrustedKey(root: root, pinned: false))
     }
 
     private func save(_ root: PolicyRootV1) throws {

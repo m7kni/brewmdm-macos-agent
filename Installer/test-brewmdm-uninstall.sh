@@ -131,7 +131,12 @@ fake_sleep() {
   /bin/sleep "$@"
 }
 
-logged_rm() { printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rm "$@"; }
+logged_rm() {
+  # The rm on Linux has no -x, so the events and the removal leave it out.
+  if [ "$1" = -rfx ]; then shift; set -- -rf "$@"; fi
+  printf 'rm %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"
+  /bin/rm "$@"
+}
 logged_rmdir() { printf 'rmdir %s\n' "$*" >> "$BREWMDM_TEST_EVENTS"; /bin/rmdir "$@"; }
 EOF
 
@@ -480,6 +485,11 @@ unset BREWMDM_TEST_PRINT_FAILURE BREWMDM_TEST_PRINT_STATUS
 [ "$print_failure_status" -eq 70 ] || { echo "print failure exited $print_failure_status" >&2; exit 1; }
 ! grep -q '^lifecycle ' "$events" || { echo 'lifecycle ran after print failure' >&2; exit 1; }
 ! grep -q '^rm ' "$events" || { echo 'removal ran after print failure' >&2; exit 1; }
+
+# A user can mount a volume inside the script runner's directory. Its removal
+# must not go into that volume.
+grep -A 2 '^remove_scripts_bundle_and_prove_absent()' "$repo_root/Installer/brewmdm-uninstall" |
+  grep -Fx '    /bin/rm -rfx -- "$asset"' >/dev/null || { echo 'the script directory is removed across volumes' >&2; exit 1; }
 
 # A script job that launchd cannot end within the wait still has a root script
 # running, so nothing may be removed under it.

@@ -38,14 +38,18 @@ above describes the whole runtime.
 - It checks the server's signature, this Mac's key and the document's age itself. The daemon only
   carries the document and the results. Nothing that the `brewmdm` account can write is trusted.
 - It trusts a policy key from a managed profile, from a root-owned file, or from its own first TLS
-  connection to the managed server address. It never takes one from the daemon.
+  connection to the managed server address. It never takes one from the daemon. A profile or file
+  that names another server than the managed address blocks scripts. The job reports which key it
+  trusts.
 - It runs only `/bin/zsh`, `/bin/bash` and the Command Line Tools `python3`, and only while root
   alone can change them. It runs no Homebrew command.
 - A script runs as root, or as the person whose session is on the screen when an administrator
   chooses that. The job joins that session, gives root up and checks that it cannot get it back
-  before the script starts. Such a script waits while nobody is signed in.
+  before the script starts. Such a script waits while nobody is signed in. If it cannot start, the
+  result says so and is not taken for the script's own exit status.
 - It writes each start to disk before the script runs, so a crash can lose a result but cannot
   repeat a script.
+- It keeps a result until the server would no longer take it, and counts the ones it drops.
 - While the server offers signed script work, the daemon runs no script from the policy. A server
   without that route keeps the behaviour above.
 

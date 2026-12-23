@@ -55,13 +55,19 @@ struct ScriptWorkCourierTests {
     #expect(server.seen.statuses == 3)
   }
 
-  @Test("a refused status or result does not hold back new work")
-  func failuresDoNotHoldBackWork() async throws {
+  @Test("a failed status, result or journal does not hold back new work", arguments: ["status", "result", "journal"])
+  func failuresDoNotHoldBackWork(fault: String) async throws {
     let server = try CourierServer()
     try server.placeStatus(floor: 100)
     try server.placeResult("0000000000001.single.a.json")
-    server.answer { $0.status = 0; $0.runs = [0]; $0.work = 200; $0.workBody = Data("work".utf8) }
+    server.answer { $0.work = 200; $0.workBody = Data("work".utf8) }
+    switch fault {
+    case "status": server.answer { $0.status = 0 }
+    case "result": server.answer { $0.runs = [0] }
+    default: #expect(mkdir(server.directory + "/.script-work-sent.v1.json.tmp", 0o700) == 0)
+    }
     #expect(await server.courier().exchange() == false)
+    #expect(server.seen.runs.count == 1)
     #expect(server.storedWork() == Data("work".utf8))
   }
 

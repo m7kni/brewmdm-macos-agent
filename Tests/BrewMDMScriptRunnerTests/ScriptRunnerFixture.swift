@@ -62,6 +62,8 @@ final class ScriptRunnerFixture: Sendable {
     let deviceKeyIsAvailable = Mutex(true)
     let bootSession = Mutex("this start")
     let signedInUser = Mutex<ScriptRunnerUser?>(nil)
+    /// What the second half leaves in its mark. Empty: the script began. Nil: there is no mark.
+    let userScriptMark = Mutex<String?>("")
 
     init() throws {
         // The runner refuses a path with a symbolic link in it, and the temporary directory has one.
@@ -103,14 +105,18 @@ final class ScriptRunnerFixture: Sendable {
             nowMilliseconds: { [self] in clock.withLock { $0 } },
             shellStartupFile: path + "/zshenv",
             signedInUser: { [self] in signedInUser.withLock { $0 } },
-            // Only root can join a session and change user, so this records what it was given.
-            userCommand: { [path = self.path] userID, runId in
+            // Only root can join a session and change user, so this records what it was given. It ends
+            // with a status that the second half uses as well.
+            userCommand: { [self] userID, runId in
                 let record = """
                 cd "$1" || exit 1
                 cat > start && chmod 600 start && ps -o command= -p $$ > command
                 cd "state/runs/$3" && stat -f '%N %Lp %g' . tmp script start > "$1/files"
+                [ "$4" = none ] || printf '%s' "$4" > begun
+                echo said; exit 71
                 """
-                return ["/bin/bash", "-c", record, "record", path, String(userID), runId]
+                let mark = userScriptMark.withLock { $0 } ?? "none"
+                return ["/bin/bash", "-c", record, "record", path, String(userID), runId, mark]
             },
             bootSession: bootSession.withLock { $0 },
             shouldStop: { false }

@@ -9,14 +9,17 @@ struct ScriptRunnerRunPaths: Sendable {
     static let scriptFileName = "script"
     static let startFileName = "start"
     static let temporaryDirectoryName = "tmp"
+    static let markFileName = "begun"
 
     let script: String
     let temporary: String
+    let mark: String
 
     init(stateDirectory: String, runId: String) {
         let directory = [stateDirectory, ScriptRunnerPaths.runsDirectory, runId].joined(separator: "/")
         script = directory + "/" + Self.scriptFileName
         temporary = directory + "/" + Self.temporaryDirectoryName
+        mark = directory + "/" + Self.markFileName
     }
 }
 
@@ -118,10 +121,21 @@ struct ScriptRunnerRun {
         let end = run.waitForEnd(hasExpired: { $0 >= deadline }, shouldStop: configuration.shouldStop)
         let (waitStatus, nothingLeft) = run.endEverything()
 
+        // For a user, the process is first launchctl and then the second half. An exit before the
+        // script began is theirs, not the script's.
+        let began = user == nil
+            || ScriptRunnerBeginMark.isSet(in: runs, runId: identity.runId, owner: configuration.root)
+        if end == .exited, !began, nothingLeft {
+            Logger(subsystem: "app.brewmdm", category: "script-runner")
+                .error("user-start-failed: \(waitStatus ?? -1, privacy: .public)")
+            return identity.result(outcome: Vocabulary.outcomeStartFailed)
+        }
         var result = identity.result(outcome: Vocabulary.outcomeInterrupted)
         switch (end, waitStatus) {
         case (.timedOut, _):
             result.outcome = Vocabulary.outcomeTimedOut
+        case (.exited, _) where !began:
+            break
         case (.exited, let status?) where status & 0x7f == 0:
             result.outcome = Vocabulary.outcomeExited
             result.exitCode = UInt64((status >> 8) & 0xff)

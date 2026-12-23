@@ -5,8 +5,7 @@ import Foundation
 /// Finished results, one file each. Root writes and deletes them. The service account's group may
 /// read them, and nothing that account writes can make one go.
 struct ScriptRunnerResults: Sendable {
-    /// Local guards, not protocol bounds.
-    static let maximumAgeMilliseconds: UInt64 = 7 * 24 * 3_600_000
+    /// A local guard, not a protocol bound.
     static let maximumCount = 256
 
     let directory: ScriptRunnerDirectory
@@ -60,24 +59,27 @@ struct ScriptRunnerResults: Sendable {
     }
 
     /// Deletes what the server would no longer take, then the oldest beyond the count, recurring
-    /// ones first. Returns how many went only for room.
+    /// ones first. Returns how many went for room, and how many run-once ones went for age: no later
+    /// run replaces those.
     func prune(now: UInt64) throws -> UInt64 {
         var kept: [Item] = []
+        var dropped: UInt64 = 0
         for item in try items() {
-            if now > item.writtenAt, now - item.writtenAt > Self.maximumAgeMilliseconds {
+            if now > item.writtenAt, now - item.writtenAt > ScriptWorkLimitsV1.resultUploadMilliseconds {
                 try directory.remove(item.name)
+                if !item.isRecurring { dropped += 1 }
             } else {
                 kept.append(item)
             }
         }
         let excess = kept.count - Self.maximumCount
-        guard excess > 0 else { return 0 }
+        guard excess > 0 else { return dropped }
         kept.sort { first, second in
             if first.isRecurring != second.isRecurring { return first.isRecurring }
             return first.name < second.name
         }
         for item in kept.prefix(excess) { try directory.remove(item.name) }
-        return UInt64(excess)
+        return dropped + UInt64(excess)
     }
 
     /// Text that the protocol refuses must not lose the fact that the script ran.
