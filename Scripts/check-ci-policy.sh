@@ -555,6 +555,9 @@ recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
 for compiled in '"$release_artifacts/brewmdmd" production' '"$test_release_artifacts/brewmdmd" test'; do
   test "$(grep -Fxc "\"\$repo_root/Scripts/check-build-variant-consistency.sh\" \"\$repo_root/Package.swift\" $compiled" "$package_skeleton")" -eq 1 || fail
 done
+# The test-variant build reuses the production build's clones, so a network fault cannot fail it.
+test "$(grep -Fxc '/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc -- '--scratch-path "$test_build_root" --skip-update -c release' "$package_skeleton")" -eq 2 || fail
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail
