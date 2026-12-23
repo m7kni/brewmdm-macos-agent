@@ -157,7 +157,7 @@ struct EnrollmentTokenClaimTests {
       #","preAuthorization":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","proposedDeviceName":"Lab Mac mini""#,
       #","protocolVersion":2,"publicKey":"\#(publicKey)"\#(serial)}"#,
     ].joined()
-    #expect(await transport.claimBodies.map { String(decoding: $0, as: UTF8.self) } == [expected])
+    #expect(await transport.claimBodies == [Data(expected.utf8)])
   }
 
   @Test("the proof digest matches the protocol vector")

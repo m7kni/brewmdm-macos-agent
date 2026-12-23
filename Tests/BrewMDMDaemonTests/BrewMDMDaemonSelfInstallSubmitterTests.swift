@@ -326,6 +326,23 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         #expect(calls[2].idempotencyKey == key.uuidString.lowercased())
     }
 
+    private struct StoreBrowseCase {
+        let query: BrewMDMManagedCatalogueQuery
+        let responses: [AgentHTTPResponse]
+        let versions: [Int]
+        let expected: BrewMDMDaemonCataloguePayloadResult
+
+        init(
+            _ query: BrewMDMManagedCatalogueQuery, _ responses: [AgentHTTPResponse], _ versions: [Int],
+            _ expected: BrewMDMDaemonCataloguePayloadResult
+        ) {
+            self.query = query
+            self.responses = responses
+            self.versions = versions
+            self.expected = expected
+        }
+    }
+
     @Test("a browse asks for App Store items; only a server that refuses that page is asked for packages alone")
     func managedStoreBrowseFallsBack() async throws {
         let both = Data(#"{"schemaVersion":3,"items":[],"storeItems":[],"nextCursor":null}"#.utf8)
@@ -333,32 +350,32 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
         let first = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: nil)
         let later = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: cursor)
-        let cases: [(BrewMDMManagedCatalogueQuery, [AgentHTTPResponse], [Int], BrewMDMDaemonCataloguePayloadResult)] = [
-            (first, [Self.jsonResponse(200, both)], [3], .available(both)),
-            (first, [Self.jsonResponse(400, Data()), Self.jsonResponse(200, packages)], [3, 2], .available(packages)),
-            (first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data())], [3, 2], .unavailable(.httpStatus(400))),
-            (later, [Self.jsonResponse(400, Data())], [3], .unavailable(.httpStatus(400))),
-            (first, [Self.jsonResponse(503, Data())], [3], .unavailable(.httpStatus(503))),
-            (first, [Self.jsonResponse(403, Data())], [3], .denied),
+        let cases: [StoreBrowseCase] = [
+            .init(first, [Self.jsonResponse(200, both)], [3], .available(both)),
+            .init(first, [Self.jsonResponse(400, Data()), Self.jsonResponse(200, packages)], [3, 2], .available(packages)),
+            .init(first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data())], [3, 2], .unavailable(.httpStatus(400))),
+            .init(later, [Self.jsonResponse(400, Data())], [3], .unavailable(.httpStatus(400))),
+            .init(first, [Self.jsonResponse(503, Data())], [3], .unavailable(.httpStatus(503))),
+            .init(first, [Self.jsonResponse(403, Data())], [3], .denied),
             // A server answers in the version it was asked for.
-            (first, [Self.jsonResponse(200, packages)], [3], .unavailable(.invalidResponse)),
+            .init(first, [Self.jsonResponse(200, packages)], [3], .unavailable(.invalidResponse)),
         ]
-        for (query, responses, versions, expected) in cases {
+        for browse in cases {
             let transport = CatalogueTransportRecorder(
                 selfInstallResponse: Self.unusedResponse, catalogueResponse: Self.unusedResponse,
-                requestResponse: Self.unusedResponse, managedQueryResponses: responses
+                requestResponse: Self.unusedResponse, managedQueryResponses: browse.responses
             )
             let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
             let submitter = BrewMDMDaemonSelfInstallSubmitter { (transport, credential) }
-            let result = await submitter.managedCatalogue(query, for: .init(uid: 502, auditSessionID: 77))
-            #expect(result == expected)
+            let result = await submitter.managedCatalogue(browse.query, for: .init(uid: 502, auditSessionID: 77))
+            #expect(result == browse.expected)
             var sent: [Int] = []
             for call in await transport.recordedCalls() {
                 let object = try JSONSerialization.jsonObject(with: call.body)
                 let body = try #require(object as? [String: Any])
                 sent.append(try #require(body["schemaVersion"] as? Int))
             }
-            #expect(sent == versions)
+            #expect(sent == browse.versions)
         }
     }
 
