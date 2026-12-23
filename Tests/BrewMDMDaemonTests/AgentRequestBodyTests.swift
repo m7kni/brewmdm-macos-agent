@@ -128,6 +128,10 @@ enum AgentRequestReports {
         },
         "pending-app-receipt": appObservation,
         "patcher-progress-receipt": appObservation,
+        "patcher-progress-receipt-v1": { sender, entry in
+            AgentRequestStub.answer(entry.path, status: 400) { _ in [:] }
+            try await appObservation(sender, entry)
+        },
         "definition-file-receipt": { sender, _ in
             AgentRequestStub.answer("/agent/v1/app-reporting/definition-files/scope", with: """
             {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,"scopes":[\
@@ -189,6 +193,7 @@ enum AgentRequestReports {
             },
             sessionAcquirer: sender.sessions, transport: sender.agent,
             pendingAppObserver: AgentRequestApps(), patcherProgressObserver: AgentRequestApps(),
+            signatureReader: AgentRequestApps(),
             definitionFileReader: AgentRequestApps(), now: { UInt64(issuedAt) + 120 }
         )
     }
@@ -225,13 +230,20 @@ enum AgentRequestReports {
 }
 
 /// Finds both sample apps and one definition file.
-private struct AgentRequestApps: PendingAppRunningStateObserving, AppAutoPatchProgressObserving, DefinitionFileReading {
+private struct AgentRequestApps: PendingAppRunningStateObserving, AppAutoPatchProgressObserving,
+    InstalledAppSignatureReading, DefinitionFileReading {
     func observeRunningState(bundleIdentifier _: String, sampledAt: UInt64) -> PendingAppEvidenceV1 {
         PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
     }
 
     func observeProgress(target _: PatcherProgressScopeTarget, sampledAt: UInt64) -> PatcherProgressEvidenceV1 {
         PatcherProgressEvidenceV1(result: .observed, observedAt: sampledAt - 2, stage: .detected)
+    }
+
+    func installedSignatures(bundleIdentifiers: Set<String>) -> [String: InstalledSignatureV2] {
+        Dictionary(uniqueKeysWithValues: bundleIdentifiers.map {
+            ($0, InstalledSignatureV2(result: .signed, teamIdentifier: "ABCDE12345"))
+        })
     }
 
     func observationPass() -> any PendingAppRunningStateObserving { self }

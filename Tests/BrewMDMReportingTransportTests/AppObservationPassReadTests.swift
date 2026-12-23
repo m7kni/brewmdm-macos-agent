@@ -44,14 +44,15 @@ struct AppObservationPassReadTests {
                 bundleIdentifierReader: { path, _ in reads.identifier(atBundlePath: path) }
             ),
             patcherProgressObserver: AppAutoPatchProgressCollector(stateReader: reads),
+            signatureReader: reads,
             now: { Self.issuedAt + 100 + reads.tick() }
         )
 
         #expect(try await client.reportOnce().receiptsSubmitted == 6)
         // Three pending scopes over two running bundles, and three patcher scopes over two releases.
-        #expect(reads.counts == HostReadCounter.Counts(samples: 1, bundles: 2, states: 2))
+        #expect(reads.counts == HostReadCounter.Counts(samples: 1, bundles: 2, states: 2, signatures: 2))
         #expect(try await client.reportOnce().receiptsSubmitted == 6)
-        #expect(reads.counts == HostReadCounter.Counts(samples: 2, bundles: 4, states: 4))
+        #expect(reads.counts == HostReadCounter.Counts(samples: 2, bundles: 4, states: 4, signatures: 4))
 
         let receipts = try await transport.pendingPosts().map {
             try AppObservationReceiptsProtocolV1.decodePendingAppReceipt($0)
@@ -85,11 +86,13 @@ struct AppObservationPassReadTests {
     }
 }
 
-private final class HostReadCounter: AppObservationProcessRunning, AppAutoPatchStateReading {
+private final class HostReadCounter: AppObservationProcessRunning, AppAutoPatchStateReading,
+    InstalledAppSignatureReading {
     struct Counts: Equatable, Sendable {
         var samples = 0
         var bundles = 0
         var states = 0
+        var signatures = 0
     }
 
     private let state = Mutex(Counts())
@@ -118,6 +121,11 @@ private final class HostReadCounter: AppObservationProcessRunning, AppAutoPatchS
     func identifier(atBundlePath path: String) -> AppBundleIdentifierLookup {
         state.withLock { $0.bundles += 1 }
         return .identifier(path.hasSuffix("/A.app") ? "example.invalid.a" : "example.invalid.b")
+    }
+
+    func installedSignatures(bundleIdentifiers _: Set<String>) -> [String: InstalledSignatureV2] {
+        state.withLock { $0.signatures += 1 }
+        return [:]
     }
 
     func read(expectedRelease _: String) -> AppAutoPatchLocalState {

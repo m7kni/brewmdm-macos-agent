@@ -6,7 +6,7 @@
     "path has the server's names for its parameters. auth names the credential: none, claim or session. host is console when only the console origin answers.",
     "lastRelease marks a request that no later agent sends. Keep it until no Mac runs that release.",
     "body is an example of what the Mac agent makes, and the server accepts it. The agent's own clients make it again in the agent's tests. It is sent compressed when contentEncoding is gzip.",
-    "bodyNote says why no client in those tests makes the body, or which part of it the test makes.",
+    "bodyNote says why no client in those tests makes the body, which part of it the test makes, or when the agent sends it.",
     "success has every status that the agent takes as success."
   ],
   "requests": [
@@ -216,7 +216,18 @@
       "path": "/agent/v1/app-reporting/patcher-progress",
       "auth": "session",
       "contentType": "application/json",
+      "body": "{\"bundleIdentifier\":\"example.invalid.SampleApp\",\"evidence\":{\"observedAt\":1797140118,\"result\":\"observed\",\"stage\":\"detected\"},\"expectedPatcherRelease\":\"1.2.3-rc+sample\",\"installedSignature\":{\"result\":\"signed\",\"teamIdentifier\":\"ABCDE12345\"},\"protocolVersion\":2,\"sampledAt\":1797140120,\"schemaId\":\"urn:brewmdm:protocol:patcher-progress-receipt:v2\",\"scopeId\":\"30000000-0000-4000-8000-000000000001\"}",
+      "success": [204]
+    },
+    {
+      "name": "patcher-progress-receipt-v1",
+      "agents": ["macos"],
+      "method": "POST",
+      "path": "/agent/v1/app-reporting/patcher-progress",
+      "auth": "session",
+      "contentType": "application/json",
       "body": "{\"bundleIdentifier\":\"example.invalid.SampleApp\",\"evidence\":{\"observedAt\":1797140118,\"result\":\"observed\",\"stage\":\"detected\"},\"expectedPatcherRelease\":\"1.2.3-rc+sample\",\"protocolVersion\":1,\"sampledAt\":1797140120,\"schemaId\":\"urn:brewmdm:protocol:patcher-progress-receipt:v1\",\"scopeId\":\"30000000-0000-4000-8000-000000000001\"}",
+      "bodyNote": "The agent sends this only when the server answers 400 to the newer form.",
       "success": [204]
     },
     {

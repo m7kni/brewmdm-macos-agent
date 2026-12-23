@@ -311,9 +311,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     guard body.count <= Self.controlBodyLimit else {
       throw AgentHTTPTransportError.requestTooLarge
     }
-    do {
-      _ = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(body)
-    } catch {
+    guard (try? AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(body)) != nil
+      || (try? AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(body)) != nil
+    else {
       throw AgentHTTPTransportError.invalidRequest
     }
     return try await send(
