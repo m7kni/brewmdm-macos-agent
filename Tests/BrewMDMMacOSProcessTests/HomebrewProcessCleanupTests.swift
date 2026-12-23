@@ -27,12 +27,32 @@ func cleanupTerminatesClosesAndReaps() throws {
     #expect(elapsed < 10_000_000_000)
 }
 
+@Test("a child that never reports ready is killed and reaped", .timeLimit(.minutes(1)))
+func fixtureReapsAChildThatNeverReportsReady() throws {
+    var processIdentifier: pid_t = 0
+    do {
+        var child = try TestProcessGroup.spawnIgnoringTermination(announcing: "other")
+        child.forceCleanupIfNeeded()
+        Issue.record("the fixture accepted the wrong line")
+    } catch let TestProcessError.childNotReady(identifier) {
+        processIdentifier = identifier
+    }
+    try #require(processIdentifier > 0)
+
+    var status: Int32 = 0
+    errno = 0
+    let waited = waitpid(processIdentifier, &status, WNOHANG)
+    let code = errno
+    #expect(waited == -1)
+    #expect(code == ECHILD)
+}
+
 private struct TestProcessGroup {
     let processIdentifier: pid_t
     var stdoutRead: Int32
     var stderrRead: Int32
 
-    static func spawnIgnoringTermination() throws -> Self {
+    static func spawnIgnoringTermination(announcing line: String = "ready") throws -> Self {
         var stdoutPipe: [Int32] = [0, 0]
         var stderrPipe: [Int32] = [0, 0]
         guard pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
@@ -58,7 +78,7 @@ private struct TestProcessGroup {
         let arguments = [
             "/bin/sh",
             "-c",
-            "trap '' TERM; echo ready; while :; do sleep 1; done",
+            "trap '' TERM; echo \(line); while :; do sleep 1; done",
         ]
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
             withMutableCStringArray(arguments) { argumentPointers in
@@ -82,7 +102,7 @@ private struct TestProcessGroup {
         // A caller sends SIGTERM at once, so the shell must have set its trap first.
         guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]), awaitReadyLine(stdoutPipe[0]) else {
             _ = kill(-processIdentifier, SIGKILL)
-            throw TestProcessError.setupFailed
+            throw TestProcessError.childNotReady(processIdentifier)
         }
         return Self(
             processIdentifier: processIdentifier,
@@ -125,4 +145,5 @@ private struct TestProcessGroup {
 
 private enum TestProcessError: Error {
     case setupFailed
+    case childNotReady(pid_t)
 }
