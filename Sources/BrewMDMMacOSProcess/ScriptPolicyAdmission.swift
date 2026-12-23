@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import Darwin
 import Foundation
 
 /// The daemon supplies the acknowledged enrolment, online response and session
@@ -26,7 +27,14 @@ package struct ScriptPolicyAdmission: Sendable {
 
     /// Clears the files of a script that was running when the daemon last stopped. Call it as the
     /// daemon starts, before any script can run.
-    package static func removeLeftovers(in directory: String) {}
+    package static func removeLeftovers(in directory: String) {
+        let root = workspaceRoot(in: directory)
+        var status = stat()
+        guard lstat(root, &status) == 0 else { return }
+        // Making a run's directory removes every earlier one. A folder that is not the
+        // account's own private one is refused and left alone.
+        try? ManagedScriptWorkspace(rootPath: root, body: Data()).remove()
+    }
 
     package func retryPending(
         gate: any HomebrewContainmentInvocationGating, send: @Sendable (Data) async throws -> Void
