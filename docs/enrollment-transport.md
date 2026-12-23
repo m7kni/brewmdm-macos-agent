@@ -106,7 +106,8 @@ server's own refusal message counts as a refusal of the token. After a refusal,
 or when the retries run out, the daemon falls back to a new interactive claim,
 never to an approved session. When the retries run out, the daemon keeps the
 claim in memory and goes on with it before the next interactive claim, unless an
-install or a profile has put a newer token in place of its own. A claim whose
+install, a profile or a change of the token source has put another token in
+place of its own. A claim whose
 proof the daemon knows to be accepted goes on, because its token is spent. A
 staged token file stays while its claim has no clear answer, so a restarted
 daemon claims with it again. When a profile token replaces such a claim, the
