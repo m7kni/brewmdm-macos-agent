@@ -2,26 +2,48 @@ import BrewMDMManagedScript
 import BrewMDMProtocol
 import Dispatch
 import Foundation
+import os
 
-/// Runs one script as root and says how it went.
+/// Where one run keeps its files. Both halves of a user's run work these out for themselves.
+struct ScriptRunnerRunPaths: Sendable {
+    static let scriptFileName = "script"
+    static let startFileName = "start"
+    static let temporaryDirectoryName = "tmp"
+
+    let script: String
+    let temporary: String
+
+    init(stateDirectory: String, runId: String) {
+        let directory = [stateDirectory, ScriptRunnerPaths.runsDirectory, runId].joined(separator: "/")
+        script = directory + "/" + Self.scriptFileName
+        temporary = directory + "/" + Self.temporaryDirectoryName
+    }
+}
+
+/// Runs one script and says how it went.
 struct ScriptRunnerRun {
-    private typealias V = ScriptWorkVocabularyV1
-
-    private static let scriptFileName = "script"
-    private static let temporaryDirectoryName = "tmp"
+    private typealias Vocabulary = ScriptWorkVocabularyV1
+    private typealias Paths = ScriptRunnerRunPaths
 
     let configuration: ScriptRunnerConfiguration
     let runs: ScriptRunnerDirectory
     let entry: ScriptWorkEntryV1
     let identity: ScriptRunnerRunIdentity
+    /// Nil for root.
+    let user: ScriptRunnerUser?
 
     /// `record` writes down the process. The script is let go only when that worked. The caller
     /// adds the times and removes the run's directory.
     func execute(record: (ManagedScriptProcessIdentifier) throws -> Void) -> ScriptWorkRunV1 {
         guard let interpreter = ScriptRunnerInterpreter.find(
             entry.interpreter, shellStartupFile: configuration.shellStartupFile, owner: configuration.root
-        ) else { return identity.result(outcome: V.outcomeInterpreterUnavailable) }
-        guard let child = try? prepare(interpreter) else { return identity.result(outcome: V.outcomeStartFailed) }
+        ) else {
+            // The result has no room for a reason. For zsh it is most often another /etc/zshenv.
+            Logger(subsystem: "app.brewmdm", category: "script-runner")
+                .error("interpreter-unavailable: \(entry.interpreter, privacy: .public)")
+            return identity.result(outcome: Vocabulary.outcomeInterpreterUnavailable)
+        }
+        guard let child = try? prepare(interpreter) else { return identity.result(outcome: Vocabulary.outcomeStartFailed) }
         do {
             guard let process = ManagedScriptProcessIdentifier.current(child.processIdentifier) else {
                 throw ScriptRunnerFileError.unavailable
@@ -29,26 +51,44 @@ struct ScriptRunnerRun {
             try record(process)
         } catch {
             child.abandon()
-            return identity.result(outcome: V.outcomeStartFailed)
+            return identity.result(outcome: Vocabulary.outcomeStartFailed)
         }
         return finish(child)
     }
 
-    /// Everything is made new, through the open directory, before anything can run.
+    /// Everything is made new, through the open directory, before anything can run. The directory
+    /// stays root's, so a user can change their own script but no name that root uses.
     private func prepare(_ interpreter: ScriptRunnerInterpreter) throws -> ScriptRunnerChild {
-        let directory = try runs.newChild(identity.runId, owner: configuration.root, mode: 0o700)
+        let root = configuration.root
+        let paths = Paths(stateDirectory: configuration.stateDirectory, runId: identity.runId)
+        let directory = try runs.newChild(identity.runId, owner: root, mode: user == nil ? 0o700 : 0o711)
         try directory.create(
-            Self.scriptFileName, with: Data(entry.body.utf8), owner: configuration.root, mode: 0o400
+            Paths.scriptFileName, with: Data(entry.body.utf8), owner: user?.owner ?? root, mode: 0o400
         )
-        _ = try directory.newChild(Self.temporaryDirectoryName, owner: configuration.root, mode: 0o700)
-        let path = [configuration.stateDirectory, ScriptRunnerPaths.runsDirectory, identity.runId]
-            .joined(separator: "/")
-        let temporary = path + "/" + Self.temporaryDirectoryName
+        let temporary = try directory.newChild(Paths.temporaryDirectoryName, owner: root, mode: 0o700)
+        let environment = self.environment(temporaryDirectory: paths.temporary)
+        guard let user else {
+            return try ScriptRunnerChild.startSuspended(
+                interpreter.command(script: paths.script), environment: environment,
+                workingDirectory: paths.temporary
+            )
+        }
+
+        try temporary.give(to: user.owner)
+        let start = ScriptRunnerUserStart(interpreter: entry.interpreter, environment: environment)
+        try directory.create(
+            Paths.startFileName, with: try ScriptRunnerState.encode(start), owner: root, mode: 0o600
+        )
+        let input = openat(directory.descriptor, Paths.startFileName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard input >= 0 else { throw ScriptRunnerFileError.unavailable }
+        defer { _ = close(input) }
         return try ScriptRunnerChild.startSuspended(
-            [interpreter.path] + interpreter.arguments + [path + "/" + Self.scriptFileName],
-            environment: environment(temporaryDirectory: temporary), workingDirectory: temporary
+            configuration.userCommand(user.userID, identity.runId),
+            environment: ["PATH": Self.path], workingDirectory: "/", standardInput: input
         )
     }
+
+    private static let path = "/usr/bin:/bin:/usr/sbin:/sbin"
 
     /// A closed list, with nothing from this process. The script's data comes only this way: its
     /// text is never changed.
@@ -56,12 +96,12 @@ struct ScriptRunnerRun {
         var environment = Dictionary(entry.parameters.map { ($0.name, $0.value) }) { first, _ in first }
         environment.merge([
             "BREWMDM_SCRIPT_RUN": identity.runId,
-            "HOME": "/var/root",
+            "HOME": user?.home ?? "/var/root",
             "LANG": "en_US.UTF-8",
-            "LOGNAME": "root",
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "LOGNAME": user?.name ?? "root",
+            "PATH": Self.path,
             "TMPDIR": temporaryDirectory,
-            "USER": "root",
+            "USER": user?.name ?? "root",
         ]) { _, fixed in fixed }
         return environment
     }
@@ -78,15 +118,15 @@ struct ScriptRunnerRun {
         let end = run.waitForEnd(hasExpired: { $0 >= deadline }, shouldStop: configuration.shouldStop)
         let (waitStatus, nothingLeft) = run.endEverything()
 
-        var result = identity.result(outcome: V.outcomeInterrupted)
+        var result = identity.result(outcome: Vocabulary.outcomeInterrupted)
         switch (end, waitStatus) {
         case (.timedOut, _):
-            result.outcome = V.outcomeTimedOut
+            result.outcome = Vocabulary.outcomeTimedOut
         case (.exited, let status?) where status & 0x7f == 0:
-            result.outcome = V.outcomeExited
+            result.outcome = Vocabulary.outcomeExited
             result.exitCode = UInt64((status >> 8) & 0xff)
         case (.exited, let status?):
-            result.outcome = V.outcomeSignalled
+            result.outcome = Vocabulary.outcomeSignalled
             result.signal = UInt64(status & 0x7f)
         case (.exited, nil), (.stopped, _), (.outputUnavailable, _):
             break
@@ -112,7 +152,7 @@ struct ScriptRunnerRun {
         case .string(let text): value = .string(text)
         case .null:
             return ScriptWorkRunAttributeV1(
-                definitionId: attribute.definitionId, unavailableReason: V.unavailableReasonUnparseable
+                definitionId: attribute.definitionId, unavailableReason: Vocabulary.unavailableReasonUnparseable
             )
         }
         return ScriptWorkRunAttributeV1(

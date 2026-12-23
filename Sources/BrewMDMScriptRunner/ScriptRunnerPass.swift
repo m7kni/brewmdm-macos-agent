@@ -7,7 +7,7 @@ import os
 /// One start of the job, holding its lock. It checks the work, runs what is due, one script at a
 /// time, and reports its own state.
 struct ScriptRunnerPass: Sendable {
-    private typealias V = ScriptWorkVocabularyV1
+    private typealias Vocabulary = ScriptWorkVocabularyV1
 
     /// Another pass ends or is running a script. Waiting longer would only queue starts.
     static let lockWaitSeconds: Double = 10
@@ -52,12 +52,14 @@ struct ScriptRunnerPass: Sendable {
             let intake = try await ScriptRunnerIntakeReader(configuration: configuration, state: state).read()
             guard let accepted = intake.history else { return try report(intake) }
             let history = try settle(accepted, intake.payload)
+            let user = configuration.signedInUser()
             let plan = ScriptRunnerPlan(
-                intake, history: history, now: configuration.nowMilliseconds(), someoneIsSignedIn: false
+                intake, history: history, now: configuration.nowMilliseconds(), someoneIsSignedIn: user != nil
             )
             try report(intake, history: history, waiting: plan.waiting)
             guard let entry = plan.next, let payload = intake.payload else { return }
-            try start(entry, payload, history)
+            // The run stays with this user, even if the screen changes hands.
+            try start(entry, payload, history, as: entry.runAs == Vocabulary.runAsRoot ? nil : user)
         }
     }
 
@@ -81,7 +83,7 @@ struct ScriptRunnerPass: Sendable {
                 let mayStillBeRunning = endLeftover(active)
                 let now = configuration.nowMilliseconds()
                 var run = active.identity.result(
-                    outcome: V.outcomeInterrupted, startedAt: active.startedAt, finishedAt: max(now, active.startedAt)
+                    outcome: Vocabulary.outcomeInterrupted, startedAt: active.startedAt, finishedAt: max(now, active.startedAt)
                 )
                 run.mayStillBeRunning = mayStillBeRunning
                 try results.save(run, isRecurring: active.identity.isRecurring, now: now)
@@ -122,7 +124,7 @@ struct ScriptRunnerPass: Sendable {
         for (key, request) in history.requests where request.hasEnded(now) {
             if try !results.contains(runId: request.identity.runId) {
                 try results.save(
-                    request.identity.result(outcome: V.outcomeNotStarted),
+                    request.identity.result(outcome: Vocabulary.outcomeNotStarted),
                     isRecurring: request.identity.isRecurring, now: now
                 )
             }
@@ -137,7 +139,8 @@ struct ScriptRunnerPass: Sendable {
     // MARK: - One script
 
     private func start(
-        _ entry: ScriptWorkEntryV1, _ payload: ScriptWorkPayloadV1, _ planned: ScriptRunnerHistory
+        _ entry: ScriptWorkEntryV1, _ payload: ScriptWorkPayloadV1, _ planned: ScriptRunnerHistory,
+        as user: ScriptRunnerUser?
     ) throws {
         let startedAt = configuration.nowMilliseconds()
         guard startedAt <= entry.notAfter, startedAt < payload.expiresAt else { return }
@@ -154,11 +157,12 @@ struct ScriptRunnerPass: Sendable {
         // The start is on disk before anything runs. A failure here means the script does not run.
         try state.save(history, as: ScriptRunnerPaths.history)
 
-        var run = ScriptRunnerRun(configuration: configuration, runs: runs, entry: entry, identity: identity)
-            .execute { process in
-                history.running?.process = process
-                try state.save(history, as: ScriptRunnerPaths.history)
-            }
+        var run = ScriptRunnerRun(
+            configuration: configuration, runs: runs, entry: entry, identity: identity, user: user
+        ).execute { process in
+            history.running?.process = process
+            try state.save(history, as: ScriptRunnerPaths.history)
+        }
         run.startedAt = startedAt
         let finishedAt = max(configuration.nowMilliseconds(), startedAt)
         run.finishedAt = finishedAt

@@ -6,7 +6,7 @@ import Testing
 
 @testable import BrewMDMScriptRunner
 
-private typealias V = ScriptWorkVocabularyV1
+private typealias Vocabulary = ScriptWorkVocabularyV1
 
 @Suite("script runner trust")
 struct ScriptRunnerTrustTests {
@@ -15,8 +15,8 @@ struct ScriptRunnerTrustTests {
         let mac = try ScriptRunnerFixture()
         let server = FixtureServer()
         mac.trust(server)
-        #expect(try await mac.pass().trustState == V.trustStateReady)
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
         #expect(mac.requests.withLock { $0 } == [server.address])
     }
 
@@ -25,18 +25,18 @@ struct ScriptRunnerTrustTests {
         let mac = try ScriptRunnerFixture()
         mac.managedAddress.withLock { $0 = "https://mdm.example.test" }
         mac.served.withLock { $0 = FixtureServer(address: "https://other.example.test").root }
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(!FileManager.default.fileExists(atPath: mac.stateDirectory + "/trust.v1.json"))
     }
 
     @Test("with no address there is no trust, and a record outlives its address")
     func missingAddress() async throws {
         let mac = try ScriptRunnerFixture()
-        #expect(try await mac.pass().trustState == V.trustStateServerAddressMissing)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerAddressMissing)
         mac.trust(FixtureServer())
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
         mac.managedAddress.withLock { $0 = nil }
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
     @Test("another address makes a new record and a new history")
@@ -55,7 +55,7 @@ struct ScriptRunnerTrustTests {
         try await mac.pass()
         #expect(try mac.history().issuedAtFloor == mac.now)
         try mac.deliver(mac.document(from: first, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
     }
 
     @Test("the same address with another key is refused and never pinned again")
@@ -68,8 +68,8 @@ struct ScriptRunnerTrustTests {
         mac.trust(other)
         try mac.deliver(mac.document(from: other, issuedAt: mac.now + 1_000))
         let status = try await mac.pass()
-        #expect(status.trustState == V.trustStateServerNotTrusted)
-        #expect(status.lastRefusal == V.refusalSignatureInvalid)
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalSignatureInvalid)
         #expect(mac.requests.withLock { $0.count } == 1)
     }
 
@@ -85,7 +85,7 @@ struct ScriptRunnerTrustTests {
             }
             try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
             let status = try await mac.pass()
-            #expect(status.trustState == V.trustStateReady)
+            #expect(status.trustState == Vocabulary.trustStateReady)
             #expect(status.lastRefusal == nil)
             #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
             #expect(mac.requests.withLock { $0.isEmpty })
@@ -103,11 +103,11 @@ struct ScriptRunnerTrustTests {
 
         mac.managedPin.withLock { $0 = .pin(new.root) }
         try mac.deliver(mac.document(from: old, issuedAt: mac.now + 2_000))
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(try mac.history().issuedAtFloor == mac.now + 1_000)
 
         try mac.deliver(mac.document(from: new, issuedAt: mac.now + 2_000))
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
     @Test("the history survives a key change for the same instance, and not one for another")
@@ -153,7 +153,7 @@ struct ScriptRunnerTrustTests {
         mac.managedPin.withLock { $0 = .pin(third.root) }
         try mac.deliver(mac.document(from: third, issuedAt: mac.now + 1_000))
         let status = try await mac.pass()
-        #expect(status.trustState == V.trustStateReady)
+        #expect(status.trustState == Vocabulary.trustStateReady)
         #expect(status.lastRefusal == nil)
     }
 
@@ -167,7 +167,7 @@ struct ScriptRunnerTrustTests {
         mac.managedPin.withLock { $0 = .absent }
         mac.trust(server.rotated())
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
         #expect(mac.requests.withLock { $0.isEmpty })
     }
 
@@ -193,8 +193,8 @@ struct ScriptRunnerTrustTests {
         mac.managedPin.withLock { $0 = ScriptRunnerPin.classify(value, forced: true) }
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
         let status = try await mac.pass()
-        #expect(status.trustState == V.trustStateServerNotTrusted)
-        #expect(status.lastRefusal == V.refusalMalformed)
+        #expect(status.trustState == Vocabulary.trustStateServerNotTrusted)
+        #expect(status.lastRefusal == Vocabulary.refusalMalformed)
         #expect(try mac.history().issuedAtFloor == ScriptRunnerFixture.start)
     }
 
@@ -211,7 +211,7 @@ struct ScriptRunnerTrustTests {
         mac.managedPin.withLock { $0 = .pin(server.root) }
         try mac.place(JSONSerialization.data(withJSONObject: other.pin), at: mac.path + "/policy-trust.v1.json")
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
     @Test("a recovery file that others could have written is refused", arguments: [0o666, 0o664, 0o600])
@@ -220,7 +220,7 @@ struct ScriptRunnerTrustTests {
         try mac.place(
             JSONSerialization.data(withJSONObject: FixtureServer().pin), at: mac.path + "/policy-trust.v1.json", mode: mode
         )
-        #expect(try await mac.pass().lastRefusal == V.refusalMalformed)
+        #expect(try await mac.pass().lastRefusal == Vocabulary.refusalMalformed)
     }
 
     @Test("a recovery file owned by another account is refused")
@@ -244,7 +244,7 @@ struct ScriptRunnerTrustTests {
             try mac.place(ScriptRunnerState.encode(ScriptRunnerTrustRecord(root: forger.root)), at: mac.path + "/" + name)
         }
         try mac.deliver(mac.document(from: forger, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().lastRefusal == V.refusalSignatureInvalid)
+        #expect(try await mac.pass().lastRefusal == Vocabulary.refusalSignatureInvalid)
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
         #expect(try await mac.pass().lastRefusal == nil)
     }
@@ -258,9 +258,9 @@ struct ScriptRunnerTrustTests {
         try await mac.pass()
         try mac.place(ScriptRunnerState.encode(new.root), at: mac.path + "/policy-trust-transition.v2.json")
         try mac.deliver(mac.document(from: new, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         try mac.deliver(mac.document(from: old, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
     @Test("forgetting the server starts a new history and keeps results")
@@ -279,10 +279,10 @@ struct ScriptRunnerTrustTests {
         let rebuilt = FixtureServer(epoch: old.epoch)
         mac.trust(rebuilt)
         mac.advance(milliseconds: 5_000)
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(try mac.history().issuedAtFloor == mac.now)
         try mac.deliver(mac.document(from: rebuilt, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().trustState == V.trustStateReady)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
     @Test("a record from a newer version stops work", arguments: ["trust.v1.json", "history.v1.json"])
@@ -294,7 +294,7 @@ struct ScriptRunnerTrustTests {
         let path = mac.stateDirectory + "/" + name
         try mac.place(Data("{\"schemaVersion\":2}".utf8), at: path)
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
-        #expect(try await mac.pass().lastRefusal == V.refusalStateVersionUnknown)
+        #expect(try await mac.pass().lastRefusal == Vocabulary.refusalStateVersionUnknown)
         #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("{\"schemaVersion\":2}".utf8))
     }
 
@@ -304,7 +304,7 @@ struct ScriptRunnerTrustTests {
         mac.trust(FixtureServer())
         try await mac.pass()
         try mac.place(Data("{".utf8), at: mac.stateDirectory + "/trust.v1.json")
-        #expect(try await mac.pass().trustState == V.trustStateServerNotTrusted)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(mac.requests.withLock { $0.count } == 1)
     }
 }

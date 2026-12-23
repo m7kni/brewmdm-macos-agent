@@ -9,8 +9,9 @@ struct ScriptRunnerChild {
     let standardOutputRead: Int32
     let standardErrorRead: Int32
 
+    /// The input is empty unless the caller names an open file.
     static func startSuspended(
-        _ command: [String], environment: [String: String], workingDirectory: String
+        _ command: [String], environment: [String: String], workingDirectory: String, standardInput: Int32? = nil
     ) throws -> ScriptRunnerChild {
         var pipes: [Int32] = [-1, -1, -1, -1]
         var started = false
@@ -47,7 +48,8 @@ struct ScriptRunnerChild {
             | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) | Int16(POSIX_SPAWN_SETSIGDEF) | Int16(POSIX_SPAWN_SETSIGMASK)
         // Every descriptor that is not named here is closed in the child.
         guard posix_spawn_file_actions_addchdir(&actions, workingDirectory) == 0,
-              posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+              (standardInput.map { posix_spawn_file_actions_adddup2(&actions, $0, STDIN_FILENO) }
+                  ?? posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)) == 0,
               posix_spawn_file_actions_adddup2(&actions, pipes[1], STDOUT_FILENO) == 0,
               posix_spawn_file_actions_adddup2(&actions, pipes[3], STDERR_FILENO) == 0,
               posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,

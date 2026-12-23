@@ -169,7 +169,11 @@ struct ScriptRunnerPlan: Sendable {
         waiting = blocked.map {
             ScriptWorkWaitingV1(entryId: $0.entryId, reason: ScriptWorkVocabularyV1.waitingReasonNoSignedInUser)
         }
-        next = ready.min { Self.rank($0, history) < Self.rank($1, history) }
+        // Requests first, the one that ends soonest leading. Then the oldest last start, and a
+        // script that never ran before any that did.
+        let requests = ready.filter { !$0.isAssignment }
+        next = requests.min { ($0.notAfter, $0.entryId) < ($1.notAfter, $1.entryId) }
+            ?? ready.min { (Self.lastStart($0, history), $0.entryId) < (Self.lastStart($1, history), $1.entryId) }
     }
 
     private static func isDue(_ entry: ScriptWorkEntryV1, _ history: ScriptRunnerHistory, _ now: UInt64) -> Bool {
@@ -182,13 +186,7 @@ struct ScriptRunnerPlan: Sendable {
         return now - last >= interval * 1_000
     }
 
-    /// Requests first, the one that ends soonest leading. Then the oldest last start, and a script
-    /// that never ran before any that did.
-    private static func rank(
-        _ entry: ScriptWorkEntryV1, _ history: ScriptRunnerHistory
-    ) -> (Int, UInt64, String) {
-        entry.isAssignment
-            ? (1, history.starts[entry.historyKey]?.startedAt ?? 0, entry.entryId)
-            : (0, entry.notAfter, entry.entryId)
+    private static func lastStart(_ entry: ScriptWorkEntryV1, _ history: ScriptRunnerHistory) -> UInt64 {
+        history.starts[entry.historyKey]?.startedAt ?? 0
     }
 }

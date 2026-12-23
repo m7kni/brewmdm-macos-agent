@@ -215,7 +215,7 @@ private final class CourierServer: ScriptWorkTransport {
   }
 
   func scriptRun(_ body: Data, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse {
-    log.withLock { $0.runs.append(String(decoding: body, as: UTF8.self)) }
+    log.withLock { $0.runs.append(String(bytes: body, encoding: .utf8) ?? "") }
     return try response(answers.withLock { $0.runs.isEmpty ? 200 : $0.runs.removeFirst() })
   }
 

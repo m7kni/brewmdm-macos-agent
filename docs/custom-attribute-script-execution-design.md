@@ -41,6 +41,9 @@ above describes the whole runtime.
   connection to the managed server address. It never takes one from the daemon.
 - It runs only `/bin/zsh`, `/bin/bash` and the Command Line Tools `python3`, and only while root
   alone can change them. It runs no Homebrew command.
+- A script runs as root, or as the person whose session is on the screen when an administrator
+  chooses that. The job joins that session, gives root up and checks that it cannot get it back
+  before the script starts. Such a script waits while nobody is signed in.
 - It writes each start to disk before the script runs, so a crash can lose a result but cannot
   repeat a script.
 - While the server offers signed script work, the daemon runs no script from the policy. A server

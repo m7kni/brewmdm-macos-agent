@@ -13,6 +13,10 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     /// Come before the script's path. The script's text is never an argument.
     let arguments: [String]
 
+    func command(script: String) -> [String] {
+        [path] + arguments + [script]
+    }
+
     /// Nil when this Mac cannot run such a script safely.
     static func find(_ name: String, shellStartupFile: String, owner: ScriptRunnerOwner) -> Self? {
         let interpreter: ScriptRunnerInterpreter

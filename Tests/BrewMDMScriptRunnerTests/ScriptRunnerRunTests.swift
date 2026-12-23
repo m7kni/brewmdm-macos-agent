@@ -6,7 +6,7 @@ import Testing
 
 @testable import BrewMDMScriptRunner
 
-private typealias V = ScriptWorkVocabularyV1
+private typealias Vocabulary = ScriptWorkVocabularyV1
 
 /// Real scripts, run by the job's own pass as the test's user.
 @Suite("script runner runs")
@@ -22,7 +22,7 @@ struct ScriptRunnerRunTests {
         #expect(mac.text("ran") == nil)
 
         // The control: the same entry, signed by the server.
-        #expect(try await mac.run(entry, from: server).map(\.outcome) == [V.outcomeExited])
+        #expect(try await mac.run(entry, from: server).map(\.outcome) == [Vocabulary.outcomeExited])
         #expect(mac.text("ran") != nil)
     }
 
@@ -37,7 +37,9 @@ struct ScriptRunnerRunTests {
         #expect(run.instanceId == server.instanceID)
         #expect(run.issuedAt == mac.now)
         #expect(run.startedAt == mac.now)
-        #expect((run.entryId, run.scriptId, run.revision) == (entry.entryId, entry.scriptId, 1))
+        #expect(run.entryId == entry.entryId)
+        #expect(run.scriptId == entry.scriptId)
+        #expect(run.revision == 1)
         #expect(!run.mayStillBeRunning)
     }
 
@@ -94,7 +96,7 @@ struct ScriptRunnerRunTests {
         let other = mac.entry(script: Self.otherScript, interval: 300)
         let request = mac.entry(request: Self.request)
         let payload = try mac.payload([long, other, request], from: server)
-        let intake = ScriptRunnerIntake(trustState: V.trustStateReady, payload: payload)
+        let intake = ScriptRunnerIntake(trustState: Vocabulary.trustStateReady, payload: payload)
         var history = ScriptRunnerHistory(instanceId: server.instanceID, nowMilliseconds: mac.now)
         func next(at now: UInt64) -> String? {
             let entry = ScriptRunnerPlan(intake, history: history, now: now, someoneIsSignedIn: false).next
@@ -109,17 +111,17 @@ struct ScriptRunnerRunTests {
     @Test("a request that could not start in time is reported once and never runs")
     func expiredWaitIsReported() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
-        let entry = mac.entry(request: Self.request, runAs: V.runAsSignedInUser, notAfter: mac.now + 60_000)
+        let entry = mac.entry(request: Self.request, runAs: Vocabulary.runAsSignedInUser, notAfter: mac.now + 60_000)
         #expect(try await mac.run(entry, from: server).isEmpty)
         #expect(try mac.status().waiting == [
-            ScriptWorkWaitingV1(entryId: entry.entryId, reason: V.waitingReasonNoSignedInUser),
+            ScriptWorkWaitingV1(entryId: entry.entryId, reason: Vocabulary.waitingReasonNoSignedInUser),
         ])
         mac.advance(milliseconds: 60_000)
         try await mac.pass()
         try await mac.pass()
         let run = try #require(try mac.results().first)
         #expect(try mac.results().count == 1)
-        #expect(run.outcome == V.outcomeNotStarted)
+        #expect(run.outcome == Vocabulary.outcomeNotStarted)
         #expect(run.startedAt == nil)
         #expect(try mac.status().waiting.isEmpty)
     }
@@ -130,7 +132,7 @@ struct ScriptRunnerRunTests {
         let day = ScriptWorkLimitsV1.lifetimeMilliseconds
         func waiting() -> ScriptWorkEntryV1 {
             // `run` moves the clock on by a second before it signs.
-            mac.entry(request: Self.request, runAs: V.runAsSignedInUser, notAfter: mac.now + 1_000 + day)
+            mac.entry(request: Self.request, runAs: Vocabulary.runAsSignedInUser, notAfter: mac.now + 1_000 + day)
         }
         try await mac.run(waiting(), from: server)
         mac.advance(milliseconds: 2 * day)
@@ -158,7 +160,7 @@ struct ScriptRunnerRunTests {
         #expect(ScriptRunnerInterpreter.belongsToRoot("/bin/bash"))
 
         let found = ScriptRunnerInterpreter.find(
-            V.interpreterPython3, shellStartupFile: mac.path + "/zshenv", owner: ScriptRunnerFixture.owner
+            Vocabulary.interpreterPython3, shellStartupFile: mac.path + "/zshenv", owner: ScriptRunnerFixture.owner
         )
         #expect(found == nil || found?.path == "/Library/Developer/CommandLineTools/usr/bin/python3")
     }
@@ -179,12 +181,12 @@ struct ScriptRunnerRunTests {
             #expect(symlink(mac.path + "/real", startup) == 0)
         }
         let zsh = try await mac.run(mac.entry(body: "print -r -- $PATH", interpreter: "zsh"), from: server)
-        #expect(zsh.map(\.outcome) == [runs ? V.outcomeExited : V.outcomeInterpreterUnavailable])
+        #expect(zsh.map(\.outcome) == [runs ? Vocabulary.outcomeExited : Vocabulary.outcomeInterpreterUnavailable])
         if runs { #expect(zsh.first?.stdout == "/usr/bin:/bin:/usr/sbin:/sbin\n") }
 
         // The file is zsh's alone, so bash runs in every case.
         let bash = try await mac.run(mac.entry(script: Self.otherScript), from: server)
-        #expect(bash.last?.outcome == V.outcomeExited)
+        #expect(bash.last?.outcome == Vocabulary.outcomeExited)
     }
 
     @Test("a script's data arrives unchanged and never becomes part of its text")
@@ -223,13 +225,13 @@ struct ScriptRunnerRunTests {
     func attributeValueIsTyped(body: String, value: ManagedScriptAttributeValueV1?) async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         var entry = mac.entry(body: body, interval: 900)
-        entry.purpose = V.purposeAttribute
+        entry.purpose = Vocabulary.purposeAttribute
         entry.attribute = ScriptWorkAttributeV1(
-            definitionId: "40000000-0000-4000-8000-000000000001", valueType: V.valueTypeInteger
+            definitionId: "40000000-0000-4000-8000-000000000001", valueType: Vocabulary.valueTypeInteger
         )
         let attribute = try #require(try await mac.run(entry, from: server).first?.attribute)
         #expect(attribute.value == value)
-        #expect(attribute.unavailableReason == (value == nil ? V.unavailableReasonUnparseable : nil))
+        #expect(attribute.unavailableReason == (value == nil ? Vocabulary.unavailableReasonUnparseable : nil))
     }
 
     // MARK: - Files
@@ -301,7 +303,7 @@ struct ScriptRunnerRunTests {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         let body = "trap \"touch '\(mac.path)/asked'; exit 0\" TERM; while :; do sleep 0.1; done"
         let run = try #require(try await mac.run(mac.entry(body: body, timeoutMilliseconds: 2_000), from: server).first)
-        #expect(run.outcome == V.outcomeTimedOut)
+        #expect(run.outcome == Vocabulary.outcomeTimedOut)
         #expect(!run.mayStillBeRunning)
         #expect(mac.text("asked") != nil)
     }
@@ -315,7 +317,7 @@ struct ScriptRunnerRunTests {
         while :; do sleep 0.1; done
         """
         let run = try #require(try await mac.run(mac.entry(body: body, timeoutMilliseconds: 2_000), from: server).first)
-        #expect(run.outcome == V.outcomeTimedOut)
+        #expect(run.outcome == Vocabulary.outcomeTimedOut)
         #expect(!run.mayStillBeRunning)
         try expectGone("child", mac)
     }
@@ -340,7 +342,7 @@ struct ScriptRunnerRunTests {
         var configuration = mac.configuration()
         configuration.shouldStop = { access(started, F_OK) == 0 }
         try await mac.pass(configuration)
-        #expect(try mac.results().map(\.outcome) == [V.outcomeInterrupted])
+        #expect(try mac.results().map(\.outcome) == [Vocabulary.outcomeInterrupted])
         #expect(try mac.history().running == nil)
     }
 
@@ -374,7 +376,6 @@ struct ScriptRunnerRunTests {
 struct ScriptRunnerCrashTests {
     private struct Leftover {
         let mac: ScriptRunnerFixture
-        let entry: ScriptWorkEntryV1
         let runId: String
     }
 
@@ -401,11 +402,11 @@ struct ScriptRunnerCrashTests {
         try pass.state.save(history, as: ScriptRunnerPaths.history)
         _ = try pass.runs.newChild(runId, owner: ScriptRunnerFixture.owner, mode: 0o700)
         if resultIsWritten {
-            var run = identity.result(outcome: V.outcomeExited, startedAt: mac.now, finishedAt: mac.now)
+            var run = identity.result(outcome: Vocabulary.outcomeExited, startedAt: mac.now, finishedAt: mac.now)
             run.exitCode = 0
             try pass.results.save(run, isRecurring: false, now: mac.now)
         }
-        return Leftover(mac: mac, entry: entry, runId: runId)
+        return Leftover(mac: mac, runId: runId)
     }
 
     /// The next start of the job must report the run once and never repeat it.
@@ -437,7 +438,7 @@ struct ScriptRunnerCrashTests {
     @Test("a crash before the process was known is reported, and the script does not run again")
     func crashAfterTheFirstWrite() async throws {
         let run = try await recovered(crashed(process: nil))
-        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(run.outcome == Vocabulary.outcomeInterrupted)
         #expect(run.mayStillBeRunning)
     }
 
@@ -445,7 +446,7 @@ struct ScriptRunnerCrashTests {
     func crashAfterTheSecondWrite() async throws {
         let (child, identifier) = try script()
         let run = try await recovered(crashed(process: identifier))
-        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(run.outcome == Vocabulary.outcomeInterrupted)
         #expect(!run.mayStillBeRunning)
         #expect(!isRunning(child))
     }
@@ -469,7 +470,7 @@ struct ScriptRunnerCrashTests {
         let leftover = try await crashed(process: identifier)
         leftover.mac.bootSession.withLock { $0 = "the next start" }
         let run = try await recovered(leftover)
-        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(run.outcome == Vocabulary.outcomeInterrupted)
         #expect(!run.mayStillBeRunning)
         #expect(isRunning(child))
     }
@@ -477,7 +478,7 @@ struct ScriptRunnerCrashTests {
     @Test("a result that was already written stands")
     func writtenResultStands() async throws {
         let run = try await recovered(crashed(process: nil, resultIsWritten: true))
-        #expect(run.outcome == V.outcomeExited)
+        #expect(run.outcome == Vocabulary.outcomeExited)
     }
 }
 
@@ -487,6 +488,6 @@ extension ScriptRunnerFixture {
         let entry = self.entry()
         return ScriptRunnerRunIdentity(
             runId: UUID().uuidString.lowercased(), entry: entry, payload: try payload([entry], from: server)
-        ).result(outcome: V.outcomeNotStarted)
+        ).result(outcome: Vocabulary.outcomeNotStarted)
     }
 }

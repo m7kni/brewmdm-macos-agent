@@ -19,7 +19,7 @@ struct ScriptRunnerIntake: Sendable {
 /// Reads and checks signed work. It starts nothing. The file belongs to the service account, so
 /// its contents count only as far as the server's signature covers them.
 struct ScriptRunnerIntakeReader: Sendable {
-    private typealias V = ScriptWorkVocabularyV1
+    private typealias Vocabulary = ScriptWorkVocabularyV1
 
     let configuration: ScriptRunnerConfiguration
     let state: ScriptRunnerState
@@ -34,7 +34,7 @@ struct ScriptRunnerIntakeReader: Sendable {
         var history: ScriptRunnerHistory
         switch state.load(ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion) {
         case .unknownVersion:
-            return .refused(state: V.trustStateReady, refusal: V.refusalStateVersionUnknown)
+            return .refused(state: Vocabulary.trustStateReady, refusal: Vocabulary.refusalStateVersionUnknown)
         case .value(let stored) where stored.instanceId == root.instanceId:
             history = stored
         case .value, .absent, .unreadable:
@@ -44,13 +44,13 @@ struct ScriptRunnerIntakeReader: Sendable {
             try state.save(history, as: ScriptRunnerPaths.history)
         }
 
-        var intake = ScriptRunnerIntake(trustState: V.trustStateReady, history: history)
+        var intake = ScriptRunnerIntake(trustState: Vocabulary.trustStateReady, history: history)
         guard let key = try? await configuration.devicePublicKey(),
               let device = try? ScriptWorkProtocolV1.deviceKeySHA256(
                   publicKey: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(key)
               )
         else {
-            intake.trustState = V.trustStateIdentityUnavailable
+            intake.trustState = Vocabulary.trustStateIdentityUnavailable
             return intake
         }
 
@@ -62,7 +62,7 @@ struct ScriptRunnerIntakeReader: Sendable {
             ) else { return intake }
             document = data
         } catch {
-            intake.lastRefusal = V.refusalFileUnsafe
+            intake.lastRefusal = Vocabulary.refusalFileUnsafe
             return intake
         }
 
@@ -80,7 +80,7 @@ struct ScriptRunnerIntakeReader: Sendable {
             )
             let digest = try Self.payloadDigest(document)
             guard history.admits(issuedAt: payload.issuedAt, digest: digest) else {
-                throw ScriptWorkRefusalV1(code: V.refusalOlderThanAccepted)
+                throw ScriptWorkRefusalV1(code: Vocabulary.refusalOlderThanAccepted)
             }
             if history.issuedAtFloor != payload.issuedAt || history.payloadDigest != digest {
                 history.issuedAtFloor = payload.issuedAt
@@ -91,8 +91,8 @@ struct ScriptRunnerIntakeReader: Sendable {
             intake.payload = payload
         } catch let refusal as ScriptWorkRefusalV1 {
             intake.lastRefusal = refusal.code
-            if refusal.code == V.refusalSignatureInvalid || refusal.code == V.refusalWrongServer {
-                intake.trustState = V.trustStateServerNotTrusted
+            if refusal.code == Vocabulary.refusalSignatureInvalid || refusal.code == Vocabulary.refusalWrongServer {
+                intake.trustState = Vocabulary.trustStateServerNotTrusted
             }
         }
         return intake

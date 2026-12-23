@@ -41,6 +41,8 @@ enum ScriptRunnerMain {
                     return EX_SOFTWARE
                 }
                 try pass.resetTrust()
+            case let words where words.count == 3 && words[0] == ScriptRunnerUserMode.argument:
+                return ScriptRunnerUserMode(configuration: configuration).run(runId: words[1], userID: words[2])
             default:
                 return EX_USAGE
             }

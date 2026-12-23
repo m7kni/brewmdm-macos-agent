@@ -49,6 +49,10 @@ struct ScriptRunnerConfiguration: Sendable {
     var devicePublicKey: @Sendable () async throws -> Data
     var nowMilliseconds: @Sendable () -> UInt64
     var shellStartupFile: String
+    /// The person at the screen, or nil when nobody is.
+    var signedInUser: @Sendable () -> ScriptRunnerUser?
+    /// Starts the second half of a run as this user. Nothing but these two values is on it.
+    var userCommand: @Sendable (uid_t, String) -> [String]
     /// Changes with every start of the Mac, so an old process id is not mistaken for a new one.
     var bootSession: String
     /// True once launchd asked this job to stop.
@@ -75,6 +79,8 @@ struct ScriptRunnerConfiguration: Sendable {
                 return milliseconds > 0 ? UInt64(milliseconds) : 0
             },
             shellStartupFile: ScriptRunnerInterpreter.shellStartupFile,
+            signedInUser: { ScriptRunnerUser.onScreen() },
+            userCommand: { ScriptRunnerUserMode.command(userID: $0, runId: $1) },
             bootSession: bootSession,
             shouldStop: shouldStop
         )

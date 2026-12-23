@@ -124,7 +124,7 @@ enum ScriptRunnerTrustAnswer: Equatable, Sendable {
 /// over TLS when there is no record or the address changed, and never replaces a key that stands.
 /// Nothing here reads a file that the service account can write.
 struct ScriptRunnerTrust: Sendable {
-    private typealias V = ScriptWorkVocabularyV1
+    private typealias Vocabulary = ScriptWorkVocabularyV1
 
     let configuration: ScriptRunnerConfiguration
     let state: ScriptRunnerState
@@ -136,7 +136,7 @@ struct ScriptRunnerTrust: Sendable {
         case .absent:
             stored = nil
         case .unknownVersion:
-            return .refused(state: V.trustStateServerNotTrusted, refusal: V.refusalStateVersionUnknown)
+            return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalStateVersionUnknown)
         case .unreadable:
             stored = nil
             recordIsUsable = false
@@ -147,7 +147,7 @@ struct ScriptRunnerTrust: Sendable {
 
         switch pin() {
         case .malformed:
-            return .refused(state: V.trustStateServerNotTrusted, refusal: V.refusalMalformed)
+            return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalMalformed)
         case .pin(let root):
             // The history belongs to the instance, so it stays when only the key changes.
             if stored != root { try save(root) }
@@ -158,17 +158,17 @@ struct ScriptRunnerTrust: Sendable {
 
         // A damaged record is not a missing one: the network must not replace it.
         guard recordIsUsable else {
-            return .refused(state: V.trustStateServerNotTrusted, refusal: V.refusalMalformed)
+            return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: Vocabulary.refusalMalformed)
         }
         let address = ScriptRunnerServerAddress.configured(configuration)
         if let stored, address == nil || address == stored.origin { return .trusted(stored) }
         guard let address else {
-            return .refused(state: V.trustStateServerAddressMissing, refusal: nil)
+            return .refused(state: Vocabulary.trustStateServerAddressMissing, refusal: nil)
         }
         guard let answer = try? await configuration.fetchPolicyRoot(address),
               let root = try? ScriptWorkProtocolV1.decodePolicyRoot(answer),
               root.origin == address
-        else { return .refused(state: V.trustStateServerNotTrusted, refusal: nil) }
+        else { return .refused(state: Vocabulary.trustStateServerNotTrusted, refusal: nil) }
         // The history goes first. A crash between the two then asks the server again.
         try state.remove(ScriptRunnerPaths.history)
         try save(root)

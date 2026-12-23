@@ -61,6 +61,7 @@ final class ScriptRunnerFixture: Sendable {
     let managedAddress = Mutex<String?>(nil)
     let deviceKeyIsAvailable = Mutex(true)
     let bootSession = Mutex("this start")
+    let signedInUser = Mutex<ScriptRunnerUser?>(nil)
 
     init() throws {
         // The runner refuses a path with a symbolic link in it, and the temporary directory has one.
@@ -101,6 +102,16 @@ final class ScriptRunnerFixture: Sendable {
             },
             nowMilliseconds: { [self] in clock.withLock { $0 } },
             shellStartupFile: path + "/zshenv",
+            signedInUser: { [self] in signedInUser.withLock { $0 } },
+            // Only root can join a session and change user, so this records what it was given.
+            userCommand: { [path = self.path] userID, runId in
+                let record = """
+                cd "$1" || exit 1
+                cat > start && chmod 600 start && ps -o command= -p $$ > command
+                cd "state/runs/$3" && stat -f '%N %Lp %g' . tmp script start > "$1/files"
+                """
+                return ["/bin/bash", "-c", record, "record", path, String(userID), runId]
+            },
             bootSession: bootSession.withLock { $0 },
             shouldStop: { false }
         )

@@ -116,6 +116,11 @@ final class ScriptRunnerDirectory: Sendable {
         return try child(name, owner: owner, mode: mode)
     }
 
+    /// Changes the open directory itself, so no name can be swapped underneath.
+    func give(to owner: ScriptRunnerOwner) throws {
+        guard fchown(descriptor, owner.userID, owner.groupID) == 0 else { throw ScriptRunnerFileError.unavailable }
+    }
+
     /// A directory of the right owner that nobody else could write to is safe to keep. Its group
     /// and mode are set again, because a crash can come between creating it and setting them.
     private static func adopt(

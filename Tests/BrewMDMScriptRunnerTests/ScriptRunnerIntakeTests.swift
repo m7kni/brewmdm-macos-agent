@@ -7,7 +7,7 @@ import Testing
 
 @testable import BrewMDMScriptRunner
 
-private typealias V = ScriptWorkVocabularyV1
+private typealias Vocabulary = ScriptWorkVocabularyV1
 
 @Suite("script runner signed work")
 struct ScriptRunnerIntakeTests {
@@ -31,7 +31,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(mac.document([mac.entry()], from: FixtureServer(epoch: server.epoch)))
         let forged = try await intake(mac)
         #expect(forged.payload == nil)
-        #expect(forged.lastRefusal == V.refusalSignatureInvalid)
+        #expect(forged.lastRefusal == Vocabulary.refusalSignatureInvalid)
 
         // The control: the same entry, signed by the server.
         try mac.deliver(mac.document([mac.entry()], from: server))
@@ -51,7 +51,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(old)
         let replayed = try await intake(mac)
         #expect(replayed.payload == nil)
-        #expect(replayed.lastRefusal == V.refusalOlderThanAccepted)
+        #expect(replayed.lastRefusal == Vocabulary.refusalOlderThanAccepted)
     }
 
     @Test("other content with the newest issue time is refused")
@@ -60,7 +60,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(mac.document(from: server))
         #expect(try await intake(mac).payload != nil)
         try mac.deliver(mac.document([mac.entry()], from: server))
-        #expect(try await intake(mac).lastRefusal == V.refusalOlderThanAccepted)
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalOlderThanAccepted)
     }
 
     @Test("a new history refuses work from before it, whatever the state it lost", arguments: ["gone", "damaged"])
@@ -75,7 +75,7 @@ struct ScriptRunnerIntakeTests {
         } else {
             try mac.place(Data("[]".utf8), at: history)
         }
-        #expect(try await intake(mac).lastRefusal == V.refusalOlderThanAccepted)
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalOlderThanAccepted)
         #expect(try mac.history().issuedAtFloor == mac.now)
     }
 
@@ -85,7 +85,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(mac.document([mac.entry()], from: server, deviceKey: P256.Signing.PrivateKey()))
         let refused = try await intake(mac)
         #expect(refused.payload == nil)
-        #expect(refused.lastRefusal == V.refusalWrongDevice)
+        #expect(refused.lastRefusal == Vocabulary.refusalWrongDevice)
     }
 
     @Test("work that is held back ends after its day")
@@ -96,7 +96,7 @@ struct ScriptRunnerIntakeTests {
         mac.advance(milliseconds: ScriptWorkLimitsV1.lifetimeMilliseconds)
         let refused = try await intake(mac)
         #expect(refused.payload == nil)
-        #expect(refused.lastRefusal == V.refusalExpired)
+        #expect(refused.lastRefusal == Vocabulary.refusalExpired)
     }
 
     @Test("an unsafe work file is not read", arguments: ["link", "linked parent", "hard link", "pipe", "directory", "owner", "size"])
@@ -124,7 +124,7 @@ struct ScriptRunnerIntakeTests {
             try mac.deliver(Data(repeating: 0x20, count: Int(ScriptWorkLimitsV1.envelopeBytes) + 1))
         }
         let status = try await mac.pass(configuration)
-        #expect(status.lastRefusal == V.refusalFileUnsafe)
+        #expect(status.lastRefusal == Vocabulary.refusalFileUnsafe)
         #expect(try mac.history().payloadDigest == nil)
 
         // The control: the same bytes in a plain file.
@@ -142,7 +142,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(Data("swapped".utf8))
         #expect(accepted.payload?.entries.count == 1)
         #expect(try mac.history().issuedAtFloor == mac.now)
-        #expect(try await intake(mac).lastRefusal == V.refusalMalformed)
+        #expect(try await intake(mac).lastRefusal == Vocabulary.refusalMalformed)
     }
 
     @Test("without the helper's answer no work is accepted")
@@ -151,7 +151,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(mac.document([mac.entry()], from: server))
         mac.deviceKeyIsAvailable.withLock { $0 = false }
         #expect(try await intake(mac).payload == nil)
-        #expect(try await mac.pass().trustState == V.trustStateIdentityUnavailable)
+        #expect(try await mac.pass().trustState == Vocabulary.trustStateIdentityUnavailable)
     }
 
     @Test("a clock behind the newest work is reported and nothing is due")
@@ -162,7 +162,7 @@ struct ScriptRunnerIntakeTests {
         mac.clock.withLock { $0 -= ScriptWorkLimitsV1.futureSkewMilliseconds + 1 }
         let status = try await mac.pass()
         #expect(status.waiting == [
-            ScriptWorkWaitingV1(entryId: mac.entry().entryId, reason: V.waitingReasonClockBehind),
+            ScriptWorkWaitingV1(entryId: mac.entry().entryId, reason: Vocabulary.waitingReasonClockBehind),
         ])
         #expect(status.lastRefusal == nil)
     }

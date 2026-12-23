@@ -1,0 +1,144 @@
+import BrewMDMManagedScript
+import Darwin
+import Foundation
+import os
+import SystemConfiguration
+
+/// The person whose session is on the screen.
+struct ScriptRunnerUser: Equatable, Sendable {
+    /// macOS keeps lower numbers for its own accounts, such as the one Setup Assistant uses.
+    static let lowestUserID: uid_t = 500
+
+    let userID: uid_t
+    let groupID: gid_t
+    let name: String
+    let home: String
+
+    var owner: ScriptRunnerOwner { ScriptRunnerOwner(userID: userID, groupID: groupID) }
+
+    /// Nil at the login window and in Setup Assistant. A locked screen still belongs to someone.
+    static func onScreen() -> ScriptRunnerUser? {
+        var userID: uid_t = 0
+        guard let name = SCDynamicStoreCopyConsoleUser(nil, &userID, nil) as String?, name != "loginwindow" else {
+            return nil
+        }
+        return account(userID)
+    }
+
+    static func account(_ userID: uid_t) -> ScriptRunnerUser? {
+        guard userID >= lowestUserID, let user = getpwuid(userID), user.pointee.pw_uid == userID,
+              user.pointee.pw_gid != 0
+        else { return nil }
+        return ScriptRunnerUser(
+            userID: userID, groupID: user.pointee.pw_gid,
+            name: String(cString: user.pointee.pw_name), home: String(cString: user.pointee.pw_dir)
+        )
+    }
+}
+
+/// What the runner hands to its second half, which starts a script as the signed-in user. It goes
+/// through a file that only root can open, because everyone can read a command line.
+struct ScriptRunnerUserStart: Codable, Equatable, Sendable {
+    /// A local guard, not a protocol bound.
+    static let maximumBytes = 1024 * 1024
+
+    let interpreter: String
+    let environment: [String: String]
+}
+
+/// The second half. It begins as root inside the user's session, gives root up for good and
+/// becomes the script's interpreter.
+struct ScriptRunnerUserMode: Sendable {
+    static let argument = "as-user"
+    private static let logger = Logger(subsystem: "app.brewmdm", category: "script-runner")
+
+    let configuration: ScriptRunnerConfiguration
+
+    /// `launchctl asuser` joins the user's session. It changes neither the user nor the environment.
+    static func command(userID: uid_t, runId: String) -> [String] {
+        [
+            "/bin/launchctl", "asuser", String(userID),
+            "/Library/Application Support/BrewMDM/brewmdm-script-runner", argument, runId, String(userID),
+        ]
+    }
+
+    /// Returns only when the script could not start. The script's own error output then says so.
+    func run(runId: String, userID: String) -> Int32 {
+        guard UUID(uuidString: runId)?.uuidString.lowercased() == runId,
+              let user = uid_t(userID).flatMap({ ScriptRunnerUser.account($0) }),
+              let start = try? Self.readStart(from: STDIN_FILENO, owner: configuration.root),
+              let interpreter = ScriptRunnerInterpreter.find(
+                  start.interpreter, shellStartupFile: configuration.shellStartupFile, owner: configuration.root
+              )
+        else { return Self.failed(EX_CONFIG) }
+        let paths = ScriptRunnerRunPaths(stateDirectory: configuration.stateDirectory, runId: runId)
+        guard Self.closeInheritedFiles(),
+              ScriptRunnerPrivileges.system.become(user),
+              chdir(paths.temporary) == 0
+        else { return Self.failed(EX_OSERR) }
+        let variables = start.environment.map { "\($0.key)=\($0.value)" }.sorted()
+        withManagedScriptCStrings(interpreter.command(script: paths.script)) { arguments in
+            withManagedScriptCStrings(variables) { variables in
+                _ = execve(interpreter.path, arguments, variables)
+            }
+        }
+        return Self.failed(EX_OSERR)
+    }
+
+    /// Only the runner can have made this file, so nobody else can feed this mode.
+    static func readStart(from descriptor: Int32, owner: ScriptRunnerOwner) throws -> ScriptRunnerUserStart {
+        let data = try ScriptRunnerFile.contents(
+            of: descriptor, maximumBytes: ScriptRunnerUserStart.maximumBytes, owner: owner.userID, group: nil,
+            mode: 0o600
+        )
+        return try JSONDecoder().decode(ScriptRunnerUserStart.self, from: data)
+    }
+
+    /// The script gets no file that root opened. Its input is empty.
+    private static func closeInheritedFiles() -> Bool {
+        let empty = open("/dev/null", O_RDONLY)
+        guard empty >= 0, dup2(empty, STDIN_FILENO) == STDIN_FILENO else { return false }
+        for descriptor in (STDERR_FILENO + 1)..<max(getdtablesize(), STDERR_FILENO + 2) {
+            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+        }
+        return true
+    }
+
+    private static func failed(_ status: Int32) -> Int32 {
+        logger.error("user-start-failed")
+        FileHandle.standardError.write(Data("BrewMDM could not start this script as the signed-in user.\n".utf8))
+        return status
+    }
+}
+
+/// The system calls that change who a process is. Tests supply a model of the kernel's rules,
+/// because only root can make the real ones succeed.
+struct ScriptRunnerPrivileges {
+    var setGroups: (String, gid_t) -> Int32
+    var setGroup: (gid_t) -> Int32
+    var setUser: (uid_t) -> Int32
+    var setEffectiveUser: (uid_t) -> Int32
+    var users: () -> [uid_t]
+    var groups: () -> [gid_t]
+
+    static var system: ScriptRunnerPrivileges {
+        ScriptRunnerPrivileges(
+            setGroups: { initgroups($0, Int32(bitPattern: $1)) },
+            setGroup: { setgid($0) },
+            setUser: { setuid($0) },
+            setEffectiveUser: { seteuid($0) },
+            users: { [getuid(), geteuid()] },
+            groups: { [getgid(), getegid()] }
+        )
+    }
+
+    /// Groups first: only root can set them. True only when there is no way back to root.
+    func become(_ user: ScriptRunnerUser) -> Bool {
+        guard user.userID != 0, user.groupID != 0,
+              setGroups(user.name, user.groupID) == 0, setGroup(user.groupID) == 0, setUser(user.userID) == 0,
+              users().allSatisfy({ $0 == user.userID }), groups().allSatisfy({ $0 == user.groupID })
+        else { return false }
+        // Root's number could still be saved in the process. Each of these must fail.
+        return setEffectiveUser(0) != 0 && setUser(0) != 0 && setGroup(0) != 0
+    }
+}
