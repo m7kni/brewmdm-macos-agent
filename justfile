@@ -137,8 +137,8 @@ lint-workflows:
 
 # sweep the lines this branch adds for identifiers that must not be published
 [group('check')]
-privacy:
-    python3 .github/privacy/sweep
+privacy base="":
+    python3 .github/privacy/sweep {{ if base == "" { "" } else { "--base " + quote(base) } }}
 
 # run the platform-portable policy checkers and their mutation suites
 [group('check')]
