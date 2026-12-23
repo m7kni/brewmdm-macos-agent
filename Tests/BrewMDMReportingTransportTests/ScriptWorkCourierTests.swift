@@ -109,6 +109,20 @@ struct ScriptWorkCourierTests {
     #expect(await server.courier().exchange())
   }
 
+  @Test("the stored work is gone before the courier looks for a pass")
+  func workGoesBeforeTheLook() async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = 200; $0.workBody = Data("work".utf8) }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() != nil)
+
+    // With the work file in the place of the results directory, a look for a pass fails for as long
+    // as the work is there, and that counts as a pass. It finds none only once the work is gone.
+    server.answer { $0.work = 404 }
+    #expect(await server.courier(resultsDirectory: server.directory + "/script-work.v1.json").exchange())
+    #expect(server.storedWork() == nil)
+  }
+
   @Test("stored bytes that are not work are removed before policy scripts run")
   func unusableStoredWorkIsRemoved() async throws {
     let server = try CourierServer()
@@ -296,10 +310,12 @@ private final class CourierServer: ScriptWorkTransport {
   var seen: Seen { log.withLock { $0 } }
   func answer(_ change: (inout Answers) -> Void) { answers.withLock { change(&$0) } }
 
-  func courier(enrollment: String = "one", resultsOwner: uid_t = geteuid()) -> ScriptWorkCourier {
+  func courier(
+    enrollment: String = "one", resultsDirectory: String? = nil, resultsOwner: uid_t = geteuid()
+  ) -> ScriptWorkCourier {
     ScriptWorkCourier(
       sessionAcquirer: sessions, transport: self, enrollment: enrollment, directory: directory,
-      resultsDirectory: resultsDirectory, resultsOwner: resultsOwner)
+      resultsDirectory: resultsDirectory ?? self.resultsDirectory, resultsOwner: resultsOwner)
   }
 
   /// A result's bytes are its own name. The courier does not look inside.

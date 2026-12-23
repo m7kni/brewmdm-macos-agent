@@ -2,6 +2,7 @@ import BrewMDMManagedScript
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMScriptRunner
@@ -564,14 +565,16 @@ struct ScriptRunnerRunTests {
         let pass = mac.stateDirectory + "/results/pass.v1"
         #expect(access(pass, F_OK) != 0)
         try mac.deliver(mac.document([mac.entry(body: "[ -e '\(pass)' ] && touch '\(mac.path)/during'")], from: server))
+        let announced = Mutex<[Bool]>([])
         var configuration = mac.configuration()
-        // The job asks for this Mac's key just before it reads the work.
+        // The job asks for this Mac's key just before each time it reads the work.
         configuration.devicePublicKey = {
-            if access(pass, F_OK) == 0 { try mac.place(Data("x".utf8), at: mac.path + "/before") }
+            announced.withLock { $0.append(access(pass, F_OK) == 0) }
             return mac.deviceKey.publicKey.x963Representation
         }
         try await mac.pass(configuration)
-        #expect(mac.text("before") != nil)
+        // Once before the script and once after it.
+        #expect(announced.withLock { $0 } == [true, true])
         #expect(mac.text("during") != nil)
         #expect(access(pass, F_OK) != 0)
     }
