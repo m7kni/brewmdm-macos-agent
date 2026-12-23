@@ -450,6 +450,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
       "Waiting for approval"
     case .enrolled:
       "Enrolled"
+    case .notConverging(.reportDeliveryWaiting):
+      "Enrolled · changes waiting"
     case .notConverging:
       "Needs attention"
     case .failedClosed:

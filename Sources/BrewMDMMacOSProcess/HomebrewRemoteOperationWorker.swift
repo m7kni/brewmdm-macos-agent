@@ -74,7 +74,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let tapWorker: any HomebrewRemoteTapWorkerRunning
     private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
     private let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
-    /// Told on each recovery whether a containment report is holding package work.
+    /// Told whether an unsettled report or receipt is holding package work.
     private let reportWaiting: @Sendable (Bool) -> Void
 
     package init(
@@ -260,20 +260,6 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds)
     }
 
-    private func drainPendingResult() async -> Bool {
-        do {
-            try await committer.deliverPendingResult()
-            return true
-        } catch HomebrewRemoteOperationClientError.refused,
-                HomebrewRemoteOperationClientError.unauthorized {
-            // The latch is still held until the server settles this result.
-            try? await waitForReport()
-            return false
-        } catch {
-            return false
-        }
-    }
-
     /// Holds package work and taps, because a new offer would replace the journal
     /// that holds the unsettled report. A command only reads, so it still runs.
     private func waitForReport() async throws {
@@ -285,19 +271,28 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         }
     }
 
-  private func drainPendingOutput() async -> Bool {
-    do {
-      try await committer.deliverPendingOutput()
-      return true
-    } catch {
-      return false
+    private func drainPendingOutput() async -> Bool {
+        await drain { try await committer.deliverPendingOutput() }
     }
-  }
+
+    private func drainPendingResult() async -> Bool {
+        await drain { try await committer.deliverPendingResult() }
+    }
 
     private func drainPendingFailure() async -> Bool {
+        await drain { try await committer.deliverPendingFailure() }
+    }
+
+    /// A receipt the server refuses is waited for like a refused report. One
+    /// that did not arrive is only sent again.
+    private func drain(_ deliver: () async throws -> Void) async -> Bool {
         do {
-            try await committer.deliverPendingFailure()
+            try await deliver()
             return true
+        } catch HomebrewRemoteOperationClientError.refused,
+                HomebrewRemoteOperationClientError.unauthorized {
+            try? await waitForReport()
+            return false
         } catch {
             return false
         }

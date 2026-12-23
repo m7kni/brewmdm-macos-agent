@@ -298,6 +298,8 @@ enum BrewMDMNativePresentation {
       return "Enrolled · not yet evaluated"
     case .enrolled:
       return "Enrolled · compliant"
+    case .enrolledNotConverging where snapshot.blockingReason == .reportDeliveryWaiting:
+      return "Enrolled · changes waiting"
     case .enrolledNotConverging:
       return "Needs attention"
     case .failedClosed:
