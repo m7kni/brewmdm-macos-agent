@@ -2,6 +2,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 package enum HomebrewReadOnlyCommandJournalError: Error, Equatable, Sendable {
     case unavailable
@@ -253,17 +254,24 @@ package final class DarwinHomebrewReadOnlyCommandJournal: @unchecked Sendable {
     private let url: URL
     private let ownerUID: uid_t
     private let lock = NSLock()
+    let refusals: HomebrewReportRefusals
 
-    package init() {
+    package init(reportGivenUp: @escaping @Sendable () -> Void = {}) {
         directory = URL(filePath: "/private/var/db/brewmdm", directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-read-only-command.v1")
         ownerUID = getuid()
+        refusals = HomebrewReportRefusals(
+            directory: directory, name: "homebrew-read-only-command.given-up", onGiveUp: reportGivenUp
+        )
     }
 
     package init(testDirectory: String) {
         directory = URL(filePath: testDirectory, directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-read-only-command.v1")
         ownerUID = getuid()
+        refusals = HomebrewReportRefusals(
+            directory: directory, name: "homebrew-read-only-command.given-up", onGiveUp: {}
+        )
         _ = chmod(directory.path, S_IRWXU)
     }
 
@@ -353,6 +361,15 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
     private let client: HomebrewRemoteOperationClient
     private let executor: any HomebrewReadOnlyCommandExecuting
     private let now: @Sendable () -> UInt64
+    // The run whose report is not yet accepted. A new attempt of the same command
+    // reports it instead of running brew again.
+    private let unreported = OSAllocatedUnfairLock<UnreportedRun?>(initialState: nil)
+
+    private struct UnreportedRun: Sendable {
+        let operationID: String
+        let requestDigest: String
+        let execution: HomebrewReadOnlyCommandExecution
+    }
 
     package init(
         journal: DarwinHomebrewReadOnlyCommandJournal,
@@ -366,39 +383,58 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
         self.now = now
     }
 
+    package func hasGivenUp(_ offer: CommandOfferV1) -> Bool {
+        journal.refusals.isGivenUp(offer.deliveryAttemptId)
+    }
+
     package func drain() async -> Bool {
         do {
             guard let envelope = try journal.read() else { return true }
-            switch envelope.phase {
-            case "output-pending":
-                let chunk = try required(envelope.outputChunk)
-                let receipt = try await client.sendCommandOutputChunk(chunkBytes: chunk)
-                try journal.write(try updated(envelope, phase: "output-delivered", outputReceipt: try bytes(receipt)))
-                return true
-            case "result-pending":
-                let result = try required(envelope.result)
-                let receipt = try await client.sendCommandResult(resultBytes: result)
-                try journal.write(try updated(envelope, phase: "completed", resultReceipt: try bytes(receipt)))
-                return true
-            case "failure-pending":
-                let failure = try required(envelope.failure)
-                let receipt = try await client.sendCommandFailure(requestBytes: failure)
-                try journal.write(try updated(envelope, phase: "failed", failureReceipt: try bytes(receipt)))
-                return true
-            case "received", "output-delivered", "completed", "failed":
-                // A crash after the output receipt but before result
-                // construction must allow the sole poller to fetch the same
-                // still-leased offer. run(_:) then starts a fresh journal
-                // generation and re-executes the read-only command rather than
-                // fabricating a missing exit status.
-                return true
-            default:
-                return false
+            let attempt = try decodeCommandOfferV1(envelope.offer).deliveryAttemptId
+            guard !journal.refusals.isGivenUp(attempt) else { return true }
+            do {
+                return try await deliver(envelope)
+            } catch HomebrewRemoteOperationClientError.refused {
+                return journal.refusals.refused(attempt, at: now())
             }
         } catch { return false }
     }
 
+    private func deliver(_ envelope: HomebrewReadOnlyCommandJournalEnvelope) async throws -> Bool {
+        switch envelope.phase {
+        case "output-pending":
+            let chunk = try required(envelope.outputChunk)
+            let receipt = try await client.sendCommandOutputChunk(chunkBytes: chunk)
+            journal.refusals.delivered()
+            try journal.write(try updated(envelope, phase: "output-delivered", outputReceipt: try bytes(receipt)))
+            return true
+        case "result-pending":
+            let result = try required(envelope.result)
+            let receipt = try await client.sendCommandResult(resultBytes: result)
+            journal.refusals.delivered()
+            try journal.write(try updated(envelope, phase: "completed", resultReceipt: try bytes(receipt)))
+            unreported.withLock { $0 = nil }
+            return true
+        case "failure-pending":
+            let failure = try required(envelope.failure)
+            let receipt = try await client.sendCommandFailure(requestBytes: failure)
+            journal.refusals.delivered()
+            try journal.write(try updated(envelope, phase: "failed", failureReceipt: try bytes(receipt)))
+            return true
+        case "received", "output-delivered", "completed", "failed":
+            // A crash after the output receipt but before result
+            // construction must allow the sole poller to fetch the same
+            // still-leased offer. run(_:) then starts a fresh journal
+            // generation and re-executes the read-only command rather than
+            // fabricating a missing exit status.
+            return true
+        default:
+            return false
+        }
+    }
+
     package func run(_ offer: CommandOfferV1) async -> Bool {
+        guard !hasGivenUp(offer) else { return false }
         do {
             var envelope = try persist(offer)
             if envelope.phase == "output-delivered" {
@@ -419,7 +455,7 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
                 try persistFailure(&envelope, stage: "prelaunch", reason: "policy-changed")
                 return await drain()
             }
-            let execution = await executor.executeCapturing(command)
+            let execution = await execution(of: command, for: offer)
             guard execution.exitStatus != nil else {
                 try persistFailure(
                     &envelope, stage: "post-start",
@@ -445,12 +481,35 @@ package final class HomebrewReadOnlyCommandWorker: HomebrewRemoteCommandWorkerRu
         } catch { return false }
     }
 
+    private func execution(
+        of command: HomebrewReadOnlyCommand, for offer: CommandOfferV1
+    ) async -> HomebrewReadOnlyCommandExecution {
+        if let kept = unreported.withLock({ $0 }),
+           kept.operationID == offer.operationId, kept.requestDigest == offer.requestDigest {
+            return kept.execution
+        }
+        let execution = await executor.executeCapturing(command)
+        if execution.exitStatus != nil {
+            unreported.withLock {
+                $0 = UnreportedRun(
+                    operationID: offer.operationId, requestDigest: offer.requestDigest, execution: execution
+                )
+            }
+        }
+        return execution
+    }
+
     private func persist(_ offer: CommandOfferV1) throws -> HomebrewReadOnlyCommandJournalEnvelope {
         let offerBytes = try bytes(offer)
         if let existing = try journal.read() {
             let prior = try decodeCommandOfferV1(existing.offer)
             if prior == offer { return existing }
-            guard ["completed", "failed"].contains(existing.phase) else {
+            // The server offers another attempt or command only when it no longer
+            // waits for this journal. A report still to be sent is kept until the
+            // server has refused it for good.
+            guard ["received", "output-delivered", "completed", "failed"].contains(existing.phase)
+                || journal.refusals.isGivenUp(prior.deliveryAttemptId)
+            else {
                 throw HomebrewReadOnlyCommandJournalError.conflict
             }
         }

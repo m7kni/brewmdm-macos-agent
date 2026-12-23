@@ -308,7 +308,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             ports: authenticatedTransport.operationPorts(),
             now: Self.unixSeconds
         )
-        let journal = DarwinHomebrewRemoteOperationJournal()
+        let reportGivenUp: @Sendable () -> Void = { logger.record(.init(component: .daemon, event: .operationReportGivenUp)) }
+        let journal = DarwinHomebrewRemoteOperationJournal(reportGivenUp: reportGivenUp)
         let committer = HomebrewRemoteOperationJournalCommitter(
             journal: journal,
             client: client,
@@ -393,7 +394,9 @@ package struct HomebrewRemoteOperationComposition: Sendable {
             client: client,
             committer: committer,
             runner: adapter,
-            command: Self.makeCommandAssembly(client: client, custodian: custodian),
+            command: Self.makeCommandAssembly(
+                client: client, custodian: custodian, reportGivenUp: reportGivenUp
+            ),
             policyConvergenceRefresher: HomebrewRemotePolicyConvergenceRefresher(
                 refreshOnline: policyRefresher.refreshOnline,
                 policyProvider: policyProvider,
@@ -444,10 +447,11 @@ package struct HomebrewRemoteOperationComposition: Sendable {
 
     private static func makeCommandAssembly(
         client: HomebrewRemoteOperationClient,
-        custodian: BrewMDMEnrollmentCustodian
+        custodian: BrewMDMEnrollmentCustodian,
+        reportGivenUp: @escaping @Sendable () -> Void
     ) -> HomebrewRemoteCommandAssembly {
         let commandWorker = HomebrewReadOnlyCommandWorker(
-            journal: DarwinHomebrewReadOnlyCommandJournal(),
+            journal: DarwinHomebrewReadOnlyCommandJournal(reportGivenUp: reportGivenUp),
             client: client,
             now: Self.unixSeconds
         )
@@ -768,34 +772,43 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
         _ body: Data,
         kind: OperationRequestKind
     ) async throws -> Data {
-        let receipt = try await authenticatedRequest { transport, credential in
-            switch kind {
-            case .acknowledge:
-                try await transport.acknowledgeOperation(
-                    body: body,
-                    credential: credential
-                )
-            case .start:
-                try await transport.startOperation(body: body, credential: credential)
-            case .outputChunk:
-                try await transport.sendOperationOutputChunk(
-                    body: body,
-                    credential: credential
-                )
-            case .commandOutputChunk:
-                try await transport.sendCommandOutputChunk(body: body, credential: credential)
-            case .result:
-                try await transport.sendOperationResult(body: body, credential: credential)
-            case .commandResult:
-                try await transport.sendCommandResult(body: body, credential: credential)
-            case .failure:
-                try await transport.sendOperationFailure(
-                    body: body,
-                    credential: credential
-                )
-            case .commandFailure:
-                try await transport.sendCommandFailure(body: body, credential: credential)
+        let receipt: Data
+        do {
+            receipt = try await authenticatedRequest { transport, credential in
+                switch kind {
+                case .acknowledge:
+                    try await transport.acknowledgeOperation(
+                        body: body,
+                        credential: credential
+                    )
+                case .start:
+                    try await transport.startOperation(body: body, credential: credential)
+                case .outputChunk:
+                    try await transport.sendOperationOutputChunk(
+                        body: body,
+                        credential: credential
+                    )
+                case .commandOutputChunk:
+                    try await transport.sendCommandOutputChunk(body: body, credential: credential)
+                case .result:
+                    try await transport.sendOperationResult(body: body, credential: credential)
+                case .commandResult:
+                    try await transport.sendCommandResult(body: body, credential: credential)
+                case .failure:
+                    try await transport.sendOperationFailure(
+                        body: body,
+                        credential: credential
+                    )
+                case .commandFailure:
+                    try await transport.sendCommandFailure(body: body, credential: credential)
+                }
             }
+        } catch {
+            let isCommand = switch kind {
+            case .commandOutputChunk, .commandResult, .commandFailure: true
+            default: false
+            }
+            throw Self.reportError(error, isCommand: isCommand)
         }
         if case .result = kind {
             await inventoryPublicationTrigger.resultAccepted(request: body, receipt: receipt)

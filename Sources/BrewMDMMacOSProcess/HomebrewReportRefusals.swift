@@ -1,0 +1,55 @@
+import Foundation
+import os
+
+/// Counts the server's refusals of one delivery attempt's report, and remembers on
+/// disk an attempt that was given up. Some servers answer a database fault as they
+/// answer a refusal, so a report is given up only after several refusals over time.
+package final class HomebrewReportRefusals: Sendable {
+    package static let minimumRefusals = 5
+    package static let minimumSeconds: UInt64 = 300
+
+    private struct Count {
+        var attempt = ""
+        var refusals = 0
+        var since: UInt64 = 0
+        var givenUp = ""
+    }
+
+    private let marker: URL
+    private let onGiveUp: @Sendable () -> Void
+    private let count = OSAllocatedUnfairLock(initialState: Count())
+
+    init(directory: URL, name: String, onGiveUp: @escaping @Sendable () -> Void) {
+        marker = directory.appending(path: name)
+        self.onGiveUp = onGiveUp
+    }
+
+    package func isGivenUp(_ attempt: String) -> Bool {
+        if count.withLock({ $0.givenUp }) == attempt { return true }
+        return (try? Data(contentsOf: marker)) == Data(attempt.utf8)
+    }
+
+    /// Records one refusal and returns true when the attempt is now given up.
+    func refused(_ attempt: String, at now: UInt64) -> Bool {
+        let giveUp = count.withLock { value in
+            if value.attempt != attempt {
+                value = Count(attempt: attempt, refusals: 0, since: now, givenUp: value.givenUp)
+            }
+            value.refusals += 1
+            guard value.refusals >= Self.minimumRefusals, now >= value.since,
+                  now - value.since >= Self.minimumSeconds
+            else { return false }
+            value.givenUp = attempt
+            return true
+        }
+        guard giveUp else { return false }
+        // A failed write costs only a repeat of the count after a restart.
+        try? Data(attempt.utf8).write(to: marker, options: .atomic)
+        onGiveUp()
+        return true
+    }
+
+    func delivered() {
+        count.withLock { value in value = Count(givenUp: value.givenUp) }
+    }
+}

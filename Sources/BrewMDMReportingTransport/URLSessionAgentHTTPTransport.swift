@@ -35,6 +35,11 @@ package enum AgentOperationAuthenticationError: Error, Equatable, Sendable {
   case unauthorized
 }
 
+/// The server judged an operation or command report and refused it.
+package enum AgentOperationReportRefusedError: Error, Equatable, Sendable {
+  case refused
+}
+
 public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransport,
   PolicyApplicationAcknowledgementTransport, VersionLockApplicationReceiptTransport
 {
@@ -1005,9 +1010,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       timeoutInterval: Self.operationMessageTimeout,
       resourceTimeoutInterval: Self.operationMessageTimeout
     )
-    if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
-    guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
-    return response.body
+    return try Self.commandReportReply(response)
   }
 
   package func sendCommandOutputChunk(
@@ -1036,7 +1039,12 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       timeoutInterval: Self.operationMessageTimeout,
       resourceTimeoutInterval: Self.operationMessageTimeout
     )
+    return try Self.commandReportReply(response)
+  }
+
+  private static func commandReportReply(_ response: AgentHTTPResponse) throws -> Data {
     if response.statusCode == 401 { throw AgentOperationAuthenticationError.unauthorized }
+    if response.statusCode == 400 { throw AgentOperationReportRefusedError.refused }
     guard response.statusCode == 200 else { throw AgentHTTPTransportError.invalidResponse }
     return response.body
   }
@@ -1316,6 +1324,9 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
     if response.statusCode == 401 {
       throw AgentOperationAuthenticationError.unauthorized
+    }
+    if response.statusCode == 400 || response.statusCode == 409 {
+      throw AgentOperationReportRefusedError.refused
     }
     guard response.statusCode == 200 else {
       throw AgentHTTPTransportError.invalidResponse
