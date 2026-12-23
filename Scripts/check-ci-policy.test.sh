@@ -251,6 +251,15 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/            BREWMDM_BUILD_VARIANT="\$variant" just variant-check/            just variant-check/' "$temporary_root/ci.yml"
 expect_failure variant-check-ignores-variant "$temporary_root/ci.yml"
 
+# The second packaging build takes its dependencies from the first, not from the network again.
+for mutation in \
+  'test-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
+  'test-build-updates-dependencies:s/ --skip-update//g'; do
+  cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/test-package-skeleton.sh"
+  expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
+done
+
 # ci-success must keep failing on a core job that was skipped or never ran.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/      - name: Fail if a core job did not succeed\n.*?(?=      - name: All required jobs passed)//s' "$temporary_root/ci.yml"
