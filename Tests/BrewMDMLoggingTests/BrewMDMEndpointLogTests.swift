@@ -63,8 +63,8 @@ struct BrewMDMEndpointLogTests {
     func processIdentityRecordShapes() {
         let records: [(BrewMDMEndpointLogRecord, String)] = [
             (
-                .init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "fb02875712bb58b165446bb5e14aa5cd4dfc6361"),
-                "event=compiled-protocol-revision protocol-revision=fb02875712bb58b165446bb5e14aa5cd4dfc6361"
+                .init(component: .daemon, event: .compiledProtocolRevision, protocolRevision: "2c229e277424f75802a684d62b80cc93edaac518"),
+                "event=compiled-protocol-revision protocol-revision=2c229e277424f75802a684d62b80cc93edaac518"
             ),
             (.init(component: .daemon, event: .enrollmentIdentityProvider, enrollmentOrigin: .managedConfiguration, keyProvider: .rootHelper), "event=enrollment-identity-provider enrollment-origin=managed-configuration key-provider=root-helper"),
             (.init(component: .daemon, event: .policyTrustRoots, policyTrustRoots: .pinnedPolicyRoot), "event=policy-trust-roots policy-trust-roots=pinned-policy-root"),
