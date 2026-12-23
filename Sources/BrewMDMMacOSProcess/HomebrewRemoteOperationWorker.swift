@@ -188,14 +188,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
                 let outcome = try await runner.run(recovered)
                 guard !Task.isCancelled else { return .cancelled }
                 if case .reportDeliveryPending = outcome {
-                    reportWaiting(true)
-                    // A new package operation or tap would replace the journal that
-                    // witnesses this report. A command only reads, so it still runs.
-                    if let command = try await client.receiveCommandOffer(skipping: { [commandWorker] in
-                        commandWorker.hasGivenUp($0)
-                    }) {
-                        _ = await run(command)
-                    }
+                    try await waitForReport()
                     return recoveryRetry
                 }
                 reportWaiting(false)
@@ -271,8 +264,24 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         do {
             try await committer.deliverPendingResult()
             return true
+        } catch HomebrewRemoteOperationClientError.refused,
+                HomebrewRemoteOperationClientError.unauthorized {
+            // The latch is still held until the server settles this result.
+            try? await waitForReport()
+            return false
         } catch {
             return false
+        }
+    }
+
+    /// Holds package work and taps, because a new offer would replace the journal
+    /// that holds the unsettled report. A command only reads, so it still runs.
+    private func waitForReport() async throws {
+        reportWaiting(true)
+        if let command = try await client.receiveCommandOffer(skipping: { [commandWorker] in
+            commandWorker.hasGivenUp($0)
+        }) {
+            _ = await run(command)
         }
     }
 

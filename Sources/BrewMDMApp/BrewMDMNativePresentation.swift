@@ -75,7 +75,7 @@ enum BrewMDMMainDestination: String, CaseIterable, Identifiable, Sendable {
     }
 
     switch status {
-    case .enrolled:
+    case .enrolled, .notConverging(.reportDeliveryWaiting):
       return true
     case .notConverging:
       return self != .software
@@ -102,8 +102,10 @@ enum BrewMDMNativePresentation {
     snapshot: BrewMDMDaemonStatusSnapshot?,
     connection: BrewMDMDaemonConnectionPresentation
   ) -> BrewMDMMenuBarPresentation {
+    // Operations and deadlines still matter while a report waits.
+    let shown: BrewMDMAppStatus = status.isEnrolled ? .enrolled : status
     if connection == .connected,
-      case .enrolled = status,
+      case .enrolled = shown,
       let operation = snapshot?.activeOperation,
       operation.state == .running
     {
@@ -113,7 +115,7 @@ enum BrewMDMNativePresentation {
       )
     }
 
-    switch status {
+    switch shown {
     case .enrolled
     where snapshot?.upgradeDeferrals.contains(where: {
       $0.state == .deadlineForced || $0.state == .deadlineBlockedDetectionUnavailable
@@ -270,6 +272,8 @@ enum BrewMDMNativePresentation {
       return ("Enrolled · not yet evaluated", .accent)
     case .enrolled:
       return ("Enrolled", .accent)
+    case .notConverging(.reportDeliveryWaiting):
+      return ("Enrolled · changes waiting", .warning)
     case .notConverging:
       return ("Needs attention", .warning)
     case .failedClosed:

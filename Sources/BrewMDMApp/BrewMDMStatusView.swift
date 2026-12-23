@@ -144,6 +144,8 @@ struct BrewMDMMainView: View {
           unavailableOverview
         case .awaitingApproval:
           enrollmentPane
+        case .notConverging(.reportDeliveryWaiting):
+          normalOverview
         case .notConverging, .failedClosed:
           blockedOverview
         case .starting, .notConfigured, .enrolled:
@@ -213,7 +215,7 @@ struct BrewMDMMainView: View {
           .accessibilityIdentifier("brewmdm-administrator-contact")
       }
 
-      if case .enrolled = viewModel.status {
+      if viewModel.status.isEnrolled {
         if !viewModel.upgradeDeferrals.isEmpty {
           deferredUpgradesPanel
         }
@@ -387,7 +389,7 @@ struct BrewMDMMainView: View {
         .padding([.horizontal, .bottom])
         if !showsSignedPackages {
           catalogueList
-        } else if viewModel.status == .enrolled, let model = viewModel.managedCatalogueModel {
+        } else if viewModel.status.isEnrolled, let model = viewModel.managedCatalogueModel {
           BrewMDMManagedCatalogueView(model: model)
         } else {
           Text("This catalogue is unavailable until the daemon is connected and enrolled.")
@@ -1114,7 +1116,7 @@ struct BrewMDMMainView: View {
       "Enrollment is not configured. BrewMDM is waiting for settings from your organisation."
     case .awaitingApproval:
       "Approval is required to finish enrollment."
-    case .enrolled:
+    case .enrolled, .notConverging(.reportDeliveryWaiting):
       viewModel.snapshot?.enrollmentApprovalSource == .organisationalAuthorisation
         ? "This Mac is enrolled under an organisational authorisation."
         : "This Mac is enrolled."

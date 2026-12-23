@@ -12,7 +12,7 @@ struct BrewMDMStatusView: View {
       switch viewModel.status {
       case .awaitingApproval(let presentation):
         approvalTakeover(presentation)
-      case .notConverging:
+      case .notConverging(let reason) where reason != .reportDeliveryWaiting:
         attentionPopover
       case .failedClosed:
         BrewMDMStatusHero(
@@ -29,7 +29,7 @@ struct BrewMDMStatusView: View {
         if let operation = viewModel.activeOperation {
           operationPopover(operation)
         }
-      case .starting, .notConfigured, .enrolled:
+      case .starting, .notConfigured, .enrolled, .notConverging:
         BrewMDMStatusHero(presentation: hero, size: .popover)
         if viewModel.snapshot?.compliance == .nonCompliant {
           complianceAttention

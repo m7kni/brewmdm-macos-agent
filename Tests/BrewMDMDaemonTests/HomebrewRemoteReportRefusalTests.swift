@@ -28,6 +28,22 @@ struct HomebrewRemoteReportRefusalTests {
         #expect(command as? AgentOperationAuthenticationError == .unauthorized)
     }
 
+    @Test("a 401 about one report is a refusal only once a new session is answered",
+          arguments: [false, true])
+    func confirmsSessionBeforeRefusing(answered: Bool) async {
+        let error = await #expect(throws: (any Error).self) {
+            let _: Int = try await HomebrewRemoteAuthenticatedTransport.confirmingRefusal(
+                { throw AgentOperationAuthenticationError.unauthorized },
+                confirmSession: {
+                    if !answered { throw AgentHTTPTransportError.transportFailed }
+                }
+            )
+        }
+
+        #expect((error is UpgradeSafetyStatusRefusedError) == answered)
+        #expect((error as? AgentHTTPTransportError == .transportFailed) == !answered)
+    }
+
     @Test("a waiting report shows in the Mac's status and is logged once")
     func waitingReportShowsInStatus() {
         let store = BrewMDMDaemonStatusStore(

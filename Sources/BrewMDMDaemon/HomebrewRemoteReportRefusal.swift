@@ -22,8 +22,18 @@ extension HomebrewRemoteAuthenticatedTransport {
             DeviceSessionCredential
         ) async throws -> Result
     ) async throws -> Result {
+        try await Self.confirmingRefusal(
+            { try await authenticatedRequest(request) },
+            confirmSession: { try await confirmSession() }
+        )
+    }
+
+    package static func confirmingRefusal<Result>(
+        _ request: () async throws -> Result,
+        confirmSession: () async throws -> Void
+    ) async throws -> Result {
         do {
-            return try await authenticatedRequest(request)
+            return try await request()
         } catch AgentOperationAuthenticationError.unauthorized {
             try await confirmSession()
             throw UpgradeSafetyStatusRefusedError()
