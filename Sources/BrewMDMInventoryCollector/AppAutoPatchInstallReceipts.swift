@@ -67,7 +67,7 @@ struct AppAutoPatchInstallReceipts {
             return .undated
         }
         let installs = listing.names.compactMap { name in
-            Self.installTime(name, label: label).map { (time: $0, name: name) }
+            Self.recordTime(name, label: label).map { (time: $0, name: name) }
         }
         for install in installs.sorted(by: { $0.time > $1.time }).prefix(Self.keptPerLabel) {
             guard let receipt = readReceipt(named: install.name) else {
@@ -83,7 +83,8 @@ struct AppAutoPatchInstallReceipts {
         return nil
     }
 
-    private static func installTime(_ name: String, label: String) -> UInt64? {
+    /// The time in the name of one label's record, `<label>_<Unix time>.json`.
+    static func recordTime(_ name: String, label: String) -> UInt64? {
         let prefix = "\(label)_", suffix = ".json"
         guard name.utf8.starts(with: prefix.utf8), name.hasSuffix(suffix) else { return nil }
         let digits = name.utf8.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count)
