@@ -1217,6 +1217,11 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         let hold: BrewMDMPreauthorisationHold?
         do {
             hold = try holdStagedFile(claim)
+        } catch BrewMDMPreauthorisationCustodyError.busy {
+            // The file kept changing, so it is not known which token it holds. The next claim looks again.
+            logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: .enrollmentRetryablePreapproval))
+            unansweredTokenClaim = claim
+            return nil
         } catch {
             // An install put a newer token in its place. That one is claimed instead.
             logger.record(.init(component: .daemon, event: .enrollmentRefused, cause: Self.logCause(error)))
@@ -1245,7 +1250,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     }
 
     /// Keeps the installer from replacing the file while the claim made with it is proved.
-    /// Throws when the file holds another token, or the installer is replacing it now.
+    /// Throws when the file holds another token, the installer is replacing it now, or it was
+    /// replaced on every try to lock it (`busy`).
     private func holdStagedFile(_ claim: TokenClaim) throws -> BrewMDMPreauthorisationHold? {
         guard claim.source == .file, !claim.isProved else { return nil }
         return try preauthorisationConsumer.hold(claim.token)

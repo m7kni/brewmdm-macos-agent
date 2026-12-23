@@ -253,6 +253,31 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(!mac.custodyHolds("pre-authorisation.v1"))
     }
 
+    @Test("a claim whose token file kept changing is kept and proved with the next claim")
+    func busyTokenFileKeepsTheClaim() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport()
+        let locks = Mutex(0)
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, whenInteractive: {},
+            beforeTokenLock: { [file = mac.stagedTokenFile] in
+                // The first lock reads the token. Every try to hold it for the first proof finds a new file.
+                let count = locks.withLock { count in
+                    count += 1
+                    return count
+                }
+                let attempts = DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts
+                if (2 ... attempts + 1).contains(count) { try replaceWithCopy(file) }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("an enrolled Mac that still holds retired files and configuration starts normally")
     func enrolledMacWithRetiredStateResumes() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -342,6 +367,8 @@ private final class EnrollingMac: Sendable {
             text, expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes
         )
     }
+
+    var stagedTokenFile: URL { custody.appending(path: "pre-authorisation.v1") }
 
     /// Reads the staged token's presence without holding this fixture.
     var stagedTokenIsHeld: @Sendable () -> Bool {

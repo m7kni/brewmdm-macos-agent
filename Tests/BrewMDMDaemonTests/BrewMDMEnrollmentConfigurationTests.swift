@@ -4,6 +4,7 @@ import BrewMDMProtocol
 import Darwin
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMDaemon
@@ -671,6 +672,28 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(try consumer.consume() == newer)
     }
 
+    @Test("a token that is replaced on every try is reported as busy after a fixed number of tries")
+    func alwaysReplacedTokenIsBusy() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        try fixture.handoff(targetParentMode: 0o1770).install()
+        let same = try fixture.stage(0x31)
+        let tries = Mutex(0)
+        let replace: @Sendable () throws -> Void = { [target = fixture.target] in
+            tries.withLock { $0 += 1 }
+            try replaceWithCopy(target)
+        }
+        let attempts = DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts
+
+        #expect(throws: BrewMDMPreauthorisationCustodyError.busy) {
+            _ = try fixture.consumer(beforeTokenLock: replace).hold(same)
+        }
+        #expect(tries.withLock { $0 } == attempts)
+        #expect(try fixture.handoff(targetParentMode: 0o1770, beforeTokenLock: replace).install() == .busy)
+        #expect(tries.withLock { $0 } == 2 * attempts)
+        #expect(FileManager.default.fileExists(atPath: fixture.source.path))
+        #expect(try fixture.consumer().consume() == same)
+    }
+
     @Test("handoff removes malformed staged one-shot material")
     func handoffRemovesMalformedSource() throws {
         let fixture = try PreauthorisationHandoffFixture(
@@ -897,6 +920,15 @@ private final class PreauthorisationFixture {
             directoryHint: .isDirectory
         )
     }
+}
+
+/// Puts another file with the same bytes and metadata in place of `file`, as an installer does.
+func replaceWithCopy(_ file: URL) throws {
+    let copy = file.deletingLastPathComponent().appending(path: "replacement")
+    try Data(contentsOf: file).write(to: copy)
+    guard chown(copy.path, geteuid(), getegid()) == 0, chmod(copy.path, 0o600) == 0,
+          rename(copy.path, file.path) == 0
+    else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
 }
 
 private final class PreauthorisationHandoffFixture {

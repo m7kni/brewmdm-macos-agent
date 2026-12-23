@@ -10,10 +10,14 @@ import Synchronization
 package enum BrewMDMPreauthorisationCustodyError: Error, Equatable, Sendable {
     case absent
     case unsafeRecord
+    /// The token's file was replaced on every try to lock it. A later try can succeed.
+    case busy
 }
 
 package enum DarwinBrewMDMPreauthorisationCustodyContract {
     package static let fileMode: mode_t = 0o600
+    /// How often a token's file is opened again after it was replaced before its lock.
+    package static let tokenLockAttempts = 4
     package static let stagingParentMode: mode_t = 0o700
     package static let daemonParentMode = BrewMDMPreauthorisedCustodyLayout.mode
 }
@@ -106,15 +110,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         }
         defer { _ = close(parent) }
 
-        let descriptor = openat(
-            parent,
-            name,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return nil }
-            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-        }
+        guard let descriptor = try openLockedToken(parent, name) else { return nil }
         defer { _ = close(descriptor) }
 
         try validateDirectory(
@@ -124,9 +120,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
             mode: parentMode
         )
         var status = stat()
-        guard fstat(descriptor, &status) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
-        try beforeTokenLock()
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+        guard fstat(descriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
               status.st_uid == fileOwner,
               status.st_gid == fileGroup,
@@ -148,23 +142,22 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         return material
     }
 
+    /// An installer that has the lock is replacing the file now, which a read refuses.
+    private func openLockedToken(_ parent: Int32, _ name: String) throws -> Int32? {
+        do {
+            return try openTokenAndLock(parent, name, beforeLock: beforeTokenLock)
+        } catch is TokenLockHeld {
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+    }
+
     package func hold(_ expected: Data) throws -> BrewMDMPreauthorisationHold? {
         let (parentPath, name) = splitCustodyPath(testPath)
         let parent = try openCustodyDirectory(parentPath)
         defer { _ = close(parent) }
-        let descriptor = openat(
-            parent,
-            name,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return nil }
-            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-        }
+        guard let descriptor = try openLockedToken(parent, name) else { return nil }
         let hold = BrewMDMPreauthorisationHold(descriptor)
-        try beforeTokenLock()
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
-              (try? readExactly43(from: descriptor)) == Array(
+        guard (try? readExactly43(from: descriptor)) == Array(
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(expected).utf8
               )
         else {
@@ -180,21 +173,11 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         defer { _ = close(parent) }
         try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
 
-        let descriptor = openat(
-            parent,
-            name,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return }
-            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-        }
+        guard let descriptor = try openLockedToken(parent, name) else { return }
         defer { _ = close(descriptor) }
 
         var opened = stat()
-        try beforeTokenLock()
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
-              fstat(descriptor, &opened) == 0,
+        guard fstat(descriptor, &opened) == 0,
               (opened.st_mode & S_IFMT) == S_IFREG,
               opened.st_uid == fileOwner,
               opened.st_gid == fileGroup,
@@ -238,6 +221,8 @@ package enum BrewMDMPreauthorisationHandoffOutcome: String, Equatable, Sendable 
     case replaced
     /// The daemon holds a claim made with the earlier token. The newer one stays staged.
     case claimHeld = "claim-held"
+    /// The token in custody changed on every try to lock it. The newer one stays staged.
+    case busy
     case refused
 }
 
@@ -333,6 +318,8 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         } catch BrewMDMPreauthorisationCustodyError.unsafeRecord {
             // Do not print the path, the bytes or the underlying read error.
             return .refused
+        } catch BrewMDMPreauthorisationCustodyError.busy {
+            return .busy
         }
     }
 
@@ -525,15 +512,15 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
             group: targetParentGroup,
             mode: targetParentMode
         )
-        let retained = try openRetainedToken(targetParent, targetName)
-        defer { if let retained { _ = close(retained) } }
-        if retained != nil { try beforeTokenLock() }
         // Held until the replacement is published, so the daemon cannot claim with the old
         // token in between.
-        if let retained, flock(retained, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        let retained: Int32?
+        do {
+            retained = try openRetainedToken(targetParent, targetName)
+        } catch is TokenLockHeld {
             return .claimHeld
         }
+        defer { if let retained { _ = close(retained) } }
         // Prepare an unpublished file while holding the staging inode lock. Retire
         // the source durably before publishing the target, so an interrupted install
         // cannot offer a second copy on retry. If interrupted here, restage a new grant.
@@ -566,16 +553,10 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         return retained == nil ? .stored : .replaced
     }
 
-    /// The token file already in custody, or nil when there is none. Anything that the
+    /// The locked token file already in custody, or nil when there is none. Anything that the
     /// installer did not put there is refused, not replaced. The caller closes it.
     private func openRetainedToken(_ parent: Int32, _ name: String) throws -> Int32? {
-        let descriptor = openat(
-            parent, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return nil }
-            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
-        }
+        guard let descriptor = try openTokenAndLock(parent, name, beforeLock: beforeTokenLock) else { return nil }
         var status = stat()
         guard fstat(descriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
@@ -598,6 +579,53 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
     }
+}
+
+/// Another process has the lock on the token's file.
+private struct TokenLockHeld: Error {}
+
+/// Opens the token's file and locks it, or returns nil when there is none. The caller closes it.
+/// The file can be replaced between the open and the lock, and the lock is then on a file that
+/// nobody else finds. So the open file is compared with what the name refers to now, and a
+/// difference starts again. Whoever replaces or removes the file holds its lock, so the name
+/// stays with this file from here on.
+private func openTokenAndLock(
+    _ parent: Int32, _ name: String, beforeLock: () throws -> Void
+) throws -> Int32? {
+    for _ in 0 ..< DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts {
+        let descriptor = openat(
+            parent, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        do {
+            try beforeLock()
+            if try lockNamedFile(descriptor, parent, name) { return descriptor }
+        } catch {
+            _ = close(descriptor)
+            throw error
+        }
+        _ = close(descriptor)
+    }
+    throw BrewMDMPreauthorisationCustodyError.busy
+}
+
+/// Whether the locked file is still the one that `name` refers to.
+private func lockNamedFile(_ descriptor: Int32, _ parent: Int32, _ name: String) throws -> Bool {
+    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+        if errno == EWOULDBLOCK { throw TokenLockHeld() }
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    var opened = stat()
+    var named = stat()
+    guard fstat(descriptor, &opened) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+    guard fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0 else {
+        if errno == ENOENT { return false }
+        throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+    }
+    return named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
 }
 
 private func splitCustodyPath(_ path: String) -> (String, String) {
