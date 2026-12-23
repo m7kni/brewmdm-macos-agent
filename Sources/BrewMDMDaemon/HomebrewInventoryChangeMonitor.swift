@@ -151,9 +151,14 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
     }
 
     /// The signature of a report: the installed packages and the policy catalogue
-    /// whose metadata goes with them.
-    package static func signature(_ installed: Data, catalogue _: [String]) -> Data {
-        installed
+    /// whose metadata goes with them. A changed catalogue needs a new report too.
+    package static func signature(_ installed: Data, catalogue: [String]) -> Data {
+        var framed = installed
+        append("catalogue", to: &framed)
+        for identity in catalogue {
+            append(identity, to: &framed)
+        }
+        return Data(SHA256.hash(data: framed))
     }
 
     private func openDirectory(
@@ -278,18 +283,21 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
     }
 }
 
-/// The policy's package catalogue, read again for each scan and collection.
+/// The policy's package catalogue, read again for each scan and collection. While
+/// the policy cannot be read it stays as it was, and it is empty before the first.
 package actor HomebrewInventoryPolicyCatalogue {
     package typealias Read = @Sendable () async throws -> [String]
 
     private let read: Read
+    private var latest: [String] = []
 
     package init(read: @escaping Read) {
         self.read = read
     }
 
     package func identities() async -> [String] {
-        (try? await read()) ?? []
+        if let identities = try? await read() { latest = identities }
+        return latest
     }
 }
 
