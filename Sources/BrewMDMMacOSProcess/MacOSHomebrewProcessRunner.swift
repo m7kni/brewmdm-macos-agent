@@ -728,8 +728,20 @@ enum HomebrewSpawnAttributes {
         }
         defer { posix_spawnattr_destroy(&attributes) }
 
+        // A child inherits the spawning thread's signal mask, and a worker thread blocks SIGTERM.
+        // It also keeps ignored signals ignored, as the daemon ignores SIGTERM. Either way a
+        // stop would reach it only as SIGKILL, without its own cleanup.
+        var defaults = sigset_t()
+        sigfillset(&defaults)
+        sigdelset(&defaults, SIGKILL)
+        sigdelset(&defaults, SIGSTOP)
+        var unblocked = sigset_t()
+        sigemptyset(&unblocked)
         let flags = Int16(POSIX_SPAWN_SETPGROUP) | Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
+            | Int16(POSIX_SPAWN_SETSIGDEF) | Int16(POSIX_SPAWN_SETSIGMASK)
         guard posix_spawnattr_setpgroup(&attributes, 0) == 0,
+              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+              posix_spawnattr_setsigmask(&attributes, &unblocked) == 0,
               posix_spawnattr_setflags(&attributes, flags) == 0
         else {
             throw MacOSHomebrewProcessError.launchFailed

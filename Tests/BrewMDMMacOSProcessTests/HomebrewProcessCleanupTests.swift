@@ -58,7 +58,7 @@ private struct TestProcessGroup {
         let arguments = [
             "/bin/sh",
             "-c",
-            "trap '' TERM; while :; do sleep 1; done",
+            "trap '' TERM; echo ready; while :; do sleep 1; done",
         ]
         let spawnResult = try HomebrewSpawnAttributes.withConfigured { attributes in
             withMutableCStringArray(arguments) { argumentPointers in
@@ -79,7 +79,8 @@ private struct TestProcessGroup {
         }
         close(stdoutPipe[1])
         close(stderrPipe[1])
-        guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]) else {
+        // A caller sends SIGTERM at once, so the shell must have set its trap first.
+        guard makeNonBlocking(stdoutPipe[0]), makeNonBlocking(stderrPipe[0]), awaitReadyLine(stdoutPipe[0]) else {
             _ = kill(-processIdentifier, SIGKILL)
             throw TestProcessError.setupFailed
         }
@@ -96,6 +97,14 @@ private struct TestProcessGroup {
         if stderrRead >= 0 { close(stderrRead); stderrRead = -1 }
         var status: Int32 = 0
         while waitpid(processIdentifier, &status, 0) < 0, errno == EINTR {}
+    }
+
+    /// Waits up to ten seconds for the line that the shell prints once it ignores SIGTERM.
+    private static func awaitReadyLine(_ descriptor: Int32) -> Bool {
+        let ready = Array("ready\n".utf8)
+        var pending = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        var line = [UInt8](repeating: 0, count: ready.count)
+        return poll(&pending, 1, 10_000) == 1 && read(descriptor, &line, line.count) == line.count && line == ready
     }
 
     private static func makeNonBlocking(_ descriptor: Int32) -> Bool {
