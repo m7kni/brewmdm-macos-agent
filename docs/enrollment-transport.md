@@ -102,7 +102,8 @@ for a token claim. Only the server's own refusal message counts as a refusal of
 the token. After a refusal, or when the retries run out, the daemon falls back
 to a new interactive claim, never to an approved session. When the retries run
 out, the daemon keeps the claim in memory and goes on with it before the next
-interactive claim, unless an install has put a newer token in place of its own.
+interactive claim, unless an install or a profile has put a newer token in place
+of its own.
 A staged token file stays until the server accepts the proof or refuses the
 token, so a restarted daemon claims with it again. The name of the first claim
 is not kept over a restart.

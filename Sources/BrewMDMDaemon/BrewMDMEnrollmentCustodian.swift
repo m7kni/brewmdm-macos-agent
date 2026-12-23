@@ -1123,18 +1123,15 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     ) async throws -> EnrollmentResult? {
         if let unanswered = unansweredTokenClaim {
             unansweredTokenClaim = nil
-            if unanswered.configuration.origin == configuration.origin {
+            if unanswered.configuration.origin == configuration.origin,
+               !isReplacedByProfile(unanswered, source: source, configuration: configuration) {
                 if let result = try await finishTokenClaim(unanswered) { return result }
                 // Still no clear answer: wait for the next claim. Otherwise this claim has
                 // ended, and a token that is still staged can claim again now.
                 guard unansweredTokenClaim == nil else { return nil }
             }
         }
-        let token: Data? = switch source {
-        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
-        case .file: try? preauthorisationConsumer.consume()
-        }
-        guard let token else { return nil }
+        guard let token = currentToken(source: source, configuration: configuration) else { return nil }
         let digest = Data(SHA256.hash(data: token))
         guard !settledTokenDigests.contains(digest) else {
             settleToken(token, source: source)
@@ -1158,6 +1155,32 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             try Task.checkCancellation()
             return nil
         }
+    }
+
+    private func currentToken(
+        source: BrewMDMEnrollmentConfiguration.TokenSource, configuration: BrewMDMEnrollmentConfiguration
+    ) -> Data? {
+        switch source {
+        case .profile: managedEnrollmentToken(configuration.origin.url.absoluteString)
+        case .file: try? preauthorisationConsumer.consume()
+        }
+    }
+
+    /// Whether a profile now gives a usable token other than the one this claim was made with.
+    /// `holdStagedFile` decides this for a file that replaces a file. A proved claim has spent
+    /// its token, so it goes on.
+    private func isReplacedByProfile(
+        _ claim: TokenClaim,
+        source: BrewMDMEnrollmentConfiguration.TokenSource,
+        configuration: BrewMDMEnrollmentConfiguration
+    ) -> Bool {
+        guard source == .profile, !claim.isProved,
+              let current = currentToken(source: source, configuration: configuration), current != claim.token,
+              !settledTokenDigests.contains(Data(SHA256.hash(data: current)))
+        else { return false }
+        // The configuration no longer names the file, so nothing would claim with it again.
+        if claim.source == .file { try? discardStagedToken() }
+        return true
     }
 
     /// Proves and completes a token claim. When the server gives no clear answer the claim is
