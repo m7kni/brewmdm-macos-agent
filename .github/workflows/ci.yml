@@ -16,11 +16,12 @@ on:
 permissions:
   contents: read
 
-# A newer revision of a pull request supersedes that pull request's older run. Every other run (a
-# push to main, a manual dispatch) gets a group of its own, so none is cancelled by a close
-# merge: a finished run per main commit is the evidence the commit passed.
+# A newer revision of a pull request supersedes that pull request's older run. Pushes to main share
+# one group: the running one finishes, and a waiting one gives way to a newer push, which contains
+# its commit, because the hosted Mac runners are few. A rerun or a manual dispatch gets a group of
+# its own, so an old commit never replaces a newer one that is waiting.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
