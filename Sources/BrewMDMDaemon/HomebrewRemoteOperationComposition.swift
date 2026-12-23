@@ -412,7 +412,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
         )
     }
 
-    /// The policy's scripts run as before only when there is no runner, or no work route.
+    /// The policy's scripts run as before only when there is no runner, or no work route and no
+    /// stored work that may still run.
     private static func exchangeScriptWork(custodian: BrewMDMEnrollmentCustodian) async -> Bool {
         if ScriptWorkCourier.runnerIsAbsent() { return true }
         guard let context = try? await custodian.verifiedReportingContext(),
