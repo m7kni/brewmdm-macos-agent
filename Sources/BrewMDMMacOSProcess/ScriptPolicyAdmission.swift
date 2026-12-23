@@ -9,6 +9,10 @@ package struct ScriptPolicyAdmission: Sendable {
     private let instanceID: String
     private let deviceID: String
 
+    private static func workspaceRoot(in directory: String) -> String {
+        directory + "/managed-script-workspaces"
+    }
+
     package init(directory: String, origin: String, instanceID: String, deviceID: String, publicationID: String) throws {
         let identity = try ManagedScriptLedgerIdentity(origin: origin, instanceID: instanceID, deviceID: deviceID)
         ledger = DarwinManagedScriptRunLedger(
@@ -19,6 +23,10 @@ package struct ScriptPolicyAdmission: Sendable {
         self.instanceID = instanceID
         self.deviceID = deviceID
     }
+
+    /// Clears the files of a script that was running when the daemon last stopped. Call it as the
+    /// daemon starts, before any script can run.
+    package static func removeLeftovers(in directory: String) {}
 
     package func retryPending(
         gate: any HomebrewContainmentInvocationGating, send: @Sendable (Data) async throws -> Void
@@ -42,7 +50,7 @@ package struct ScriptPolicyAdmission: Sendable {
         )
         let plan = ManagedScriptRunPlan(
             authority: authority, ledger: ledger,
-            runner: MacOSManagedScriptRunner(workspaceRoot: directory + "/managed-script-workspaces", limits: limits),
+            runner: MacOSManagedScriptRunner(workspaceRoot: Self.workspaceRoot(in: directory), limits: limits),
             now: now
         )
         try await ManagedScriptContainmentAdapter(

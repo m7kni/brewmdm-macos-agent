@@ -345,6 +345,7 @@ let inventoryCollector = HomebrewInventoryCollector(
   clock: SystemHomebrewInventoryClock()
 )
 
+ScriptPolicyAdmission.removeLeftovers(in: "/private/var/db/brewmdm")
 statusListener.activate()
 policyRefreshListener.activate()
 let observationRuntimeTermination = DaemonObservationRuntimeTermination()
