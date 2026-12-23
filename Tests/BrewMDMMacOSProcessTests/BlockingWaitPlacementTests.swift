@@ -15,9 +15,10 @@ func brewWaitsLeaveTheCooperativePoolFree() async {
         }
     }
 
-    // A thread outside the pool watches, so the answer does not depend on the pool it asks about.
+    // Its own thread watches. A dispatch queue would not do: blocked pool threads can hold back its work too,
+    // and the watch would then begin only once the waits are over.
     let answered: Bool = await withCheckedContinuation { continuation in
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             let limit = DispatchTime.now() + 3
             for _ in 0 ..< runs where spawner.entered.wait(timeout: limit) == .timedOut { break }
             let answer = DispatchSemaphore(value: 0)
