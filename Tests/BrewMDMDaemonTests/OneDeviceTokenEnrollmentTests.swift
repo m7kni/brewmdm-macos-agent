@@ -21,6 +21,7 @@ private let stagedToken = Data(repeating: 7, count: DeviceAuthenticationV2Limits
 private let newerToken = Data(repeating: 9, count: DeviceAuthenticationV2Limits.credentialBytes)
 
 private let tokenSource = #""enrollmentTokenSource":"file""#
+private let profileSource = #""enrollmentTokenSource":"profile""#
 /// The keys that a Mac set up for the retired one-use flow still has in its configuration.
 private let retiredCoordinate = #""instanceId":"11111111-1111-4111-8111-111111111111","#
     + #""authorizationId":"22222222-2222-4222-8222-222222222222""#
@@ -116,6 +117,31 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(!mac.custodyHolds("pre-authorisation.v1"))
     }
 
+    @Test(
+        "a token that a profile delivers later replaces one with an unanswered claim",
+        arguments: [profileSource, tokenSource]
+    )
+    func newerProfileTokenTakesOver(_ firstSource: String) async throws {
+        let mac = try EnrollingMac(tokenKeys: firstSource)
+        let profileToken = Mutex(stagedToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { profileToken.withLock { $0 } },
+            whenInteractive: { [mac] in
+                profileToken.withLock { $0 = newerToken }
+                try mac.configure(tokenKeys: profileSource)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        // A file that a claim used does not stay behind when a profile takes its place.
+        #expect(mac.custodyHolds("pre-authorisation.v1") == (firstSource == profileSource))
+    }
+
     @Test("the staged token is locked against replacement while its claim is proved")
     func claimLocksTheStagedToken() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -165,7 +191,7 @@ struct OneDeviceTokenEnrollmentTests {
 
 /// Real configuration, custody and binding files owned by the test user. Production
 /// ownership and the live server are not exercised here.
-private final class EnrollingMac {
+private final class EnrollingMac: Sendable {
     private let root: URL
     private var custody: URL { root.appending(path: "custody") }
     private var configuration: URL { root.appending(path: "enrollment.v1.json") }
@@ -257,6 +283,7 @@ private final class EnrollingMac {
     func custodian(
         _ transport: ClaimRouteTransport,
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() },
+        profileToken: @escaping @Sendable () -> Data? = { nil },
         whenInteractive: (@Sendable () throws -> Void)? = nil
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
@@ -272,7 +299,8 @@ private final class EnrollingMac {
                 fileOwner: geteuid(), fileGroup: getegid()
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
-            statusUpdater: DiscardedStatus(), sleep: sleep
+            statusUpdater: DiscardedStatus(), sleep: sleep,
+            managedEnrollmentToken: { _ in profileToken() }
         )
     }
 }
