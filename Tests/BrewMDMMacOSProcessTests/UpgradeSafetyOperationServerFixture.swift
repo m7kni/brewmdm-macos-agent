@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import CryptoKit
 import Foundation
 
 @testable import BrewMDMMacOSProcess
@@ -131,5 +132,80 @@ actor UpgradeSafetyOperationServerFixture {
             "targetState": "failed",
             "acceptedAt": now(),
         ], options: [.sortedKeys])
+    }
+}
+
+actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
+    private enum ServerError: Error { case unavailable }
+
+    private let now: @Sendable () -> UInt64
+    private var unavailable = false
+    private var refusing = false
+    private(set) var attempts: [Data] = []
+    private var accepted: [UpgradeSafetyStatusV1] = []
+    private var chainHead: [String: UpgradeSafetyStatusV1] = [:]
+
+    init(now: @escaping @Sendable () -> UInt64) {
+        self.now = now
+    }
+
+    func setUnavailable(_ flag: Bool) { unavailable = flag }
+    func setRefusing(_ flag: Bool) { refusing = flag }
+    func statuses() -> [UpgradeSafetyStatusV1] { accepted }
+
+    func reportUpgradeSafetyStatus(_ body: Data) async throws -> UpgradeSafetyStatusDeliveryOutcome {
+        attempts.append(body)
+        if unavailable { throw ServerError.unavailable }
+        if refusing { throw UpgradeSafetyStatusRefusedError() }
+        let status = try UpgradeSafetyProtocolV1.decodeStatus(body)
+        if let head = chainHead[status.deferralId] {
+            if status.sequence <= head.sequence {
+                guard accepted.contains(status) else { return .conflict }
+                let receipt = try makeReceipt(for: status, acceptedAt: now())
+                return .accepted(receipt, replayed: true)
+            }
+            guard status.sequence == head.sequence + 1,
+                  status.previousStatusDigest == head.statusDigest,
+                  UpgradeSafetyProtocolV1.validTransition(from: head.state, to: status.state)
+            else { return .conflict }
+            if status.state == .deferredBlockingProcess {
+                guard status.deferralCount == head.deferralCount + 1 else { return .conflict }
+            } else {
+                guard status.deferralCount == head.deferralCount else { return .conflict }
+            }
+        } else {
+            guard status.sequence == 0, status.state == .evaluating else { return .conflict }
+        }
+        chainHead[status.deferralId] = status
+        accepted.append(status)
+        let receipt = try makeReceipt(for: status, acceptedAt: now())
+        return .accepted(receipt, replayed: false)
+    }
+
+    private func makeReceipt(
+        for status: UpgradeSafetyStatusV1,
+        acceptedAt: UInt64
+    ) throws -> UpgradeSafetyReceiptV1 {
+        var object: [String: Any] = [
+            "schemaId": "urn:brewmdm:protocol:upgrade-safety-receipt:v1",
+            "protocolVersion": UpgradeSafetyLimitsV1.protocolVersion,
+            "deferralId": status.deferralId,
+            "sequence": status.sequence,
+            "statusDigest": status.statusDigest,
+            "acceptedState": status.state.rawValue,
+            "acceptedAt": acceptedAt,
+        ]
+        let preimage = try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        object["receiptDigest"] = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
+            Data(SHA256.hash(data: preimage))
+        )
+        let raw = try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        return try UpgradeSafetyProtocolV1.decodeReceipt(raw)
     }
 }
