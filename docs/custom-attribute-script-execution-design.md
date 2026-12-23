@@ -6,16 +6,19 @@ This is the design for script-based custom attributes
 ([macos-agent#90](https://github.com/m7kni/brewmdm-macos-agent/issues/90)) and
 admin scripts
 ([macos-agent#288](https://github.com/m7kni/brewmdm-macos-agent/issues/288)).
-The shipped daemon runs both purposes. The two purposes share a runtime and an
-authority, not a destination for their results.
+The daemon on `main` runs both purposes, each as the service account. The two
+purposes share a runtime and an authority, not a destination for their results.
+The whole path has not yet been proved on a Mac against a server: see
+[Evidence before release](#evidence-before-release).
 
 The agent reads the [script authority contract](https://github.com/m7kni/brewmdm-protocol/blob/main/docs/protocol-batch-2026-12-16-script-authority.md):
-managed script v3 entries in signed effective policy v11, negotiated with
-`managed-scripts-reader/v3`. There is no new signing purpose. The daemon
-advertises that reader set on its device session, reads the original signed
-bytes of each online policy response, runs the due entries through the
-containment coordinator and reports each run on the authenticated result
-route.
+managed script v3 entries in signed effective policy v11 or v12, negotiated
+with `managed-scripts-reader/v3`. There is no new signing purpose. On its device
+session the daemon offers the v10 reader set, whose policy is v12, and falls
+back to the v9 set, whose policy is v11, when the server cannot use v10. It
+reads the original signed bytes of each online policy response, runs the due
+entries through the containment coordinator and reports each run on the
+authenticated result route.
 
 ## One non-root runtime
 
@@ -154,10 +157,10 @@ only through `ScriptPolicyAdmission`:
   bound to the pinned instance and device, the policy revision it started under,
   its start time and a run identifier.
   `ManagedScriptContainmentAdapter` adds the cross-process lease.
-- `ManagedScriptOnlineAuthority` authenticates the original v11 bytes against
-  the pinned key, device and current time, checks that they are the accepted
-  head, and reads each entry for its signed purpose. One entry outside the
-  closed schema, the context rules or the limits manifest refuses the whole
+- `ManagedScriptOnlineAuthority` authenticates the original v11 or v12 bytes
+  against the pinned key, device and current time, checks that they are the
+  accepted head, and reads each entry for its signed purpose. One entry outside
+  the closed schema, the context rules or the limits manifest refuses the whole
   list. `ManagedScriptManifestLimits` reads every bound from the protocol's
   limits manifest and has no defaults. There is no reader for the older v6
   entries, which carry no expiry.
@@ -190,7 +193,9 @@ A script runs as the service account, with no isolation from it:
 - It cannot use the device identity key directly. The root helper holds it and
   accepts only code-signed agent clients.
 
-Only an Owner may author a script for that reason.
+For that reason the server limits who may author one. An Owner or Admin writes
+and approves admin scripts. An Owner, or an agent credential acting for one,
+writes an attribute script.
 
 ## Evidence before release
 
