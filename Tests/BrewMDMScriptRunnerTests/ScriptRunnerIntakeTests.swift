@@ -86,7 +86,7 @@ struct ScriptRunnerIntakeTests {
         try mac.deliver(mac.document([mac.entry()], from: server))
         #expect(try await intake(mac).payload != nil)
         mac.advance(milliseconds: 1_000)
-        let history = mac.stateDirectory + "/history.v1.json"
+        let history = mac.record("history.v1.json")
         if state == "gone" {
             try FileManager.default.removeItem(atPath: history)
         } else {

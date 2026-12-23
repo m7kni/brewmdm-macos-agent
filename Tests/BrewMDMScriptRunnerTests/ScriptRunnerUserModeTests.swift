@@ -70,11 +70,15 @@ struct ScriptRunnerUserModeTests {
         try #require(descriptor >= 0)
         defer { _ = close(descriptor) }
         let start = try ScriptRunnerUserMode.readStart(from: descriptor, owner: ScriptRunnerFixture.owner)
-        #expect(start == ScriptRunnerUserStart(interpreter: Vocabulary.interpreterBash, environment: [
+        #expect(start.interpreter == Vocabulary.interpreterBash)
+        var environment = start.environment
+        let functionPath = environment.removeValue(forKey: "FPATH")
+        #expect(functionPath?.hasPrefix("/usr/share/zsh/site-functions") == true)
+        #expect(environment == [
             "BREWMDM_SCRIPT_RUN": run.runId, "HOME": "/Users/person", "LANG": "en_US.UTF-8", "LOGNAME": "person",
             "PARAM_SITE": "not for everyone", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "TMPDIR": "\(mac.stateDirectory)/runs/\(run.runId)/tmp", "USER": "person",
-        ]))
+        ])
     }
 
     @Test("a script that never began is reported as not started, and one that began keeps its status", arguments: [

@@ -26,7 +26,7 @@ struct ScriptRunnerTrustTests {
         mac.managedAddress.withLock { $0 = "https://mdm.example.test" }
         mac.served.withLock { $0 = FixtureServer(address: "https://other.example.test").root }
         #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
-        #expect(!FileManager.default.fileExists(atPath: mac.stateDirectory + "/trust.v1.json"))
+        #expect(!FileManager.default.fileExists(atPath: mac.record("trust.v1.json")))
     }
 
     @Test("with no address there is no trust, and a record outlives its address")
@@ -202,7 +202,7 @@ struct ScriptRunnerTrustTests {
         try await mac.pass()
         let record = try JSONDecoder().decode(
             ScriptRunnerTrustRecord.self,
-            from: Data(contentsOf: URL(fileURLWithPath: mac.stateDirectory + "/trust.v1.json"))
+            from: Data(contentsOf: URL(fileURLWithPath: mac.record("trust.v1.json")))
         )
         #expect(record.root == new.root)
     }
@@ -364,13 +364,26 @@ struct ScriptRunnerTrustTests {
         #expect(try await mac.pass().trustState == Vocabulary.trustStateReady)
     }
 
+    @Test("forgetting the server works when the history cannot be read now")
+    func resetTrustWithoutTheHistory() async throws {
+        // Root can read the file whatever its mode.
+        guard geteuid() != 0 else { return }
+        let (mac, _) = try await ScriptRunnerFixture.enrolled()
+        #expect(chmod(mac.record("history.v1.json"), 0) == 0)
+        let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
+        try pass.resetTrust()
+        for name in ["history.v1.json", "trust.v1.json"] {
+            #expect(!FileManager.default.fileExists(atPath: mac.record(name)))
+        }
+    }
+
     @Test("a record from a newer version stops work", arguments: ["trust.v1.json", "history.v1.json"])
     func unknownStateVersionIsRefused(name: String) async throws {
         let mac = try ScriptRunnerFixture()
         let server = FixtureServer()
         mac.trust(server)
         try await mac.pass()
-        let path = mac.stateDirectory + "/" + name
+        let path = mac.record(name)
         try mac.place(Data("{\"schemaVersion\":2}".utf8), at: path)
         try mac.deliver(mac.document(from: server, issuedAt: mac.now + 1_000))
         #expect(try await mac.pass().lastRefusal == Vocabulary.refusalStateVersionUnknown)
@@ -382,7 +395,7 @@ struct ScriptRunnerTrustTests {
         let mac = try ScriptRunnerFixture()
         mac.trust(FixtureServer())
         try await mac.pass()
-        try mac.place(Data("{".utf8), at: mac.stateDirectory + "/trust.v1.json")
+        try mac.place(Data("{".utf8), at: mac.record("trust.v1.json"))
         #expect(try await mac.pass().trustState == Vocabulary.trustStateServerNotTrusted)
         #expect(mac.requests.withLock { $0.count } == 1)
     }

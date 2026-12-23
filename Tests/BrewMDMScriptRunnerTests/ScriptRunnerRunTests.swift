@@ -289,8 +289,9 @@ struct ScriptRunnerRunTests {
         #expect(bash.last?.outcome == Vocabulary.outcomeExited)
     }
 
-    @Test("zsh, and a zsh that it starts, load functions only from the system's own directories")
-    func zshFunctionsAreTheSystems() throws {
+    /// Without a planted directory the child shows zsh's own default, unless the script passes on another.
+    @Test("zsh, and a zsh that it starts, load functions only from the system's own directories", arguments: [true, false])
+    func zshFunctionsAreTheSystems(isPlanted: Bool) throws {
         let mac = try ScriptRunnerFixture()
         let planted = mac.path + "/planted"
         #expect(mkdir(planted, 0o755) == 0)
@@ -307,7 +308,8 @@ struct ScriptRunnerRunTests {
         ))
         // It stands in for a shared directory that other accounts can write to and zsh reads first.
         let child = try ScriptRunnerChild.startSuspended(
-            zsh.command(script: mac.path + "/script"), environment: ["FPATH": planted], workingDirectory: "/"
+            zsh.command(script: mac.path + "/script"), environment: isPlanted ? ["FPATH": planted] : [:],
+            workingDirectory: "/"
         )
         child.resume()
         var status: Int32 = 0
@@ -322,6 +324,52 @@ struct ScriptRunnerRunTests {
             #expect(directories.count == 2)
             #expect(directories.allSatisfy { $0.hasPrefix("/usr/share/zsh/") })
         }
+    }
+
+    @Test("a zsh that a bash script starts loads functions only from the system's own directories")
+    func zshFromBashIsTheSystems() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(body: "/bin/zsh -f -c 'print -rl -- $fpath'")
+        let run = try #require(try await mac.run(entry, from: server).first)
+        let directories = run.stdout.split(separator: "\n")
+        #expect(directories.count == 2)
+        #expect(directories.allSatisfy { $0.hasPrefix("/usr/share/zsh/") })
+    }
+
+    /// Any account can give such a file a second name where it may pass through the directory. That
+    /// gives no way to change it, so it must not look damaged.
+    @Test("a second name for a file that only root can write changes nothing", arguments: [
+        "history", "trust", "pin", "enrolment", "zshenv",
+    ])
+    func secondNameChangesNothing(file: String) async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let path: String
+        switch file {
+        case "history":
+            path = mac.record("history.v1.json")
+        case "trust":
+            path = mac.record("trust.v1.json")
+        case "pin":
+            path = mac.path + "/policy-trust.v1.json"
+            try mac.place(JSONSerialization.data(withJSONObject: server.pin), at: path)
+        case "enrolment":
+            path = mac.path + "/enrollment.v1.json"
+            try mac.place(JSONSerialization.data(withJSONObject: ["origin": server.address]), at: path)
+        default:
+            path = mac.path + "/zshenv"
+            try mac.place(BrewCommandShellHook.bytes, at: path)
+        }
+        let once = mac.entry(body: "echo x >> '\(mac.path)/count'", interpreter: "zsh")
+        #expect(try await mac.run(once, from: server).map(\.outcome) == [Vocabulary.outcomeExited])
+
+        #expect(link(path, mac.path + "/second-name") == 0)
+        #expect(ScriptRunnerServerAddress.configured(mac.configuration()) == server.address)
+        let other = mac.entry(script: Self.otherScript, interpreter: "zsh")
+        let runs = try await mac.run(once, other, from: server)
+        #expect(runs.map(\.outcome) == [Vocabulary.outcomeExited, Vocabulary.outcomeExited])
+        #expect(mac.text("count") == "x\n")
+        #expect(try mac.status().trustState == Vocabulary.trustStateReady)
+        #expect(try mac.status().lastRefusal == nil)
     }
 
     @Test("a script's data arrives unchanged and never becomes part of its text")
@@ -346,7 +394,7 @@ struct ScriptRunnerRunTests {
         // The last three are the shell's own.
         let names = Set(lines.compactMap { $0.split(separator: "=").first.map(String.init) })
         #expect(names.subtracting(["PWD", "SHLVL", "_"]) == [
-            "BREWMDM_SCRIPT_RUN", "HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER",
+            "BREWMDM_SCRIPT_RUN", "FPATH", "HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER",
         ])
         #expect(lines.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"))
         #expect(lines.contains("HOME=/var/root"))
@@ -520,7 +568,7 @@ struct ScriptRunnerRunTests {
         try await mac.pass()
         mac.advance(milliseconds: 1)
         // A directory cannot be replaced like the temporary file that belongs here.
-        let blocked = mac.stateDirectory + "/.history.v1.json.tmp"
+        let blocked = mac.record(".history.v1.json.tmp")
         #expect(mkdir(blocked, 0o700) == 0)
         await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.pass() }
         #expect(mac.text("count") == "x\n")
@@ -536,7 +584,7 @@ struct ScriptRunnerRunTests {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
         let entry = mac.entry(body: "echo x >> '\(mac.path)/count'")
         try await mac.run(entry, from: server)
-        let history = mac.stateDirectory + "/history.v1.json"
+        let history = mac.record("history.v1.json")
         #expect(chmod(history, 0) == 0)
         await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.run(entry, from: server) }
         #expect(chmod(history, 0o600) == 0)
@@ -556,7 +604,7 @@ struct ScriptRunnerRunTests {
         }
         let full = try fill(1 + ScriptRunnerState.maximumBytes - fill(1).count)
         #expect(full.count == ScriptRunnerState.maximumBytes)
-        try mac.place(full, at: mac.stateDirectory + "/history.v1.json", mode: 0o600)
+        try mac.place(full, at: mac.record("history.v1.json"), mode: 0o600)
 
         let entry = mac.entry(body: "touch '\(mac.path)/ran'")
         await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.run(entry, from: server) }

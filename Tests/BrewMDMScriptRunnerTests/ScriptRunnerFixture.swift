@@ -82,6 +82,9 @@ final class ScriptRunnerFixture: Sendable {
     var workFile: String { path + "/script-work.v1.json" }
     var stateDirectory: String { path + "/state" }
 
+    /// Where the job keeps a record of its own.
+    func record(_ name: String) -> String { stateDirectory + "/" + name }
+
     func configuration() -> ScriptRunnerConfiguration {
         ScriptRunnerConfiguration(
             stateDirectory: stateDirectory,
@@ -150,7 +153,7 @@ final class ScriptRunnerFixture: Sendable {
 
     func history() throws -> ScriptRunnerHistory {
         try JSONDecoder().decode(
-            ScriptRunnerHistory.self, from: Data(contentsOf: URL(fileURLWithPath: stateDirectory + "/history.v1.json"))
+            ScriptRunnerHistory.self, from: Data(contentsOf: URL(fileURLWithPath: record("history.v1.json")))
         )
     }
 
