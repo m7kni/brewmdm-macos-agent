@@ -707,6 +707,36 @@ extension ManagedScriptContainmentTests {
         #expect(record.attribute == nil)
     }
 
+    @Test("a value that reads as a command is reported as text and never run or used as a name")
+    func attributeValueStaysData() async throws {
+        let workspace = try PrivateDirectory()
+        defer { withExtendedLifetime(workspace) {} }
+        let account = ManagedScriptServiceAccount(userID: getuid(), groupID: getgid())
+        try #require(account.userID != 0 && account.groupID != 0)
+        let runner = MacOSManagedScriptRunner(
+            workspaceRoot: workspace.path + "/runs",
+            limits: try #require(ManagedScriptLimits(bodyBytes: 256, outputBytes: 128, timeoutSeconds: 5)),
+            serviceAccount: { account }, executablePaths: { _, interpreter in interpreter.executablePaths }
+        )
+        let marker = workspace.path + "/m"
+        let value = "$(touch \(marker))"
+        let identity = "10000000-0000-4000-8000-000000000002"
+        let entry = script(identity, revision: 1, schedule: .every(seconds: 3600), body: "echo '\(value)'")
+        let fixture = try await Fixture(scripts: [entry], executionRunner: runner)
+
+        let run = try #require(try await fixture.runDueScripts().first)
+        let bytes = try ManagedScriptResultRecordV1.encode(run, limits: managedScriptManifestLimits())
+        let record = try decodeManagedScriptResultV1(bytes)
+
+        #expect(record.attribute == ManagedScriptResultAttributeV1(
+            definitionId: "40000000-0000-4000-8000-000000000004", valueType: "string", value: .string(value)
+        ))
+        // The value adds no script and no replay key, and nothing evaluates it.
+        #expect(try await fixture.runDueScripts().isEmpty)
+        #expect(try fixture.ledger.records().keys.sorted() == [identity])
+        #expect(!FileManager.default.fileExists(atPath: marker))
+    }
+
     @Test("a changed revision runs under the lease and only a complete child result carries a value")
     func reportsChangedAttributeRevision() async throws {
         let workspace = try PrivateDirectory()
