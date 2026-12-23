@@ -315,6 +315,23 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(fresh.key != selection.key)
   }
 
+  @Test("a conflict refuses a signed package request too")
+  func packageConflictIsRefused() async throws {
+    let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("")
+    let selection = try #require(model.selection(for: ManagedCatalogueModelClient.initial))
+    let sending = Task { await model.request(selection) }
+    await client.waitForSubmission()
+    client.finishSubmission(error: .unavailable(.httpStatus(409)))
+    await sending.value
+    guard case .refused? = readyPage(model)?.action else {
+      Issue.record("Expected a conflict to be shown as a refusal")
+      return
+    }
+    #expect(model.selection(for: ManagedCatalogueModelClient.initial) == nil)
+  }
+
   @Test("the next page keeps the version that issued its cursor and must follow both lists")
   func nextPageKeepsVersion() async throws {
     let client = ManagedCatalogueModelClient()
