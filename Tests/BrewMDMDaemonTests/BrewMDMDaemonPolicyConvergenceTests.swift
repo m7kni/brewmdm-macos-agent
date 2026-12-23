@@ -140,6 +140,20 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
     }
 
+    @Test("a waiting report shows in the status until the server accepts it")
+    func waitingReportShowsInStatus() {
+        let statusStore = BrewMDMDaemonStatusStore(operationProjection: { nil })
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+
+        #expect(statusStore.recordReportWaiting(true))
+        #expect(!statusStore.recordReportWaiting(true))
+        statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        #expect(statusStore.daemonStatus().blockingReason == .reportDeliveryWaiting)
+
+        #expect(statusStore.recordReportWaiting(false))
+        #expect(statusStore.daemonStatus().state == .enrolled)
+    }
+
     @Test("a policy fault stays visible until a refresh gets an answer", arguments: [
         BrewMDMDaemonBlockingReason.policyTrustUnavailable, .policyAuthorityChanged,
     ])

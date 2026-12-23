@@ -82,7 +82,7 @@ final class BrewMDMFirstRunFlow: ObservableObject {
       observedAwaitingApproval = true
     }
     guard step == .live else { return }
-    if case .enrolled = status {
+    if status.isEnrolled {
       step = .enrolled(newlyApproved: observedAwaitingApproval)
     }
   }
@@ -91,7 +91,7 @@ final class BrewMDMFirstRunFlow: ObservableObject {
     if case .awaitingApproval = status {
       observedAwaitingApproval = true
     }
-    if case .enrolled = status {
+    if status.isEnrolled {
       step = .enrolled(newlyApproved: observedAwaitingApproval)
     } else {
       step = .live
@@ -261,7 +261,7 @@ struct BrewMDMFirstRunView: View {
     switch status.status {
     case .awaitingApproval(let presentation):
       awaitingApproval(presentation)
-    case .enrolled:
+    case .enrolled, .notConverging(.reportDeliveryWaiting):
       enrolled(newlyApproved: false)
     case .starting, .notConfigured, .notConverging, .failedClosed, .unavailable:
       BrewMDMStatusHero(

@@ -131,6 +131,7 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         case .policyTrustUnavailable: .policyTrustUnavailable
         case .policyAuthorityChanged: .policyAuthorityChanged
         case .inventoryPublicationUnavailable: .inventoryUnavailable
+        case .reportDeliveryWaiting: .unclassified
         }
     }
 }

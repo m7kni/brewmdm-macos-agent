@@ -74,6 +74,8 @@ package struct HomebrewRemoteOperationWorker: Sendable {
     private let tapWorker: any HomebrewRemoteTapWorkerRunning
     private let policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing
     private let upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining
+    /// Told on each recovery whether a containment report is holding package work.
+    private let reportWaiting: @Sendable (Bool) -> Void
 
     package init(
         client: HomebrewRemoteOperationClient,
@@ -104,7 +106,8 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         tapWorker: any HomebrewRemoteTapWorkerRunning = NoTapWorker(),
         policyConvergenceRefresher: any HomebrewRemotePolicyConvergenceRefreshing =
             NoPolicyConvergenceRefresher(),
-        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer()
+        upgradeSafetyDrainer: any HomebrewRemoteUpgradeSafetyDraining = NoUpgradeSafetyDrainer(),
+        reportWaiting: @escaping @Sendable (Bool) -> Void = { _ in }
     ) {
         self.client = client
         self.committer = committer
@@ -114,6 +117,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         self.tapWorker = tapWorker
         self.policyConvergenceRefresher = policyConvergenceRefresher
         self.upgradeSafetyDrainer = upgradeSafetyDrainer
+        self.reportWaiting = reportWaiting
     }
 
     package func runCycle() async -> HomebrewRemoteOperationWorkerCycleOutcome {
@@ -183,10 +187,17 @@ package struct HomebrewRemoteOperationWorker: Sendable {
             if let recovered = try committer.recoverOperation() {
                 let outcome = try await runner.run(recovered)
                 guard !Task.isCancelled else { return .cancelled }
+                if case .reportDeliveryPending = outcome {
+                    try await waitForReport()
+                    return recoveryRetry
+                }
+                reportWaiting(false)
                 if case .upgradeSafetyDeferred(let retryAfterSeconds, _) = outcome {
                     return .recoveryRetry(afterSeconds: max(1, retryAfterSeconds))
                 }
                 guard outcomeAllowsPolling(outcome) else { return recoveryRetry }
+            } else {
+                reportWaiting(false)
             }
         } catch {
             return recoveryRetry
@@ -218,11 +229,7 @@ package struct HomebrewRemoteOperationWorker: Sendable {
 
         switch offer {
         case .command(let command):
-            let processed = await commandWorker.run(command)
-            // Reporting is intentionally detached from command processing: a
-            // telemetry outage must not delay or alter the read-only invocation.
-            Task { await commandTelemetryReporter(command) }
-            return processed ? .operationProcessed : recoveryRetry
+            return await run(command) ? .operationProcessed : recoveryRetry
         case .operation(let operation):
             do {
                 let remoteOperation = try committer.persistReceivedOffer(operation)
@@ -241,6 +248,14 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         }
     }
 
+    // Reporting is detached from command processing: a telemetry outage must
+    // not delay or alter the read-only invocation.
+    private func run(_ command: CommandOfferV1) async -> Bool {
+        let processed = await commandWorker.run(command)
+        Task { await commandTelemetryReporter(command) }
+        return processed
+    }
+
     private var recoveryRetry: HomebrewRemoteOperationWorkerCycleOutcome {
         .recoveryRetry(afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds)
     }
@@ -249,8 +264,24 @@ package struct HomebrewRemoteOperationWorker: Sendable {
         do {
             try await committer.deliverPendingResult()
             return true
+        } catch HomebrewRemoteOperationClientError.refused,
+                HomebrewRemoteOperationClientError.unauthorized {
+            // The latch is still held until the server settles this result.
+            try? await waitForReport()
+            return false
         } catch {
             return false
+        }
+    }
+
+    /// Holds package work and taps, because a new offer would replace the journal
+    /// that holds the unsettled report. A command only reads, so it still runs.
+    private func waitForReport() async throws {
+        reportWaiting(true)
+        if let command = try await client.receiveCommandOffer(skipping: { [commandWorker] in
+            commandWorker.hasGivenUp($0)
+        }) {
+            _ = await run(command)
         }
     }
 

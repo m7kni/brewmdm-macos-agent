@@ -12,6 +12,11 @@ enum BrewMDMAppStatus: Equatable, Sendable {
   case failedClosed
   case unavailable
 
+  /// A waiting report holds package changes only; the Mac stays enrolled.
+  var isEnrolled: Bool {
+    self == .enrolled || self == .notConverging(.reportDeliveryWaiting)
+  }
+
   init(snapshot: BrewMDMDaemonStatusSnapshot) {
     switch snapshot.state {
     case .starting:
@@ -282,7 +287,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
   var isDaemonReachable: Bool { daemonConnection == .connected }
 
   var pendingNativeUpdatesClient: (any BrewMDMPendingNativeUpdatesRequesting)? {
-    guard status == .enrolled, isDaemonReachable else { return nil }
+    guard status.isEnrolled, isDaemonReachable else { return nil }
     return client as? any BrewMDMPendingNativeUpdatesRequesting
   }
 
@@ -553,7 +558,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
         recordAgentVersion(installedVersion)
       }
       guard generation == refreshGeneration else { return }
-      if refreshedSnapshot.state == .enrolled {
+      if refreshedSnapshot.state == .enrolled
+        || refreshedSnapshot.blockingReason == .reportDeliveryWaiting
+      {
         await refreshCatalogue(generation: generation)
       } else {
         cataloguePresentation = .unavailable(

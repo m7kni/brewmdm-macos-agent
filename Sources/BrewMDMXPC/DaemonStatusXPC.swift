@@ -22,6 +22,8 @@ public enum BrewMDMDaemonBlockingReason: String, Equatable, Sendable {
   case policyTrustUnavailable = "policy-trust-unavailable"
   case policyAuthorityChanged = "policy-authority-changed"
   case inventoryPublicationUnavailable = "inventory-publication-unavailable"
+  /// The server has not accepted a change report, so package work waits.
+  case reportDeliveryWaiting = "report-delivery-waiting"
 }
 
 public enum BrewMDMDaemonStatusError: Error, Equatable, Sendable {

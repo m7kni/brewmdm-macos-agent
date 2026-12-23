@@ -555,6 +555,61 @@ struct UpgradeSafetyIntegrationTests {
         #expect(attempts[0] == attempts[1])
     }
 
+    @Test("a status the server keeps refusing is dropped, but not at once")
+    func lastingStatusRefusalIsDropped() async throws {
+        let startTime: UInt64 = 1_800_000_000
+        let harness = try await UpgradeSafetyHarness(
+            blockingBehavior: .defer,
+            deadlineAt: startTime + 86_400,
+            initialNow: startTime,
+            initialRunning: []
+        )
+        defer { harness.cleanup() }
+
+        await harness.statusServer.setRefusing(true)
+        _ = await harness.worker.runCycle()
+        let sent = await harness.statusServer.attempts
+        let refused = try #require(sent.first)
+
+        // Refused often enough, but not for long enough.
+        harness.clock.set(startTime + 299)
+        for _ in 0 ..< 5 {
+            #expect(await harness.upgradeSafety.drainPendingDeliveries() == false)
+        }
+
+        // The first offer's lease has ended, so the server offers the upgrade again.
+        let renewed = try harness.makeOffer(
+            operationID: "40000000-0000-4000-8000-000000000096",
+            deliveryAttemptID: "50000000-0000-4000-8000-000000000096",
+            offeredAt: startTime + 300,
+            leaseExpiresAt: startTime + 420
+        )
+        await harness.operationServer.enqueueOffer(renewed)
+        harness.clock.set(startTime + 300)
+
+        // The status is dropped while the renewed offer is valid. That is no permission to upgrade.
+        let decision = await harness.upgradeSafety.evaluateBeforePreflight(
+            operation: try UpgradeSafetyHarness.operation(from: renewed),
+            policy: harness.policy
+        )
+        #expect(decision == .deferred(retryAfterSeconds: 60, offerInvalidated: false))
+        let pending = try #require(try harness.store.load()).pendingDeliveries
+        #expect(!pending.contains { $0.wireBytes == refused })
+        _ = await harness.worker.runCycle()
+        #expect(await harness.executor.executionCount == 0)
+        #expect(await harness.statusServer.statuses().isEmpty)
+
+        // Once the server accepts statuses again, the renewed offer is evaluated and runs.
+        await harness.statusServer.setRefusing(false)
+        for _ in 0 ..< 2 {
+            _ = await harness.worker.runCycle()
+        }
+        #expect(await harness.executor.executionCount == 1)
+        let statuses = await harness.statusServer.statuses()
+        #expect(statuses.map(\.state) == [.evaluating, .ready, .started])
+        #expect(statuses.allSatisfy { $0.operationId == renewed.operationId })
+    }
+
     @Test("the detector sees an application from a different user's session")
     func productionDetectorFindsUserSessionApplication() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -920,78 +975,6 @@ private final class MutableDetector: UpgradeSafetyBlockingProcessDetecting, Send
         let snapshot = state.withLock { $0 }
         if snapshot.failing { throw UpgradeSafetyDeferralError.detectionUnavailable }
         return snapshot.running
-    }
-}
-
-private actor SyntheticUpgradeSafetyStatusServer: UpgradeSafetyStatusReporting {
-    private enum ServerError: Error { case unavailable }
-
-    private let now: @Sendable () -> UInt64
-    private var unavailable = false
-    private(set) var attempts: [Data] = []
-    private var accepted: [UpgradeSafetyStatusV1] = []
-    private var chainHead: [String: UpgradeSafetyStatusV1] = [:]
-
-    init(now: @escaping @Sendable () -> UInt64) {
-        self.now = now
-    }
-
-    func setUnavailable(_ flag: Bool) { unavailable = flag }
-    func statuses() -> [UpgradeSafetyStatusV1] { accepted }
-
-    func reportUpgradeSafetyStatus(_ body: Data) async throws -> UpgradeSafetyStatusDeliveryOutcome {
-        attempts.append(body)
-        if unavailable { throw ServerError.unavailable }
-        let status = try UpgradeSafetyProtocolV1.decodeStatus(body)
-        if let head = chainHead[status.deferralId] {
-            if status.sequence <= head.sequence {
-                guard accepted.contains(status) else { return .conflict }
-                let receipt = try makeReceipt(for: status, acceptedAt: now())
-                return .accepted(receipt, replayed: true)
-            }
-            guard status.sequence == head.sequence + 1,
-                  status.previousStatusDigest == head.statusDigest,
-                  UpgradeSafetyProtocolV1.validTransition(from: head.state, to: status.state)
-            else { return .conflict }
-            if status.state == .deferredBlockingProcess {
-                guard status.deferralCount == head.deferralCount + 1 else { return .conflict }
-            } else {
-                guard status.deferralCount == head.deferralCount else { return .conflict }
-            }
-        } else {
-            guard status.sequence == 0, status.state == .evaluating else { return .conflict }
-        }
-        chainHead[status.deferralId] = status
-        accepted.append(status)
-        let receipt = try makeReceipt(for: status, acceptedAt: now())
-        return .accepted(receipt, replayed: false)
-    }
-
-    private func makeReceipt(
-        for status: UpgradeSafetyStatusV1,
-        acceptedAt: UInt64
-    ) throws -> UpgradeSafetyReceiptV1 {
-        var object: [String: Any] = [
-            "schemaId": "urn:brewmdm:protocol:upgrade-safety-receipt:v1",
-            "protocolVersion": UpgradeSafetyLimitsV1.protocolVersion,
-            "deferralId": status.deferralId,
-            "sequence": status.sequence,
-            "statusDigest": status.statusDigest,
-            "acceptedState": status.state.rawValue,
-            "acceptedAt": acceptedAt,
-        ]
-        let preimage = try JSONSerialization.data(
-            withJSONObject: object,
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        object["receiptDigest"] = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(
-            Data(SHA256.hash(data: preimage))
-        )
-        let raw = try JSONSerialization.data(
-            withJSONObject: object,
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        return try UpgradeSafetyProtocolV1.decodeReceipt(raw)
     }
 }
 

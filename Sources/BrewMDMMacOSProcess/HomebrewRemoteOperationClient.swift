@@ -123,19 +123,8 @@ package struct HomebrewRemoteOperationClient: Sendable {
     package func receiveNextOffer(
         skippingCommand: @Sendable (CommandOfferV1) -> Bool = { _ in false }
     ) async throws -> HomebrewRemoteOffer? {
-        if let bytes = try await retry(ports.receiveCommandOffer) {
-            do {
-                let offer = try decodeCommandOfferV1(bytes)
-                guard offer.leaseExpiresAt > now() else {
-                    throw HomebrewRemoteOperationClientError.invalidOffer
-                }
-                // A command whose report was given up must not hide the other work.
-                if !skippingCommand(offer) { return .command(offer) }
-            } catch let error as HomebrewRemoteOperationClientError {
-                throw error
-            } catch {
-                throw HomebrewRemoteOperationClientError.invalidOffer
-            }
+        if let command = try await receiveCommandOffer(skipping: skippingCommand) {
+            return .command(command)
         }
         guard let bytes = try await retry(ports.receiveOffer) else { return nil }
         if let offer = try? decodeOperationOfferV1(bytes) {
@@ -150,6 +139,25 @@ package struct HomebrewRemoteOperationClient: Sendable {
                 throw HomebrewRemoteOperationClientError.invalidOffer
             }
             return .tap(offer, exactOfferBytes: bytes)
+        } catch {
+            throw HomebrewRemoteOperationClientError.invalidOffer
+        }
+    }
+
+    /// Polls the command route alone, for when package work has to wait.
+    package func receiveCommandOffer(
+        skipping: @Sendable (CommandOfferV1) -> Bool
+    ) async throws -> CommandOfferV1? {
+        guard let bytes = try await retry(ports.receiveCommandOffer) else { return nil }
+        do {
+            let offer = try decodeCommandOfferV1(bytes)
+            guard offer.leaseExpiresAt > now() else {
+                throw HomebrewRemoteOperationClientError.invalidOffer
+            }
+            // A command whose report was given up must not hide the other work.
+            return skipping(offer) ? nil : offer
+        } catch let error as HomebrewRemoteOperationClientError {
+            throw error
         } catch {
             throw HomebrewRemoteOperationClientError.invalidOffer
         }

@@ -1149,9 +1149,9 @@ package final class HomebrewRemoteOperationJournalCommitter:
     {
             return nil
         }
-        // A containment report still waiting is flushed through recovery, so it
-        // keeps the operation even when another of its reports was given up.
-        if record.terminalDisposition != "report-pending",
+        // The containment latch is flushed and cleared through recovery, so a report
+        // or result still pending keeps the operation even when it was given up.
+        if !["report-pending", "result-pending"].contains(record.terminalDisposition ?? ""),
            journal.refusals.isGivenUp(record.deliveryAttemptId) {
             return nil
         }

@@ -16,7 +16,7 @@ package final class HomebrewReportRefusals: Sendable {
         var givenUp = ""
     }
 
-    private let marker: URL
+    private let marker: URL?
     private let onGiveUp: @Sendable () -> Void
     private let count = OSAllocatedUnfairLock(initialState: Count())
 
@@ -25,8 +25,15 @@ package final class HomebrewReportRefusals: Sendable {
         self.onGiveUp = onGiveUp
     }
 
+    /// Counts only, for a report whose own store forgets it once given up.
+    init() {
+        marker = nil
+        onGiveUp = {}
+    }
+
     package func isGivenUp(_ attempt: String) -> Bool {
         if count.withLock({ $0.givenUp }) == attempt { return true }
+        guard let marker else { return false }
         return (try? Data(contentsOf: marker)) == Data(attempt.utf8)
     }
 
@@ -45,7 +52,7 @@ package final class HomebrewReportRefusals: Sendable {
     func giveUp(_ attempt: String) {
         count.withLock { $0.givenUp = attempt }
         // A failed write costs only a repeat of the count after a restart.
-        if (try? Data(attempt.utf8).write(to: marker, options: .atomic)) != nil {
+        if let marker, (try? Data(attempt.utf8).write(to: marker, options: .atomic)) != nil {
             // Every file the daemon keeps here is private to it.
             _ = chmod(marker.path, S_IRUSR | S_IWUSR)
         }

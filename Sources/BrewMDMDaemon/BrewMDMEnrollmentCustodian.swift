@@ -30,6 +30,7 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     private var noPolicyAssigned = false
     /// Why policy is blocked. It outlives a runtime start and ends with the next answered refresh.
     private var policyBlock: BrewMDMDaemonBlockingReason?
+    private var reportWaiting = false
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
@@ -62,10 +63,12 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     private func blockedByPolicy(
         _ snapshot: BrewMDMDaemonStatusSnapshot
     ) -> BrewMDMDaemonStatusSnapshot {
-        guard snapshot.state == .enrolled, let policyBlock else { return snapshot }
+        guard snapshot.state == .enrolled,
+              let reason = policyBlock ?? (reportWaiting ? .reportDeliveryWaiting : nil)
+        else { return snapshot }
         return (try? BrewMDMDaemonStatusSnapshot.status(
             state: .enrolledNotConverging,
-            blockingReason: policyBlock,
+            blockingReason: reason,
             lastCheckInAt: nil,
             compliance: .notEvaluated,
             activeOperation: nil,
@@ -136,8 +139,21 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
             guard failure == nil || failure == .noPolicyAssigned else { return }
             policyBlock = nil
             if let reason = snapshot.blockingReason, Self.isPolicyBlock(reason) {
-                apply(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+                apply(blockedByPolicy(BrewMDMDaemonStatusSnapshot(state: .enrolled)))
             }
+        }
+    }
+
+    /// Shows that package work waits for the server to accept a change report.
+    /// True when this changed what the store last heard.
+    package func recordReportWaiting(_ waiting: Bool) -> Bool {
+        lock.withLock {
+            let changed = reportWaiting != waiting
+            reportWaiting = waiting
+            if snapshot.state == .enrolled || snapshot.blockingReason == .reportDeliveryWaiting {
+                apply(blockedByPolicy(BrewMDMDaemonStatusSnapshot(state: .enrolled)))
+            }
+            return changed
         }
     }
 
