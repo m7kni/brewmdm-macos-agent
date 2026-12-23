@@ -361,7 +361,7 @@ enum BrewMDMContainmentExecutorMain {
             try await direct.refreshPolicy()
             return
         }
-        let daemon = DaemonPolicyRefreshAdapter(
+        let daemon = BrewMDMContainmentDaemonPolicyRefreshAdapter(
             client: BrewMDMDaemonPolicyRefreshClient(
                 machServiceName: configuration.machServiceName,
                 daemonIdentity: configuration.daemonIdentity
@@ -467,18 +467,6 @@ private struct ContainmentSessionAcquirer: DeviceSessionAcquiring {
             binding: binding,
             signingKey: signingKey
         )
-    }
-}
-
-private struct DaemonPolicyRefreshAdapter: BrewMDMContainmentPolicyRefreshing {
-    let client: any BrewMDMDaemonPolicyRefreshRequesting
-
-    func refreshPolicy() async throws {
-        do {
-            try await client.refreshPolicy()
-        } catch {
-            throw BrewMDMContainmentPolicyRefreshError.unavailable
-        }
     }
 }
 

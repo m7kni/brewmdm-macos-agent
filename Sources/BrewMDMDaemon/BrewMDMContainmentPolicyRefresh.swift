@@ -52,6 +52,10 @@ package struct BrewMDMContainmentPolicyRefreshCoordinator: Sendable {
             // would mint a credential and run a network refresh for work the
             // caller has already abandoned.
             throw CancellationError()
+        } catch PolicyRefreshError.noPolicyAssigned {
+            // The daemon reached the control plane and this is its answer.
+            // Asking again with a new session cannot change it.
+            throw PolicyRefreshError.noPolicyAssigned
         } catch {
             try await direct.refreshPolicy()
         }
@@ -180,8 +184,29 @@ package struct BrewMDMDaemonPolicyRefreshPerformer: BrewMDMDaemonPolicyRefreshPe
         do {
             try await refresher.refresh()
             return .refreshed
+        } catch PolicyRefreshError.noPolicyAssigned {
+            return .noPolicyAssigned
         } catch {
             return .failed
+        }
+    }
+}
+
+/// The daemon route as the containment process sees it over local IPC.
+package struct BrewMDMContainmentDaemonPolicyRefreshAdapter: BrewMDMContainmentPolicyRefreshing {
+    private let client: any BrewMDMDaemonPolicyRefreshRequesting
+
+    package init(client: any BrewMDMDaemonPolicyRefreshRequesting) {
+        self.client = client
+    }
+
+    package func refreshPolicy() async throws {
+        do {
+            try await client.refreshPolicy()
+        } catch BrewMDMDaemonPolicyRefreshClientError.noPolicyAssigned {
+            throw PolicyRefreshError.noPolicyAssigned
+        } catch {
+            throw BrewMDMContainmentPolicyRefreshError.unavailable
         }
     }
 }

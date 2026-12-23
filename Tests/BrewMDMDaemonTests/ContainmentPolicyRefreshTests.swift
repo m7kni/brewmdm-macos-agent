@@ -1,4 +1,6 @@
 import BrewMDMReportingTransport
+import BrewMDMXPC
+import Foundation
 import Testing
 
 @testable import BrewMDMDaemon
@@ -49,6 +51,28 @@ struct ContainmentPolicyRefreshTests {
         }
     }
 
+    @Test("a daemon answer of no assigned policy is final and mints no direct session")
+    func noAssignedPolicyDoesNotFallThroughToDirectMint() async {
+        let direct = RefreshRecorder()
+        let router = BrewMDMContainmentPolicyRefreshCoordinator(
+            daemon: NoAssignedPolicyRefresher(),
+            direct: direct,
+            deadline: immediateDeadline
+        )
+
+        await #expect(throws: PolicyRefreshError.noPolicyAssigned) { try await router.refresh() }
+        #expect(await direct.refreshCount == 0)
+    }
+
+    @Test("the daemon's local reply carries no assigned policy to the containment caller")
+    func noAssignedPolicyCrossesLocalIPC() async {
+        let adapter = BrewMDMContainmentDaemonPolicyRefreshAdapter(client: RepliedClient())
+
+        await #expect(throws: PolicyRefreshError.noPolicyAssigned) {
+            try await adapter.refreshPolicy()
+        }
+    }
+
     @Test("the default daemon deadline is the transport's own end-to-end request ceiling")
     func defaultDeadlineMirrorsTheTransportResourceTimeout() {
         // The daemon refreshes over the network on the caller's behalf, so this
@@ -91,6 +115,18 @@ struct ContainmentPolicyRefreshTests {
         await #expect(throws: CancellationError.self) { try await refresh.value }
         #expect(await direct.refreshCount == 0)
         #expect(await daemon.refreshCount == 0)
+    }
+}
+
+private struct NoAssignedPolicyRefresher: BrewMDMContainmentPolicyRefreshing {
+    func refreshPolicy() async throws { throw PolicyRefreshError.noPolicyAssigned }
+}
+
+private struct RepliedClient: BrewMDMDaemonPolicyRefreshRequesting {
+    func refreshPolicy() async throws {
+        let identifier = UUID()
+        _ = try BrewMDMDaemonPolicyRefreshReplyValidator.validate(
+            .init(requestIdentifier: identifier, outcome: .noPolicyAssigned), for: identifier)
     }
 }
 

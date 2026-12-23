@@ -5,6 +5,8 @@ public enum BrewMDMDaemonPolicyRefreshOutcome: String, Equatable, Sendable {
     case refreshed
     case refused
     case failed
+    /// The control plane answered that this device has no assigned policy.
+    case noPolicyAssigned
 }
 
 public enum BrewMDMDaemonPolicyRefreshClientError: Error, Equatable, Sendable {
@@ -13,6 +15,7 @@ public enum BrewMDMDaemonPolicyRefreshClientError: Error, Equatable, Sendable {
     case invalidReply
     case refused
     case failed
+    case noPolicyAssigned
 }
 
 public struct BrewMDMDaemonPolicyRefreshMachServiceName: Equatable, Sendable {
@@ -221,6 +224,7 @@ public enum BrewMDMDaemonPolicyRefreshReplyValidator {
         case .refreshed: return .refreshed
         case .refused: throw BrewMDMDaemonPolicyRefreshClientError.refused
         case .failed: throw BrewMDMDaemonPolicyRefreshClientError.failed
+        case .noPolicyAssigned: throw BrewMDMDaemonPolicyRefreshClientError.noPolicyAssigned
         }
     }
 }
