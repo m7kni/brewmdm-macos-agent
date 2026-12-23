@@ -29,7 +29,7 @@ struct BrewMDMEndpointUpdateAcceptEncodingTests {
         #expect(captured.map(\.path) == [
             "/agent/v1/endpoint-update/resolve",
             "/agent/v1/endpoint-update/packages/40000000-0000-4000-8000-000000000001",
-            "/api/v1/agent/diagnostics-level",
+            "/agent/v1/diagnostics/configuration",
             "/agent/v1/brew-configuration/effective",
             "/agent/v1/brew-configuration/acknowledgements",
         ])

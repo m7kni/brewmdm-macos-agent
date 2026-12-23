@@ -270,6 +270,27 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(request.idempotencyKey == nil)
   }
 
+  @Test("custom attribute definitions are read without a body or a content type, and values are posted as JSON")
+  func customAttributeWireContract() async throws {
+    let values = Data(#"{"values":[]}"#.utf8)
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 200, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let transport = try makeTransport()
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+
+    _ = try await transport.customAttributeDefinitions(credential: credential)
+    _ = try await transport.customAttributeValues(body: values, credential: credential)
+
+    let requests = AgentHTTPStubURLProtocol.capturedRequests()
+    try #require(requests.count == 2)
+    #expect(requests.map(\.method) == ["GET", "POST"])
+    #expect(requests.allSatisfy { $0.path == "/api/v1/agent/custom-attributes" && $0.query == nil })
+    #expect(requests[0].body.isEmpty)
+    #expect(requests[0].contentType == nil)
+    #expect(requests[1].body == values)
+    #expect(requests[1].contentType == "application/json")
+  }
+
   @Test("endpoint log streaming uses the fixed authenticated GET and gzip POST routes")
   func endpointLogStreamingWireContract() async throws {
     let responseHeaders = ["Content-Type": "application/json", "Cache-Control": "no-store"]

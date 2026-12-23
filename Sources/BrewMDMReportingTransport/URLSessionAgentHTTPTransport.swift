@@ -224,7 +224,16 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     )
   }
   public func customAttributeDefinitions(credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
-    try await send(method: "GET", body: Data(), bodyLimit: 0, responseBodyLimit: Self.customAttributesBodyLimit, path: Self.customAttributesPath, idempotencyKey: nil, credential: credential)
+    try await send(
+      method: "GET",
+      body: nil,
+      bodyLimit: nil,
+      responseBodyLimit: Self.customAttributesBodyLimit,
+      path: Self.customAttributesPath,
+      sendsJSON: false,
+      idempotencyKey: nil,
+      credential: credential
+    )
   }
   public func customAttributeValues(body: Data, credential: DeviceSessionCredential) async throws -> AgentHTTPResponse {
     try await send(body: body, bodyLimit: Self.customAttributesBodyLimit, path: Self.customAttributesPath, idempotencyKey: nil, credential: credential)

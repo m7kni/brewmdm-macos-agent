@@ -323,7 +323,7 @@ struct BrewMDMDaemonEndpointUpdateTransport:
     func diagnosticsConfiguration() async throws -> EndpointUpdateHTTPResponse {
         try await sendRequest(
             method: "GET",
-            path: "/api/v1/agent/diagnostics-level",
+            path: "/agent/v1/diagnostics/configuration",
             responseLimit: AgentDiagnosticsLimitsV1.outerIngressBytes
         )
     }
