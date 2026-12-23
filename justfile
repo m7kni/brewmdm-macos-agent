@@ -225,7 +225,7 @@ packaging-check:
 [group('check')]
 check: fmt-check lint lint-workflows policy policy-macos installer-check uninstall-check test build variant-check packaging-check
 
-# the fast pre-push tier: the portable legs of the gate, with no Swift build and no macOS tool
+# the portable legs of the gate, with no Swift build and no macOS tool; run by hand (takes minutes)
 [group('check')]
 check-fast: fmt-check lint-workflows policy uninstall-check
 
