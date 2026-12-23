@@ -1,8 +1,10 @@
+import BrewMDMBuild
 import BrewMDMEnrollmentTransport
 import BrewMDMProtocol
 import BrewMDMXPC
 import Darwin
 import Foundation
+import OSLog
 import Synchronization
 
 package enum BrewMDMPreauthorisationCustodyError: Error, Equatable, Sendable {
@@ -295,8 +297,18 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
 
     /// Prepare custody on every install, whether or not the deployment tool staged a file.
     /// Staging is optional and must not make an otherwise valid package fail.
+    /// The installer log records the outcome.
     @discardableResult
     package func install() throws -> BrewMDMPreauthorisationHandoffOutcome {
+        let outcome = try prepareAndTransfer()
+        Logger(
+            subsystem: BrewMDMAgentBuild.variant.productIdentifierPrefix,
+            category: "installer-lifecycle"
+        ).notice("enrolment token handoff: \(outcome.rawValue, privacy: .public)")
+        return outcome
+    }
+
+    private func prepareAndTransfer() throws -> BrewMDMPreauthorisationHandoffOutcome {
         guard targetParentGroup != gid_t.max, targetOwner != uid_t.max else {
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }

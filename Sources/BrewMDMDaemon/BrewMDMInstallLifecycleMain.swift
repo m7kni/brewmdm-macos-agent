@@ -71,8 +71,7 @@ struct BrewMDMInstallLifecycleMain {
             case .install:
                 try lifecycle.install {
                     stages.record(.preauthorisationCustody)
-                    let handoff = try DarwinBrewMDMPreauthorisationHandoff().install()
-                    logger.notice("enrolment token handoff: \(handoff.rawValue, privacy: .public)")
+                    try DarwinBrewMDMPreauthorisationHandoff().install()
                 }
             case .uninstall:
                 try lifecycle.uninstall {
