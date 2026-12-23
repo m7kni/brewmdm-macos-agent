@@ -155,6 +155,16 @@ func probeIsBounded() {
     #expect(fixedCommand("/bin/sh", ["-c", "echo partial; exit 1"]) == nil)
 }
 
+@Test("a probe that prints more than 1 MiB gives nothing")
+func probeOutputIsCapped() {
+    let limit = 1 << 20
+    func output(_ count: Int) -> String? {
+        fixedCommand("/bin/sh", ["-c", #"/usr/bin/head -c \#(count) /dev/zero | /usr/bin/tr '\0' a"#])
+    }
+    #expect(output(limit)?.utf8.count == limit)
+    #expect(output(limit + 1) == nil)
+}
+
 private final class CommandLog: Sendable {
     private let lines = Mutex<[String]>([])
     var seen: [String] { lines.withLock { $0 } }

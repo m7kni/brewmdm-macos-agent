@@ -2118,7 +2118,7 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
         guard !Task.isCancelled else {
             throw MacOSHomebrewProcessError.cancelled
         }
-        let worker = Task.detached {
+        let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) {
       var output = HomebrewLegacyOutputAccumulator(specification: specification)
       var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       return try Self.executeSynchronously(
@@ -2139,7 +2139,7 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     redactionValues: [String] = [],
     beforeSpawn: (@Sendable () throws -> Void)? = nil
   ) async -> HomebrewOperationOutputCapture {
-    let worker = Task.detached { () -> HomebrewOperationOutputCapture in
+    let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) { () -> HomebrewOperationOutputCapture in
       var output = HomebrewSafeOutputAccumulator(redactionValues: redactionValues)
       var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       do {
@@ -2171,7 +2171,7 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     launchObservation: HomebrewGreedyCaskArtifactLaunchObservationRequest,
     beforeSpawn: (@Sendable () throws -> Void)? = nil
   ) async -> HomebrewFixedOperationCaptureResult {
-    let worker = Task.detached { () -> HomebrewFixedOperationCaptureResult in
+    let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) { () -> HomebrewFixedOperationCaptureResult in
       var output = HomebrewSafeOutputAccumulator(redactionValues: redactionValues)
       var preObservation: HomebrewGreedyCaskArtifactObservation?
       let capture: HomebrewOperationOutputCapture
@@ -2208,7 +2208,7 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     environment: [String: String],
     beforeSpawn: (@Sendable () throws -> Void)? = nil
   ) async -> HomebrewReadOnlyCommandExecution {
-    let worker = Task.detached { () -> HomebrewReadOnlyCommandExecution in
+    let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) { () -> HomebrewReadOnlyCommandExecution in
       var output = HomebrewReadOnlyCommandOutputAccumulator()
       var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       do {
@@ -2234,7 +2234,7 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
     environment: [String: String],
     beforeSpawn: (@Sendable () throws -> Void)?
   ) async throws -> HomebrewLocalReadOutput {
-    let worker = Task.detached { () throws -> HomebrewLocalReadOutput in
+    let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) { () throws -> HomebrewLocalReadOutput in
       var output = HomebrewLocalReadAccumulator(specification: specification)
       var ignoredObservation: HomebrewGreedyCaskArtifactObservation?
       return try Self.executeSynchronously(

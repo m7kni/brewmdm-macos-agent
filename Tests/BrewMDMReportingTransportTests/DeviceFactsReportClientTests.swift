@@ -151,6 +151,19 @@ private func macDeviceFactsV4ReportsToolsWithoutRewritingRetry(sample: MacToolsS
     #expect(throws: DeviceInventoryProtocolError.self) { try DeviceFactsProtocolV3.decode(body) }
 }
 
+@Test("a report retried after a 401 collects once")
+private func deviceFactsRetryDoesNotCollectAgain() async throws {
+    let probes = ProbeCounter()
+    let transport = DeviceFactsRecordingTransport(statuses: [401, 200])
+    try await DeviceFactsReportClient(
+        macOSCollector: countingMacCollector(probes), sessionAcquirer: RefreshingFactsSession(), transport: transport
+    ).report()
+
+    #expect(transport.bodies.count == 2)
+    // One collection runs each of the nine counted probes once.
+    #expect(probes.count == 9)
+}
+
 @Test("a schema refusal does not downgrade a Mac V4 report or refresh its session")
 private func macDeviceFactsV4SchemaRefusalDoesNotDowngrade() async throws {
     let transport = DeviceFactsRecordingTransport(statuses: [400])
@@ -200,6 +213,39 @@ private func deviceFactsProbesWaitForASession() async throws {
     #expect(transport.bodies.isEmpty)
 }
 
+@Test("more device facts collections than cores leave the cooperative pool answering")
+private func deviceFactsProbesLeaveTheCooperativePoolFree() async {
+    let runs = ProcessInfo.processInfo.activeProcessorCount + 2
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    // Each collection waits in its first command probe, as on a command that has not finished.
+    let collector = countingMacCollector(ProbeCounter()) {
+        entered.signal()
+        _ = release.wait(timeout: .now() + 30)
+        throw MacOSDeviceFactsCollectorError.unavailable
+    }
+    let client = DeviceFactsReportClient(
+        macOSCollector: collector, sessionAcquirer: DeviceFactsSessionAcquirer(), transport: DeviceFactsRecordingTransport()
+    )
+    let reports = (0 ..< runs).map { _ in Task.detached(priority: .medium) { _ = try? await client.report() } }
+
+    // A thread outside the pool watches, so the answer does not depend on the pool it asks about.
+    let answered: Bool = await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            let limit = DispatchTime.now() + 3
+            for _ in 0 ..< runs where entered.wait(timeout: limit) == .timedOut { break }
+            let answer = DispatchSemaphore(value: 0)
+            Task.detached(priority: .medium) { answer.signal() }
+            let answered = answer.wait(timeout: .now() + 10) == .success
+            for _ in 0 ..< runs { release.signal() }
+            continuation.resume(returning: answered)
+        }
+    }
+    for report in reports { await report.value }
+
+    #expect(answered)
+}
+
 /// Counts the probes that run a command on a real Mac.
 private final class ProbeCounter: Sendable {
     private let calls = Mutex(0)
@@ -210,10 +256,15 @@ private final class ProbeCounter: Sendable {
     }
 }
 
-private func countingMacCollector(_ probes: ProbeCounter) -> MacOSDeviceFactsCollector {
+private func countingMacCollector(
+    _ probes: ProbeCounter, beforeOperatingSystem: @escaping @Sendable () throws -> Void = {}
+) -> MacOSDeviceFactsCollector {
     MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
         now: { Date(timeIntervalSince1970: 1_893_585_600) },
-        operatingSystem: { probes.answer(("27.0.0", "26A100")) },
+        operatingSystem: {
+            try beforeOperatingSystem()
+            return probes.answer(("27.0.0", "26A100"))
+        },
         modelIdentifier: { "VirtualMac2,1" }, marketingName: { probes.answer(nil) }, architecture: { .arm64 },
         chip: { probes.answer(nil) },
         physicalMemoryBytes: { nil }, storage: { (nil, nil) }, uptimeSeconds: { nil },

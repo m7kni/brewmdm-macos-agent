@@ -69,12 +69,17 @@ public struct DeviceFactsReportClient: Sendable {
         throw DeviceFactsReportError.unavailable
       }
       let body: Data
-      do {
-        body = try collected ?? makeBody()
-      } catch {
-        throw DeviceFactsReportError.invalidFacts
+      if let collected {
+        body = collected
+      } else {
+        do {
+          // The probes wait on their commands.
+          body = try await BlockingWaitExecutor.run(makeBody)
+        } catch {
+          throw DeviceFactsReportError.invalidFacts
+        }
+        collected = body
       }
-      collected = body
       if Task.isCancelled { throw DeviceFactsReportError.cancelled }
       let response: AgentHTTPResponse
       do {
