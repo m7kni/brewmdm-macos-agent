@@ -143,6 +143,27 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(mac.custodyHolds("pre-authorisation.v1") == (firstSource == profileSource))
     }
 
+    @Test("a token file that is selected later replaces a profile token with an unanswered claim")
+    func newerFileTokenTakesOverFromAProfile() async throws {
+        let mac = try EnrollingMac(tokenKeys: profileSource)
+        try mac.stage(newerToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { stagedToken },
+            whenInteractive: { [mac] in
+                try mac.handoff.install()
+                try mac.configure(tokenKeys: tokenSource)
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("a profile token that takes over leaves a newer token file that nothing has claimed with")
     func profileTakeoverKeepsANewerFile() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
