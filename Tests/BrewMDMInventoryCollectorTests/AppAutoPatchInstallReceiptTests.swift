@@ -121,7 +121,17 @@ struct AppAutoPatchInstallReceiptTests {
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
     }
 
-    @Test("more receipts than the reader lists are no evidence, not a partial answer")
+    @Test("receipts in a folder that another account owns leave the title unknown")
+    func refusesAFolderOfAnotherOwner() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .detected)
+        // The folder is empty, so only its owner can make the difference.
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt, owner: getuid() + 1) == .init(result: .unknown))
+    }
+
+    @Test("more receipts than the reader lists leave the title unknown")
     func refusesAnOversizedDirectory() throws {
         let fixture = try InstallReceiptFixture()
         defer { fixture.remove() }
@@ -131,7 +141,7 @@ struct AppAutoPatchInstallReceiptTests {
         for index in 0 ..< 4_100 {
             try Data().write(to: fixture.receipts.appendingPathComponent("other-tool_\(index).json"))
         }
-        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .detected)
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(result: .unknown))
     }
 
     @Test("a download that was cut off leaves the update detected")
