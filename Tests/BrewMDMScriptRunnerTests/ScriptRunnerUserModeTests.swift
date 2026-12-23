@@ -87,6 +87,122 @@ struct ScriptRunnerUserModeTests {
         #expect(run.stdout == (begins ? "said\n" : ""))
     }
 
+    /// The person signs out after the job chose the script and before its second half starts.
+    private func signingOut(_ mac: ScriptRunnerFixture) -> ScriptRunnerConfiguration {
+        var configuration = mac.configuration()
+        let command = configuration.userCommand
+        configuration.userCommand = { userID, runId in
+            mac.signedInUser.withLock { $0 = nil }
+            return command(userID, runId)
+        }
+        return configuration
+    }
+
+    @Test("a script that never began because its user signed out waits, and then runs once", arguments: [
+        (nil, false), ("0", false), (nil, true),
+    ] as [(String?, Bool)])
+    func signOutBeforeTheStartWaits(mark: String?, isRequest: Bool) async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.userScriptMark.withLock { $0 = mark }
+        mac.advance(milliseconds: 1_000)
+        let entry = mac.entry(
+            request: isRequest ? "30000000-0000-4000-8000-000000000001" : nil, runAs: Vocabulary.runAsSignedInUser
+        )
+        try mac.deliver(mac.document([entry], from: server))
+        let status = try await mac.pass(signingOut(mac))
+        // The control: the start got as far as the second half.
+        #expect(mac.text("command") != nil)
+        #expect(status.waiting == [
+            ScriptWorkWaitingV1(entryId: entry.entryId, reason: Vocabulary.waitingReasonNoSignedInUser),
+        ])
+        #expect(try mac.results().isEmpty)
+        let history = try mac.history()
+        #expect(history.starts.isEmpty)
+        #expect(history.running == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: mac.stateDirectory + "/runs").isEmpty)
+
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.userScriptMark.withLock { $0 = "" }
+        try await mac.pass()
+        try await mac.pass()
+        let runs = try mac.results()
+        #expect(runs.map(\.outcome) == [Vocabulary.outcomeExited])
+        #expect(history.requests.values.map(\.identity.runId) == (isRequest ? runs.map(\.runId) : []))
+    }
+
+    @Test("a script that may have begun before its user signed out never runs again")
+    func signOutAfterTheStartIsFinal() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([mac.entry(runAs: Vocabulary.runAsSignedInUser)], from: server))
+        #expect(try await mac.pass(signingOut(mac)).waiting.isEmpty)
+        mac.signedInUser.withLock { $0 = try? person() }
+        try await mac.pass()
+        #expect(try mac.results().map(\.outcome) == [Vocabulary.outcomeExited])
+    }
+
+    @Test("a recurring script that waits after a sign-out keeps its last start")
+    func signOutKeepsTheLastStart() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        try await mac.run(mac.entry(interval: 300, runAs: Vocabulary.runAsSignedInUser), from: server)
+        let starts = try mac.history().starts
+        #expect(starts.count == 1)
+        mac.advance(milliseconds: 300_000)
+        mac.userScriptMark.withLock { $0 = nil }
+        try await mac.pass(signingOut(mac))
+        #expect(try mac.results().count == 1)
+        #expect(try mac.history().starts == starts)
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.userScriptMark.withLock { $0 = "" }
+        try await mac.pass()
+        #expect(try mac.results().count == 2)
+    }
+
+    @Test("a start whose files cannot be removed is not tried again")
+    func signOutWithLeftoverFilesIsFinal() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([mac.entry(runAs: Vocabulary.runAsSignedInUser)], from: server))
+        var configuration = mac.configuration()
+        configuration.userCommand = { _, runId in
+            mac.signedInUser.withLock { $0 = nil }
+            let locked = "\(mac.stateDirectory)/runs/\(runId)/tmp/locked"
+            return ["/bin/bash", "-c", "mkdir -p \"$1/inner\" && chmod 500 \"$1\"", "lock", locked]
+        }
+        #expect(try await mac.pass(configuration).waiting.isEmpty)
+        let run = try #require(try mac.results().first)
+        #expect(run.outcome == Vocabulary.outcomeStartFailed)
+        #expect(chmod("\(mac.stateDirectory)/runs/\(run.runId)/tmp/locked", 0o700) == 0)
+        mac.signedInUser.withLock { $0 = try? person() }
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
+    }
+
+    @Test("a stop request before the script began leaves it waiting when its user is gone")
+    func stopBeforeTheStartWaits() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.signedInUser.withLock { $0 = try? person() }
+        mac.advance(milliseconds: 1_000)
+        try mac.deliver(mac.document([mac.entry(runAs: Vocabulary.runAsSignedInUser)], from: server))
+        let started = mac.path + "/started"
+        var configuration = mac.configuration()
+        configuration.userCommand = { _, _ in
+            mac.signedInUser.withLock { $0 = nil }
+            return ["/bin/bash", "-c", "touch \"$1\"; while :; do sleep 0.1; done", "wait", started]
+        }
+        configuration.shouldStop = { access(started, F_OK) == 0 }
+        try await mac.pass(configuration)
+        #expect(try mac.results().isEmpty)
+        #expect(try mac.history().starts.isEmpty)
+        mac.signedInUser.withLock { $0 = try? person() }
+        try await mac.pass()
+        #expect(try mac.results().map(\.outcome) == [Vocabulary.outcomeExited])
+    }
+
     @Test("only an empty mark of root's own says that a script began")
     func markBelongsToRoot() throws {
         let mac = try ScriptRunnerFixture()
