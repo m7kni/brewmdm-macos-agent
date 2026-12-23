@@ -8,6 +8,9 @@ fail() {
 
 test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
+# The exact action pins the workflows use. Renovate moves them here in the same update.
+checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4
 test -f "$workflow" || fail
 
 # Scope the publisher's hosted-runner exception to this checkout's exact
@@ -167,8 +170,8 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '          macos_major=${macos_version%%.*}' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '          case "$macos_major" in' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '            27|28|29|[3-9][0-9]|[1-9][0-9][0-9]) ;;' "$workflow")" -eq 1 || fail
-    test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 3 || fail
-    test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 1 || fail
+    test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 3 || fail
+    test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 1 || fail
     test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 1 || fail
     test "$(grep -Fc 'uses:' "$workflow")" -eq 4 || fail
     test "$(grep -Fxc '          repository: m7kni/brewmdm-protocol' "$workflow")" -eq 1 || fail
@@ -421,17 +424,17 @@ test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
-test "$(grep -Fc 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' "$workflow")" -eq 13 || fail
+test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 13 || fail
 test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
 test "$(grep -Fc 'uses:' "$workflow")" -eq 19 || fail
-test "$(grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' "$workflow")" -eq 6 || fail
+test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 6 || fail
-test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
-test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc 'uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3')" -eq 1 || fail
+test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  installer-uninstall:/,/^  packaging:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
+test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
 # The hosted images carry neither actionlint nor SwiftLint, so both are pinned downloads, installed
 # before the step that runs them.
 actionlint_section=$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow")
