@@ -2,6 +2,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMReportingTransport
@@ -177,6 +178,62 @@ private func gatewayFailureLeavesDeviceFactsUnavailable(_ status: Int) async thr
 
     await #expect(throws: DeviceFactsReportError.unavailable) { try await client.report() }
     #expect(transport.bodies.count == 1)
+}
+
+@Test("one report runs each command-backed probe once, and a report with no session runs none")
+private func deviceFactsProbesWaitForASession() async throws {
+    let reported = ProbeCounter()
+    try await DeviceFactsReportClient(
+        macOSCollector: countingMacCollector(reported),
+        sessionAcquirer: DeviceFactsSessionAcquirer(),
+        transport: DeviceFactsRecordingTransport()
+    ).report()
+    #expect(reported.count == 9)
+
+    let refused = ProbeCounter()
+    let transport = DeviceFactsRecordingTransport()
+    let client = DeviceFactsReportClient(
+        macOSCollector: countingMacCollector(refused), sessionAcquirer: UnavailableFactsSession(), transport: transport
+    )
+    await #expect(throws: DeviceFactsReportError.unavailable) { try await client.report() }
+    #expect(refused.count == 0)
+    #expect(transport.bodies.isEmpty)
+}
+
+/// Counts the probes that run a command on a real Mac.
+private final class ProbeCounter: Sendable {
+    private let calls = Mutex(0)
+    var count: Int { calls.withLock { $0 } }
+    func answer<Value>(_ value: Value) -> Value {
+        calls.withLock { $0 += 1 }
+        return value
+    }
+}
+
+private func countingMacCollector(_ probes: ProbeCounter) -> MacOSDeviceFactsCollector {
+    MacOSDeviceFactsCollector(probe: DeviceFactsHostProbe(
+        now: { Date(timeIntervalSince1970: 1_893_585_600) },
+        operatingSystem: { probes.answer(("27.0.0", "26A100")) },
+        modelIdentifier: { "VirtualMac2,1" }, marketingName: { probes.answer(nil) }, architecture: { .arm64 },
+        chip: { probes.answer(nil) },
+        physicalMemoryBytes: { nil }, storage: { (nil, nil) }, uptimeSeconds: { nil },
+        locale: { nil }, timeZone: { nil }, serialNumber: { nil },
+        systemIntegrityProtectionEnabled: { probes.answer(nil) }, fileVaultEnabled: { probes.answer(nil) },
+        gatekeeperEnabled: { probes.answer(nil) }, firewallEnabled: { probes.answer(nil) },
+        secureBoot: { probes.answer(nil) }, xprotectVersion: { nil },
+        daemonPrivacyGrants: {
+            try JSONDecoder().decode(
+                DaemonPrivacyGrantsPayload.self,
+                from: Data(#"{"fullDiskAccess":"denied","appManagement":"undetermined"}"#.utf8)
+            )
+        },
+        configurationProfiles: { [] },
+        commandLineTools: { probes.answer(.init(state: .undetermined, version: nil, path: nil)) }
+    ))
+}
+
+private struct UnavailableFactsSession: DeviceSessionAcquiring {
+    func acquireSession() throws -> DeviceSessionCredential { throw DeviceSessionAcquisitionError.retryable(retryAfter: nil) }
 }
 
 private func canonicalFactsBytes(_ raw: Data) throws -> Data {

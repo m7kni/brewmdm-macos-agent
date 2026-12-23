@@ -50,9 +50,12 @@ extension AppObservationProcessRunning {
 /// and hard byte and wall-clock limits.
 package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
     private let environment: [String: String]?
+    /// Whether standard error is part of the output. Otherwise it is discarded.
+    private let mergesStandardError: Bool
 
-    package init(environment: [String: String]? = nil) {
+    package init(environment: [String: String]? = nil, mergesStandardError: Bool = false) {
         self.environment = environment
+        self.mergesStandardError = mergesStandardError
     }
 
     package func executablePath(forPID pid: Int32) -> String? {
@@ -78,7 +81,11 @@ package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
         process.arguments = arguments
         if let environment { process.environment = environment }
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        if mergesStandardError {
+            process.standardError = pipe
+        } else {
+            process.standardError = FileHandle.nullDevice
+        }
         process.standardInput = FileHandle.nullDevice
         do {
             try process.run()
@@ -92,7 +99,8 @@ package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
             maximumBytes: maximumBytes,
             timeout: timeout
         )
-        Self.stop(process)
+        // A child whose output has ended is exiting. Let it, so that its own status is read.
+        Self.stop(process, exitGrace: readResult.map { $0.timedOut || $0.truncated } == false ? 2 : 0)
         try? reader.close()
         guard let readResult else { return nil }
         return AppObservationProcessResult(
@@ -147,7 +155,12 @@ package struct DarwinAppObservationProcessRunner: AppObservationProcessRunning {
         return BoundedRead(data: boundedData, truncated: truncated, timedOut: timedOut)
     }
 
-    private static func stop(_ process: Process) {
+    private static func stop(_ process: Process, exitGrace: TimeInterval) {
+        var graced = 0.0
+        while process.isRunning, graced < exitGrace {
+            Thread.sleep(forTimeInterval: 0.02)
+            graced += 0.02
+        }
         if process.isRunning { process.terminate() }
         var waited = 0.0
         while process.isRunning, waited < 2 {
