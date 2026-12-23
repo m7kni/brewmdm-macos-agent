@@ -200,20 +200,14 @@ struct ManagedScriptContainmentTests {
 
     @Test("a pass starts nothing once it is five minutes old, and the next one takes up what waited longest")
     func agedPassEnds() async throws {
-        let first = "10000000-0000-4000-8000-00000000000a"
-        let second = "10000000-0000-4000-8000-00000000000b"
-        let fixture = try await Fixture(scripts: [
-            script(first, revision: 1, schedule: .every(seconds: 60)),
-            script(second, revision: 1, schedule: .every(seconds: 60)),
-        ])
-        let clock = AdvancingClock(1000)
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14, recurring: true, pair: true)
+        let first = "10000000-0000-4000-8000-000000000001"
+        let second = "10000000-0000-4000-8000-000000000002"
+        let clock = AdvancingClock(start)
         await fixture.runner.whenRunning { clock.advance(by: 300) }
-        let adapter = ManagedScriptContainmentAdapter(
-            invocationGate: fixture.gate(), coordinator: fixture.coordinator,
-            plan: ManagedScriptRunPlan(
-                authority: fixture.authority, ledger: fixture.ledger, runner: fixture.runner, now: { clock.now }
-            )
-        )
+        let adapter = fixture.online(original, now: { clock.now })
 
         try await adapter.runAndDeliver { _ in }
         #expect(await fixture.runner.ran == [first])
@@ -1075,10 +1069,12 @@ private actor FixturePolicyStore: PolicyTrustStore {
     }
 
     func publishOnline(
-        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false
+        issued: UInt64, revision: UInt64, recurring: Bool = false, attribute: Bool = false, combined: Bool = false,
+        pair: Bool = false
     ) async throws -> Data {
         let bytes = try ManagedScriptOnlineFixture.response(
-            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined
+            key: key, issued: issued, revision: revision, recurring: recurring, attribute: attribute, combined: combined,
+            pair: pair
         )
         let candidate = try TolerantEffectivePolicyEnvelope.decode(bytes)
         let accepted = try await PolicyTrustManager(store: Self.open(directory)).accept(candidate)
