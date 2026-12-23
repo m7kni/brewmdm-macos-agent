@@ -149,6 +149,9 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
   Dependency bottles are not admitted one by one (protocol batch 2026-11-29 section 8).
 - Use `/usr/bin/log`, never bare `log` (a zsh builtin over ssh). Demangle Swift symbols before
   concluding a binary lacks a type.
+- `release-please.yml` owns `CHANGELOG.md`, `.release-please-manifest.json` and the plain `vX.Y.Z`
+  tags. Its versions label the changelog only: packages keep their own `X.Y.Z-wave.N.<sha>` versions
+  and tags, chosen at dispatch.
 - Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
   `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write another.
 - Tests: a double more permissive than production passes by construction. A fixture built from the
