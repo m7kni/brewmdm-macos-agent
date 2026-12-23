@@ -381,7 +381,7 @@ struct BrewMDMMainView: View {
       case .catalogue:
         Picker("Catalogue source", selection: $showsSignedPackages) {
           Text("Homebrew").tag(false)
-          Text("Signed packages").tag(true)
+          Text("Packages and App Store").tag(true)
         }
         .pickerStyle(.segmented)
         .padding([.horizontal, .bottom])
@@ -390,7 +390,7 @@ struct BrewMDMMainView: View {
         } else if viewModel.status == .enrolled, let model = viewModel.managedCatalogueModel {
           BrewMDMManagedCatalogueView(model: model)
         } else {
-          Text("The signed package catalogue is unavailable until the daemon is connected and enrolled.")
+          Text("This catalogue is unavailable until the daemon is connected and enrolled.")
             .foregroundStyle(.secondary)
             .padding()
         }

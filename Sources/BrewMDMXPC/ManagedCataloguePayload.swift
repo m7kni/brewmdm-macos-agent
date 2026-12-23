@@ -1,14 +1,26 @@
 import BrewMDMProtocol
 import Foundation
 
+/// The managed catalogue page versions the companion reads. A cursor belongs to the
+/// version that issued it.
+package enum BrewMDMManagedCatalogueVersion: UInt8, Equatable, Sendable {
+  /// Signed packages only.
+  case packages = 2
+  /// Signed packages and licensed App Store apps.
+  case storeApps = 3
+}
+
 package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
+  package let version: BrewMDMManagedCatalogueVersion
   package let search: String?
   /// An exact category filter. Absent browses every category; it is never trimmed,
   /// because the protocol refuses an empty or untrimmed category instead of browsing.
   package let category: String?
   package let cursor: String?
 
-  package init(search: String?, category: String? = nil, cursor: String?) throws {
+  package init(
+    search: String?, category: String? = nil, cursor: String?, version: BrewMDMManagedCatalogueVersion = .storeApps
+  ) throws {
     guard search.map({ $0.utf8.count <= CatalogueLimitsV1.managedSearchUtf8BytesMaximum }) ?? true,
       category.map(BrewMDMManagedCataloguePayload.validCategory) ?? true,
       cursor.map(BrewMDMManagedCataloguePayload.validCursor) ?? true
@@ -17,8 +29,26 @@ package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
     self.search = trimmed?.isEmpty == false ? trimmed : nil
     self.category = category
     self.cursor = cursor
+    self.version = version
   }
+}
 
+/// A checked page of either version. A signed-package page has no store items.
+package struct BrewMDMManagedCataloguePage: Equatable, Sendable {
+  package let version: BrewMDMManagedCatalogueVersion
+  package let items: [ManagedCatalogueItemV2]
+  package let storeItems: [ManagedCatalogueStoreItemV3]
+  package let nextCursor: String?
+
+  package init(
+    version: BrewMDMManagedCatalogueVersion, items: [ManagedCatalogueItemV2],
+    storeItems: [ManagedCatalogueStoreItemV3] = [], nextCursor: String?
+  ) {
+    self.version = version
+    self.items = items
+    self.storeItems = storeItems
+    self.nextCursor = nextCursor
+  }
 }
 
 package struct BrewMDMManagedCatalogueSelection: Equatable, Sendable {
@@ -47,10 +77,36 @@ package struct BrewMDMManagedCatalogueSelection: Equatable, Sendable {
   }
 }
 
+/// A licensed App Store app as offered. The App Store supplies the version, so there is
+/// no revision to bind.
+package struct BrewMDMManagedCatalogueStoreSelection: Equatable, Sendable {
+  package let itemID: String
+  package let offerID: String
+  package let appStoreID: String
+
+  package init(itemID: String, offerID: String, appStoreID: String) throws {
+    guard [itemID, offerID].allSatisfy(BrewMDMManagedCataloguePayload.validID),
+      BrewMDMManagedCataloguePayload.validAppStoreID(appStoreID)
+    else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+    self.itemID = itemID
+    self.offerID = offerID
+    self.appStoreID = appStoreID
+  }
+
+  package init(_ item: ManagedCatalogueStoreItemV3) throws {
+    try self.init(itemID: item.itemId, offerID: item.offerId, appStoreID: item.appStoreId)
+  }
+
+  package func matches(_ request: ManagedCatalogueStoreRequestSummaryV3) -> Bool {
+    request.itemId == itemID && request.offerId == offerID && request.appStoreId == appStoreID
+  }
+}
+
 package enum BrewMDMManagedCataloguePayload {
-  // Only the page has the 4 MiB v2 frame. A selection result contains one summary;
+  // Only the page has the 4 MiB frame. A selection result contains one summary;
   // 32 KiB fits its maximum 4096-byte reason even escaped six-fold.
-  package static let pageBytes = CatalogueLimitsV1.managedPageV2ResponseBytesMaximum
+  package static let pageBytes = max(
+    CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, CatalogueLimitsV1.managedPageV3ResponseBytesMaximum)
   package static let resultBytes = 32 * 1024
   package static let requestBytes = 2048
   private static let itemKeys: Set<String> = [
@@ -61,28 +117,85 @@ package enum BrewMDMManagedCataloguePayload {
   private static let summaryKeys: Set<String> = [
     "id", "source", "itemId", "offerId", "revisionId", "targetVersion", "requestedAt", "state", "stateAt", "reason",
   ]
+  private static let storeItemKeys: Set<String> = [
+    "itemId", "displayName", "offerId", "appStoreId", "requestAvailable", "request",
+  ]
+  private static let storeSummaryKeys: Set<String> = [
+    "id", "source", "itemId", "offerId", "appStoreId", "requestedAt", "state", "stateAt", "reason",
+  ]
 
-  /// Reads a managed catalogue v2 page. A v1 page is refused: the companion only sends v2 queries.
-  package static func page(_ data: Data, for query: BrewMDMManagedCatalogueQuery) throws -> ManagedCatalogueQueryResponseV2 {
-    let object = try root(data, keys: ["schemaVersion", "items", "nextCursor"], limit: pageBytes, depth: 4, version: 2)
-    guard let rows = object["items"] as? [[String: Any]], rows.count <= CatalogueLimitsV1.managedPageSizeMaximum,
-      rows.allSatisfy(exactItem),
-      let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV2.self, from: data),
-      page.schemaVersion == 2, page.items.allSatisfy(validItem),
-      query.category.map({ category in page.items.allSatisfy { sameCategory($0.category, category) } }) ?? true,
-      zip(page.items, page.items.dropFirst()).allSatisfy({ $0.0.itemId < $0.1.itemId }),
-      page.nextCursor.map({ validCursor($0) && $0 != query.cursor && !page.items.isEmpty }) ?? true
+  /// Reads a managed catalogue page. The first page of a v3 browse may be v2, because the
+  /// daemon browses again with v2 when the server does not know v3. Every later page keeps
+  /// the version of its cursor. A v1 page is refused: the companion never asks for one.
+  package static func page(_ data: Data, for query: BrewMDMManagedCatalogueQuery) throws -> BrewMDMManagedCataloguePage {
+    let page = try versionedPage(data)
+    let categories = page.items.map(\.category) + page.storeItems.map(\.category)
+    guard page.version == query.version || (page.version == .packages && query.cursor == nil),
+      page.items.count + page.storeItems.count <= CatalogueLimitsV1.managedPageSizeMaximum,
+      page.items.allSatisfy(validItem), page.storeItems.allSatisfy(validStoreItem),
+      query.category.map({ category in categories.allSatisfy { sameCategory($0, category) } }) ?? true,
+      ascending(page.items.map(\.itemId)), ascending(page.storeItems.map(\.itemId)),
+      Set(page.items.map(\.itemId)).isDisjoint(with: page.storeItems.map(\.itemId)),
+      page.nextCursor.map({ validCursor($0) && $0 != query.cursor && !categories.isEmpty }) ?? true
     else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
     return page
   }
 
+  /// Checks the exact members of the page's own version before decoding it.
+  private static func versionedPage(_ data: Data) throws -> BrewMDMManagedCataloguePage {
+    struct Version: Decodable { let schemaVersion: UInt8 }
+    guard data.count <= pageBytes, let found = try? JSONDecoder().decode(Version.self, from: data),
+      let version = BrewMDMManagedCatalogueVersion(rawValue: found.schemaVersion)
+    else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+    switch version {
+    case .packages:
+      let object = try root(
+        data, keys: ["schemaVersion", "items", "nextCursor"],
+        limit: CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, depth: 4, version: 2)
+      guard exactRows(object["items"], exactItem),
+        let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV2.self, from: data)
+      else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+      return .init(version: version, items: page.items, nextCursor: page.nextCursor)
+    case .storeApps:
+      let object = try root(
+        data, keys: ["schemaVersion", "items", "storeItems", "nextCursor"],
+        limit: CatalogueLimitsV1.managedPageV3ResponseBytesMaximum, depth: 4, version: 3)
+      guard exactRows(object["items"], exactItem), exactRows(object["storeItems"], exactStoreItem),
+        let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV3.self, from: data)
+      else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+      return .init(version: version, items: page.items, storeItems: page.storeItems, nextCursor: page.nextCursor)
+    }
+  }
+
   package static func result(_ data: Data, for selection: BrewMDMManagedCatalogueSelection) throws -> ManagedCatalogueRequestSummaryV1 {
     let object = try root(data, keys: ["schemaVersion", "request"], limit: resultBytes, depth: 2, version: 1)
-    guard exactSummary(object["request"]),
+    guard exactSummary(object["request"], summaryKeys),
       let result = try? JSONDecoder().decode(ManagedCatalogueSelectionResultV1.self, from: data),
       result.schemaVersion == 1, validSummary(result.request), selection.matches(result.request)
     else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
     return result.request
+  }
+
+  package static func storeResult(
+    _ data: Data, for selection: BrewMDMManagedCatalogueStoreSelection
+  ) throws -> ManagedCatalogueStoreRequestSummaryV3 {
+    let object = try root(data, keys: ["schemaVersion", "request"], limit: resultBytes, depth: 2, version: 3)
+    guard exactSummary(object["request"], storeSummaryKeys),
+      let result = try? JSONDecoder().decode(ManagedCatalogueStoreSelectionResultV3.self, from: data),
+      validStoreSummary(result.request), selection.matches(result.request)
+    else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+    return result.request
+  }
+
+  private static func ascending(_ ids: [String]) -> Bool {
+    zip(ids, ids.dropFirst()).allSatisfy { $0.0 < $0.1 }
+  }
+
+  /// Apple's numeric identifier: a decimal string with no sign and no leading zero.
+  fileprivate static func validAppStoreID(_ value: String) -> Bool {
+    let digits = value.utf8
+    return !digits.isEmpty && digits.count <= CatalogueLimitsV1.managedAppStoreIdUtf8BytesMaximum
+      && digits.first != 48 && digits.allSatisfy { (48...57).contains($0) }
   }
 
   fileprivate static func validID(_ value: String) -> Bool {
@@ -118,15 +231,37 @@ package enum BrewMDMManagedCataloguePayload {
   private static func validItem(_ item: ManagedCatalogueItemV2) -> Bool {
     (try? BrewMDMManagedCatalogueSelection(item)) != nil && validText(item.displayName)
       && (item.request.map { $0.itemId == item.itemId && validSummary($0) } ?? true)
-      && (item.description.map(validDescription) ?? true)
-      && (item.category.map(validCategory) ?? true)
-      && (item.iconPng.map(validIcon) ?? true)
+      && validPresentation(description: item.description, category: item.category, iconPng: item.iconPng)
+  }
+
+  private static func validStoreItem(_ item: ManagedCatalogueStoreItemV3) -> Bool {
+    (try? BrewMDMManagedCatalogueStoreSelection(item)) != nil && validText(item.displayName)
+      && (item.request.map { $0.itemId == item.itemId && validStoreSummary($0) } ?? true)
+      && validPresentation(description: item.description, category: item.category, iconPng: item.iconPng)
+  }
+
+  private static func validPresentation(description: String?, category: String?, iconPng: String?) -> Bool {
+    (description.map(validDescription) ?? true) && (category.map(validCategory) ?? true)
+      && (iconPng.map(validIcon) ?? true)
+  }
+
+  private static func exactRows(_ value: Any?, _ exact: ([String: Any]) -> Bool) -> Bool {
+    guard let rows = value as? [[String: Any]] else { return false }
+    return rows.count <= CatalogueLimitsV1.managedPageSizeMaximum && rows.allSatisfy(exact)
   }
 
   private static func exactItem(_ row: [String: Any]) -> Bool {
+    exactRow(row, keys: itemKeys, summary: summaryKeys)
+  }
+
+  private static func exactStoreItem(_ row: [String: Any]) -> Bool {
+    exactRow(row, keys: storeItemKeys, summary: storeSummaryKeys)
+  }
+
+  private static func exactRow(_ row: [String: Any], keys required: Set<String>, summary: Set<String>) -> Bool {
     let keys = Set(row.keys)
-    return itemKeys.isSubset(of: keys) && keys.isSubset(of: itemKeys.union(presentationKeys))
-      && (row["request"] is NSNull || exactSummary(row["request"]))
+    return required.isSubset(of: keys) && keys.isSubset(of: required.union(presentationKeys))
+      && (row["request"] is NSNull || exactSummary(row["request"], summary))
   }
 
   private static func validDescription(_ value: String) -> Bool {
@@ -162,15 +297,21 @@ package enum BrewMDMManagedCataloguePayload {
     return pixels.contains(width) && pixels.contains(height)
   }
 
-  private static func exactSummary(_ value: Any?) -> Bool {
+  private static func exactSummary(_ value: Any?, _ keys: Set<String>) -> Bool {
     guard let value = value as? [String: Any] else { return false }
-    return Set(value.keys) == summaryKeys
+    return Set(value.keys) == keys
   }
 
   private static func validSummary(_ request: ManagedCatalogueRequestSummaryV1) -> Bool {
     [request.id, request.itemId, request.offerId, request.revisionId].allSatisfy(validID)
       && validText(request.targetVersion) && validTimestamp(request.requestedAt) && validTimestamp(request.stateAt)
       && (request.reason.map(validReason) ?? (request.state != .rejected))
+  }
+
+  private static func validStoreSummary(_ request: ManagedCatalogueStoreRequestSummaryV3) -> Bool {
+    [request.id, request.itemId, request.offerId].allSatisfy(validID)
+      && validAppStoreID(request.appStoreId) && validTimestamp(request.requestedAt) && validTimestamp(request.stateAt)
+      && (request.reason.map(validReason) ?? (request.state != .onHold && request.state != .failed))
   }
 
   private static func validReason(_ value: String) -> Bool {
@@ -210,7 +351,7 @@ private enum ManagedCatalogueJSONMembers {
       case 123: // {
         guard frames.count < depth else { return false }
         frames.append([])
-      case 91: // [ - only the page's top-level items can be an array
+      case 91: // [ - only the page's top-level item lists can be arrays
         guard depth == 4, frames.count == 1 else { return false }
         arraySeparators = 0
         frames.append(nil)
@@ -242,7 +383,7 @@ private enum ManagedCatalogueJSONMembers {
     _ bytes: [UInt8], name: ClosedRange<Int>, colon: Int, version: UInt8, frames: inout [Set<String>?]
   ) -> Bool {
     // The longest member name is shorter than 32 bytes even before JSON escaping,
-    // and a v2 item, with eleven members, is the widest record.
+    // and a signed-package item, with eleven members, is the widest record.
     guard name.count <= 193, let frame = frames.indices.last, frames[frame] != nil,
       let key = try? JSONDecoder().decode(String.self, from: Data(bytes[name])),
       (frames[frame]?.count ?? 0) < 11

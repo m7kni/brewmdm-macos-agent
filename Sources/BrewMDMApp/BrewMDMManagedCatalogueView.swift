@@ -17,7 +17,7 @@ struct BrewMDMManagedCatalogueView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        TextField("Search signed packages", text: $search)
+        TextField("Search packages and App Store apps", text: $search)
           .onSubmit(startSearch)
         Button("Search", action: startSearch)
       }
@@ -25,10 +25,10 @@ struct BrewMDMManagedCatalogueView: View {
       List {
         switch model.presentation {
         case .idle:
-          Text("Search for a signed package, or search with an empty field to browse.")
+          Text("Search for a package or app, or search with an empty field to browse.")
             .foregroundStyle(.secondary)
         case .loading:
-          ProgressView("Loading signed packages…")
+          ProgressView("Loading the catalogue…")
         case .failed(let message):
           Text(message).foregroundStyle(.secondary)
         case .ready(let page):
@@ -41,7 +41,7 @@ struct BrewMDMManagedCatalogueView: View {
     .onChange(of: search) { _, _ in discardPage() }
     .onDisappear { discardPage() }
     .confirmationDialog(
-      "Request this signed package?",
+      "Send this request?",
       isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
       presenting: pending
     ) { selection in
@@ -51,7 +51,12 @@ struct BrewMDMManagedCatalogueView: View {
       }
       Button("Cancel", role: .cancel) { pending = nil }
     } message: { selection in
-      Text("Request \(selection.title), version \(selection.package.targetVersion). The app sends a request only; it does not install the package.")
+      switch selection.target {
+      case .package(let package):
+        Text("Request \(selection.title), version \(package.targetVersion). The app sends a request only; it does not install the package.")
+      case .storeApp:
+        Text("Request \(selection.title) from the App Store, using your organisation's licence. This app sends a request only; it does not install anything.")
+      }
     }
   }
 
@@ -64,8 +69,8 @@ struct BrewMDMManagedCatalogueView: View {
         Button("All categories") { browse(category: nil) }
       }
     }
-    if page.rows.isEmpty {
-      Text("No signed packages are available on this page.").foregroundStyle(.secondary)
+    if page.rows.isEmpty, page.storeRows.isEmpty {
+      Text("Nothing is available on this page.").foregroundStyle(.secondary)
     }
     switch page.action {
     case .submitting:
@@ -80,52 +85,92 @@ struct BrewMDMManagedCatalogueView: View {
     case .idle:
       EmptyView()
     }
-    ForEach(page.rows, id: \.itemId) { row in
-      HStack(alignment: .top) {
-        if let icon = icon(row) {
-          Image(nsImage: icon)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 32, height: 32)
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text(row.displayName).font(.headline)
-          Text("Version \(row.targetVersion) · \(row.approval == .required ? "Approval required" : "No approval required")")
-            .foregroundStyle(.secondary)
-          if let description = row.description {
-            Text(description)
-          }
-          if let category = row.category {
-            if page.category == nil {
-              Button(category) { browse(category: category) }
-                .buttonStyle(.link)
-                .help("Show only \(category)")
-            } else {
-              Text(category).foregroundStyle(.secondary)
-            }
-          }
-          if let request = row.request {
-            Text("Request for version \(request.targetVersion): \(stateName(request.state))")
-            Text("State reported at \(request.stateAt)")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            if let reason = request.reason {
-              Text(reason).foregroundStyle(.secondary)
-            }
-          }
-          if !row.requestAvailable {
-            Text("Not available to request").foregroundStyle(.secondary)
-          }
-        }
-        Spacer()
-        if row.requestAvailable {
-          Button("Request") { pending = model.selection(for: row) }
-            .disabled(!model.canSelect(row))
-        }
+    if !page.rows.isEmpty {
+      Section("Signed packages") {
+        ForEach(page.rows, id: \.itemId) { packageRow($0, on: page) }
+      }
+    }
+    if !page.storeRows.isEmpty {
+      Section("App Store apps") {
+        ForEach(page.storeRows, id: \.itemId) { storeRow($0, on: page) }
       }
     }
     if page.next != nil {
       Button("Next page") { startLookup { [model] in await model.nextPage() } }
+    }
+  }
+
+  private func packageRow(_ row: ManagedCatalogueItemV2, on page: BrewMDMManagedCatalogueModel.Page) -> some View {
+    HStack(alignment: .top) {
+      icon(row.iconPng)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(row.displayName).font(.headline)
+        Text("Version \(row.targetVersion) · \(row.approval == .required ? "Approval required" : "No approval required")")
+          .foregroundStyle(.secondary)
+        presentation(description: row.description, category: row.category, on: page)
+        if let request = row.request {
+          Text("Request for version \(request.targetVersion): \(stateName(request.state))")
+          stateDetail(at: request.stateAt, reason: request.reason)
+        }
+        if !row.requestAvailable {
+          Text("Not available to request").foregroundStyle(.secondary)
+        }
+      }
+      Spacer()
+      if row.requestAvailable {
+        Button("Request") { pending = model.selection(for: row) }
+          .disabled(!model.canSelect(row))
+      }
+    }
+  }
+
+  private func storeRow(_ row: ManagedCatalogueStoreItemV3, on page: BrewMDMManagedCatalogueModel.Page) -> some View {
+    HStack(alignment: .top) {
+      icon(row.iconPng)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(row.displayName).font(.headline)
+        Text("App Store · Licensed by your organisation").foregroundStyle(.secondary)
+        presentation(description: row.description, category: row.category, on: page)
+        if let request = row.request {
+          Text(BrewMDMStoreRequestText.state(request.state))
+          stateDetail(at: request.stateAt, reason: request.reason.map(BrewMDMStoreRequestText.reason))
+        } else {
+          Text(row.requestAvailable ? "Available" : "Not available to request").foregroundStyle(.secondary)
+        }
+      }
+      Spacer()
+      if row.requestAvailable {
+        Button("Request") { pending = model.selection(for: row) }
+          .disabled(!model.canSelect(row))
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func presentation(
+    description: String?, category: String?, on page: BrewMDMManagedCatalogueModel.Page
+  ) -> some View {
+    if let description {
+      Text(description)
+    }
+    if let category {
+      if page.category == nil {
+        Button(category) { browse(category: category) }
+          .buttonStyle(.link)
+          .help("Show only \(category)")
+      } else {
+        Text(category).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func stateDetail(at time: String, reason: String?) -> some View {
+    Text("State reported at \(time)")
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    if let reason {
+      Text(reason).foregroundStyle(.secondary)
     }
   }
 
@@ -139,8 +184,14 @@ struct BrewMDMManagedCatalogueView: View {
   }
 
   // The page decoder has already checked the icon is a canonical, bounded PNG.
-  private func icon(_ row: ManagedCatalogueItemV2) -> NSImage? {
-    row.iconPng.flatMap { Data(base64Encoded: $0) }.flatMap(NSImage.init(data:))
+  @ViewBuilder
+  private func icon(_ iconPng: String?) -> some View {
+    if let image = iconPng.flatMap({ Data(base64Encoded: $0) }).flatMap(NSImage.init(data:)) {
+      Image(nsImage: image)
+        .resizable()
+        .interpolation(.high)
+        .frame(width: 32, height: 32)
+    }
   }
 
   private func startLookup(_ read: @escaping @MainActor () async -> Void) {
