@@ -64,6 +64,8 @@ package enum HomebrewRemoteOperationClientError: Error, Equatable, Sendable {
     case invalidReceipt
     case deliveryFailed
     case cancelled
+    /// The server judged the report and refused it.
+    case refused
 }
 
 // This client has no URL, credential, logging, or process-launch responsibility.
