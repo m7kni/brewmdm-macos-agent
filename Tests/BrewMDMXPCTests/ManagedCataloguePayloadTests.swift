@@ -118,6 +118,21 @@ struct ManagedCataloguePayloadTests {
     #expect(decoded.query.search == "Synthetic")
   }
 
+  // 259 and -253 would read as version 3 if the number were cut to one byte.
+  @Test("a query that names a version this daemon does not know is refused", arguments: [1, 4, 259, -253])
+  func queryWithUnknownVersionIsRefused(_ version: Int) throws {
+    #expect(try Self.query(version: 3)?.query.version == .storeApps)
+    #expect(try Self.query(version: version) == nil)
+  }
+
+  private static func query(version: Int) throws -> BrewMDMManagedCatalogueQueryXPC? {
+    let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+    archiver.encode(UUID() as NSUUID, forKey: "identifier")
+    archiver.encode(version, forKey: "version")
+    archiver.finishEncoding()
+    return try BrewMDMManagedCatalogueQueryXPC(coder: NSKeyedUnarchiver(forReadingFrom: archiver.encodedData))
+  }
+
   @Test("the replay key and per-exchange reply identifier stay separate")
   func selectionRoundTripUsesDistinctIdentifiers() throws {
     let selection = try BrewMDMManagedCatalogueSelection(

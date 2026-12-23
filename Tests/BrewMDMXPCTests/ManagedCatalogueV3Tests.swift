@@ -132,6 +132,43 @@ struct ManagedCatalogueV3Tests {
     #expect(decoded.identifier == call.identifier)
   }
 
+  @Test("a store selection that the protocol refuses does not cross the XPC call", arguments: [
+    ("item", "not-an-id"), ("offer", "00000000-0000-0000-0000-000000000000"), ("appStore", "0123"),
+  ])
+  func badStoreSelectionIsRefused(_ field: String, _ value: String) throws {
+    #expect(try Self.storeSelectionCall([:]) != nil)
+    #expect(try Self.storeSelectionCall([field: value]) == nil)
+  }
+
+  @Test("a store item cannot carry another item's request")
+  func requestBelongsToItsItem() throws {
+    var row = Self.storeItem(1)
+    row["requestAvailable"] = false
+    row["request"] = Self.request(1, state: "queued", reason: nil)
+    #expect(try Self.page(Self.frame(storeItems: [row])).storeItems.count == 1)
+    row["request"] = Self.request(2, state: "queued", reason: nil)
+    #expect(throws: BrewMDMDaemonCatalogueClientError.invalidReply) { try Self.page(Self.frame(storeItems: [row])) }
+  }
+
+  @Test("a page of store items alone may have a next page")
+  func storeItemsAloneContinue() throws {
+    var frame = Self.frame(storeItems: [Self.storeItem(1)])
+    frame["nextCursor"] = Self.cursor
+    #expect(try Self.page(frame).nextCursor == Self.cursor)
+  }
+
+  private static func storeSelectionCall(
+    _ changes: [String: String]
+  ) throws -> BrewMDMManagedCatalogueStoreSelectionXPC? {
+    let fields = ["item": id("1", 1), "offer": id("2", 1), "appStore": "1234567890"].merging(changes) { $1 }
+    let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+    archiver.encode(UUID() as NSUUID, forKey: "identifier")
+    archiver.encode(UUID() as NSUUID, forKey: "key")
+    for (name, value) in fields { archiver.encode(value as NSString, forKey: name) }
+    archiver.finishEncoding()
+    return try BrewMDMManagedCatalogueStoreSelectionXPC(coder: NSKeyedUnarchiver(forReadingFrom: archiver.encodedData))
+  }
+
   private static let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
 
   private static func vectors() throws -> [String: Any] {
