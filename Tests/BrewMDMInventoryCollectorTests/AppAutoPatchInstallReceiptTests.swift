@@ -20,17 +20,17 @@ struct AppAutoPatchInstallReceiptTests {
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
 
         // An install that began after the check, and failed.
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", outcome: "failure")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", status: "failure")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(
             result: .observed, observedAt: scopeIssuedAt + 120, stage: .failed
         ))
         // Another label, a name without a time and a deferral record are not this label's installs.
-        try fixture.writeReceipt("sample-tool_beta_\(scopeIssuedAt + 200).json", outcome: "success")
-        try fixture.writeReceipt("sample-tool_latest.json", outcome: "success")
-        try fixture.writeReceipt("other-tool_\(scopeIssuedAt + 200).json", outcome: "success")
+        try fixture.writeReceipt("sample-tool_beta_\(scopeIssuedAt + 200).json", status: "success")
+        try fixture.writeReceipt("sample-tool_latest.json", status: "success")
+        try fixture.writeReceipt("other-tool_\(scopeIssuedAt + 200).json", status: "success")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .failed)
         // A later install that ran to its end is an attempt. Only inventory shows the version.
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 180).json", outcome: "success")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 180).json", status: "success")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(
             result: .observed, observedAt: scopeIssuedAt + 180, stage: .attempted
         ))
@@ -51,11 +51,30 @@ struct AppAutoPatchInstallReceiptTests {
         let discovered = scopeIssuedAt + 60
         let detected = PatcherProgressEvidenceV1(result: .observed, observedAt: discovered, stage: .detected)
         try fixture.writeCompliance(pending: ["sample-tool"], discovered: discovered)
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt - 1).json", outcome: "failure")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt - 1).json", status: "failure")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", outcome: "skipped")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", status: "skipped")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == detected)
-        try fixture.writeReceipt("sample-tool_\(sampledAt + 60).json", outcome: "failure")
+        try fixture.writeReceipt("sample-tool_\(sampledAt + 60).json", status: "failure")
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(result: .unknown))
+    }
+
+    @Test("an install receipt for another version says nothing about the scoped version")
+    func ignoresReceiptsForAnotherVersion() throws {
+        let fixture = try InstallReceiptFixture()
+        defer { fixture.remove() }
+        try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", status: "failure", targetVersion: "2.0.0")
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(
+            result: .observed, observedAt: scopeIssuedAt + 60, stage: .detected
+        ))
+        // The scoped version's own receipt counts, also when another version was tried after it.
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 90).json", status: "failure")
+        #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(
+            result: .observed, observedAt: scopeIssuedAt + 90, stage: .failed
+        ))
+        // App Auto-Patch leaves the version out when it does not know it.
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 150).json", status: "failure", targetVersion: nil)
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == .init(result: .unknown))
     }
 
@@ -66,21 +85,22 @@ struct AppAutoPatchInstallReceiptTests {
         let unknown = PatcherProgressEvidenceV1(result: .unknown)
         let detected = PatcherProgressEvidenceV1(result: .observed, observedAt: scopeIssuedAt + 60, stage: .detected)
         try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 90).json", outcome: "failure")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 90).json", status: "failure")
         let name = "sample-tool_\(scopeIssuedAt + 120).json"
         let receipt = fixture.receipts.appendingPathComponent(name)
 
-        try fixture.writeReceipt(name, outcome: "failure")
+        try fixture.writeReceipt(name, status: "failure")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .failed)
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt, owner: getuid() + 1) == unknown)
 
         let malformed = [
-            #"{"outcome":"failure""#,
+            #"{"targetVersion":"2.1.0","status":"failure""#,
             #"["failure"]"#,
-            #"{"outcome":"finished"}"#,
-            #"{"outcome":"failure","note":"success"}"#,
-            #"{"outcome":"failure","outcome":"failure"}"#,
-            #"{"outcome":"failure","log":""# + String(repeating: "x", count: InstallReceiptFixture.maximumFileBytes) + #""}"#,
+            #"{"targetVersion":"2.1.0","status":"finished"}"#,
+            #"{"targetVersion":"2.1.0","outcome":"failure"}"#,
+            #"{"targetVersion":21,"status":"failure"}"#,
+            #"{"targetVersion":"2.1.0","status":"failure","status":"failure"}"#,
+            #"{"targetVersion":"2.1.0","status":"failure","log":""# + String(repeating: "x", count: InstallReceiptFixture.maximumFileBytes) + #""}"#,
         ]
         for body in malformed {
             try Data(body.utf8).write(to: receipt)
@@ -88,7 +108,7 @@ struct AppAutoPatchInstallReceiptTests {
         }
 
         let outside = fixture.scratch.appendingPathComponent("outside.json")
-        try fixture.writeReceipt(name, outcome: "failure")
+        try fixture.writeReceipt(name, status: "failure")
         try FileManager.default.moveItem(at: receipt, to: outside)
         try FileManager.default.createSymbolicLink(at: receipt, withDestinationURL: outside)
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt) == unknown)
@@ -106,7 +126,7 @@ struct AppAutoPatchInstallReceiptTests {
         let fixture = try InstallReceiptFixture()
         defer { fixture.remove() }
         try fixture.writeCompliance(pending: ["sample-tool"], discovered: scopeIssuedAt + 60)
-        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", outcome: "failure")
+        try fixture.writeReceipt("sample-tool_\(scopeIssuedAt + 120).json", status: "failure")
         #expect(fixture.observe(issuedAt: scopeIssuedAt, at: sampledAt).stage == .failed)
         for index in 0 ..< 4_100 {
             try Data().write(to: fixture.receipts.appendingPathComponent("other-tool_\(index).json"))
@@ -130,8 +150,11 @@ struct AppAutoPatchInstallReceiptTests {
 }
 
 /// A Mac with App Auto-Patch 4.1.0. The published description of its files
-/// (appautopatch.app/operations/files-and-folders) names each receipt
-/// `<label>_<Unix time>.json` and says what it holds, but not under which keys.
+/// (appautopatch.app/operations/files-and-folders) gives each receipt's name,
+/// `<label>_<Unix time>.json`. The members are those of `PatchingReceipt` in
+/// AppAutoPatch-4.1.0-160.pkg (SHA-256 2849312de5ef1963adbc2245355f19f05bc2883c21ea6fe92f742e964772c7fa),
+/// which its `ReceiptManager` writes with `JSONEncoder`, pretty-printed and with
+/// ISO 8601 dates. The values are made up.
 private struct InstallReceiptFixture {
     static let maximumFileBytes = 4096
     let scratch: URL
@@ -156,11 +179,23 @@ private struct InstallReceiptFixture {
         ))
     }
 
-    func writeReceipt(_ name: String, outcome: String) throws {
-        let body: [String: Any] = [
-            "versionOnDisk": "2.0.0", "versionWanted": "2.1.0", "exitCode": outcome == "failure" ? 1 : 0, "outcome": outcome,
-        ]
-        try JSONSerialization.data(withJSONObject: body).write(to: receipts.appendingPathComponent(name))
+    func writeReceipt(_ name: String, status: String, targetVersion: String? = "2.1.0") throws {
+        let time = name.split(separator: "_").last.flatMap { Double($0.dropLast(".json".count)) } ?? 0
+        let written = Date(timeIntervalSince1970: time).formatted(.iso8601)
+        let target = targetVersion.map { #","# + "\n" + #"  "targetVersion" : "\#($0)""# } ?? ""
+        let body = """
+        {
+          "id" : "6F1C1B0E-2B7A-4C55-9E57-0D5B6A3F1C22",
+          "label" : "sample-tool",
+          "appName" : "sample-tool",
+          "version" : "2.0.0",
+          "installomatorExitCode" : \(status == "failure" ? 1 : 0),
+          "timestamp" : "\(written)",
+          "status" : "\(status)",
+          "usedStagedInstaller" : false\(target)
+        }
+        """
+        try Data(body.utf8).write(to: receipts.appendingPathComponent(name))
     }
 
     func observe(issuedAt: UInt64, at time: UInt64, owner: uid_t = getuid()) -> PatcherProgressEvidenceV1 {
