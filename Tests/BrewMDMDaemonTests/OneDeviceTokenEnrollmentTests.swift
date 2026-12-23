@@ -52,10 +52,17 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(binding.approvalProvenance == .organisationalAuthorisation)
     }
 
-    @Test("a staged token enrols after its first claim response is lost")
-    func lostClaimResponseStillEnrols() async throws {
+    // Nil is a response that never arrived.
+    @Test(
+        "a staged token enrols after a first claim answer that is not a refusal",
+        arguments: [nil, 400, 401, 403, 404, 409, 429, 500, 502, 503, 504] as [Int?]
+    )
+    func unclearClaimAnswerStillEnrols(_ status: Int?) async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
-        let transport = ClaimRouteTransport(losesFirstClaimResponse: true)
+        let transport = ClaimRouteTransport(firstClaimAnswer: {
+            guard let status else { throw EnrollmentHTTPTransportError.transportFailedPostDispatch }
+            return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
+        })
         let heldDuringWait = Mutex<[Bool]>([])
         let custodian = mac.custodian(transport, sleep: { [held = mac.stagedTokenIsHeld] _ in
             heldDuringWait.withLock { $0.append(held()) }
@@ -222,9 +229,11 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
 /// shape through the protocol package, not a live server transaction.
 private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     private(set) var steps = [String]()
-    private var losesNextClaimResponse: Bool
+    private var firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
 
-    init(losesFirstClaimResponse: Bool = false) { losesNextClaimResponse = losesFirstClaimResponse }
+    init(firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil) {
+        self.firstClaimAnswer = firstClaimAnswer
+    }
 
     func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
         steps.append("claim")
@@ -244,9 +253,9 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
         projected.append(0)
         projected.append(try Self.json(projection))
-        if losesNextClaimResponse {
-            losesNextClaimResponse = false
-            throw EnrollmentHTTPTransportError.transportFailedPostDispatch
+        if let answer = firstClaimAnswer {
+            firstClaimAnswer = nil
+            return try answer()
         }
         return EnrollmentHTTPResponse(statusCode: isReplay ? 200 : 201, retryAfter: nil, body: try Self.json([
             "messageType": "preauthorized-claim-created", "protocolVersion": 2,

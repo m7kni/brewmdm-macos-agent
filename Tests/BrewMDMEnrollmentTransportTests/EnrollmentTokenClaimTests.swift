@@ -17,7 +17,9 @@ func protocolRoot() -> URL {
 
 @Suite("enrolment token claim")
 struct EnrollmentTokenClaimTests {
-  @Test("a gateway failure on a pre-authorised claim is retryable", arguments: [502, 504])
+  @Test(
+    "a status that is not the server's refusal leaves a token claim retryable",
+    arguments: [400, 401, 403, 404, 409, 429, 500, 502, 503, 504])
   func gatewayFailureRetriesPreauthorisedClaim(_ status: Int) async throws {
     let transport = TokenClaimTransport(status: status)
     await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
@@ -47,6 +49,34 @@ struct EnrollmentTokenClaimTests {
     await #expect(throws: expected) {
       _ = try await begin(transport: TokenClaimTransport(status: 403, responseBody: Data(body.utf8)))
     }
+  }
+
+  @Test("a malformed answer to a token claim is retryable", arguments: [200, 201], ["", "{}", "<html></html>"])
+  func malformedClaimIsRetryable(_ status: Int, _ body: String) async throws {
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      _ = try await begin(transport: TokenClaimTransport(status: status, responseBody: Data(body.utf8)))
+    }
+  }
+
+  // The server accepts the same token proof again, so nil (a lost answer) is safe to repeat too.
+  @Test(
+    "a token proof with no clear answer is sent again unchanged",
+    arguments: [nil, 429, 500, 502, 503, 504] as [Int?])
+  func unclearProofIsRepeated(_ status: Int?) async throws {
+    let transport = TokenClaimTransport(
+      status: 201,
+      firstProofAnswer: {
+        guard let status else { throw EnrollmentHTTPTransportError.transportFailedPostDispatch }
+        return EnrollmentHTTPResponse(statusCode: status, retryAfter: nil, body: Data())
+      })
+    let pending = try await begin(transport: transport)
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
+      try await pending.provePreapproval()
+    }
+    try await pending.provePreapproval()
+    let sent = await transport.proofBodies
+    try #require(sent.count == 2)
+    #expect(sent[0] == sent[1])
   }
 
   @Test("managed enrolment goes straight to the claim and proves the device key")
@@ -91,7 +121,7 @@ struct EnrollmentTokenClaimTests {
     try await begin(transport: replay, identity: identity).provePreapproval()
     #expect(await replay.signedProofVerified)
     let created = TokenClaimTransport(status: 201, ignoresIdentity: true)
-    await #expect(throws: EnrollmentTransportError.terminal) {
+    await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
       _ = try await begin(transport: created, identity: identity)
     }
   }
@@ -155,10 +185,15 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   private var firstFailure: EnrollmentHTTPTransportError?
   /// Sent in place of the created claim.
   private let responseBody: Data?
+  /// Answers the first proof in place of an acceptance.
+  private var firstProofAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)?
+  private(set) var proofBodies = [Data]()
   init(
     status: Int, ignoresIdentity: Bool = false,
-    firstFailure: EnrollmentHTTPTransportError? = nil, responseBody: Data? = nil
+    firstFailure: EnrollmentHTTPTransportError? = nil, responseBody: Data? = nil,
+    firstProofAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil
   ) {
+    self.firstProofAnswer = firstProofAnswer
     self.status = status
     self.firstFailure = firstFailure
     self.responseBody = responseBody
@@ -204,6 +239,11 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
       envelope: expected.preapprovalEnvelope
     )
     guard signedProofVerified else { throw EnrollmentHTTPTransportError.invalidRequest }
+    proofBodies.append(body)
+    if let answer = firstProofAnswer {
+      firstProofAnswer = nil
+      return try answer()
+    }
     return EnrollmentHTTPResponse(statusCode: 204, retryAfter: nil, body: Data())
   }
   func claimChallenge(body _: Data, claimID _: String, claimSecret _: DeviceClaimSecret) async throws -> EnrollmentHTTPResponse {

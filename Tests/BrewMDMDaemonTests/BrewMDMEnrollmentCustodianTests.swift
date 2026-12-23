@@ -178,6 +178,19 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a fault on the Mac falls back at once and keeps the token until the Mac is enrolled")
+    func localFaultKeepsTheToken() async throws {
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP", completionResults: [.success(try issuedResult())]
+        )
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive, claimFailure: { _ in .terminal })
+        let custodian = try tokenCustodian(starter, sleep: { _ in throw UnexpectedRetryError() })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == ["managed", "interactive", "remove"])
+    }
+
     @Test("stopping during a claim retry keeps the staged token")
     func cancelledRetryKeepsTheToken() async throws {
         let interactive = try PendingEnrollmentFixture(locatorCode: "12HJKMNP", completionResults: [])
