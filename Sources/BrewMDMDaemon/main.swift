@@ -422,7 +422,7 @@ let daemonRuntime = Task {
         let signingKey = try await deviceIdentityKeyProvider.loadOrCreateSigningKey()
         let binding = try bindingStore.read(verifyingWith: try await signingKey.publicKeyX963())
         let authority = try binding.policyBootstrapAuthority()
-        try await ManagedTapTrustEnrolment.withdrawEarlier(policyStore: policyStore, authority: authority)
+        ManagedTapTrustEnrolment.use(authority)
         let versionLockReceiptReporter = VersionLockApplicationReceiptReporter(
           sessionAcquirer: custodian, transport: transport,
           journal: DarwinVersionLockApplicationReceiptJournal.shared,

@@ -144,30 +144,6 @@ struct ManagedTapTrustTests {
         #expect(mac.launchReferences([Self.tap("acme/vault", "https://git.example.com/acme/other.git")]).isEmpty)
     }
 
-    // Until a refresh succeeds, the accepted policy is still that of the earlier enrolment.
-    @Test("a new enrolment does not trust the taps of the earlier one", arguments: ["instance", "device"])
-    func newEnrolmentWithdrawsEarlierTaps(_ changed: String) async throws {
-        let mac = try TrustMac()
-        _ = await mac.reconcile([Self.tools])
-        let earlier = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", new = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-        let policyStore = try InMemoryPolicyTrustStore(initialState: pinnedState(instance: earlier, device: earlier))
-
-        try await mac.store.withdrawEarlierEnrolment(
-            policyStore: policyStore, authority: enrolment(instance: earlier, device: earlier)
-        )
-        #expect(mac.launchReferences([Self.tools]) == ["acme/tools"])
-
-        try await mac.store.withdrawEarlierEnrolment(policyStore: policyStore, authority: enrolment(
-            instance: changed == "instance" ? new : earlier, device: changed == "device" ? new : earlier
-        ))
-        #expect(mac.launchReferences([Self.tools]).isEmpty)
-
-        // The record of what BrewMDM added stays, so the next policy keeps or removes it.
-        #expect(try mac.store.load()?.added.map(\.reference) == ["acme/tools"])
-        #expect(await mac.reconcile([Self.tools]) == .verified(["acme/tools"]))
-        #expect(mac.launchReferences([Self.tools]) == ["acme/tools"])
-    }
-
     // Nothing is written here: an earlier enrolment's policy and applied taps are both still stored.
     @Test("a launch takes taps only from the policy of the current enrolment", arguments: ["instance", "device"])
     func launchFollowsTheEnrolment(_ changed: String) async throws {
@@ -182,6 +158,9 @@ struct ManagedTapTrustTests {
         #expect(mac.launchReferences(policy, enrolment: current) == ["acme/tools"])
         #expect(mac.launchReferences(policy, enrolment: later).isEmpty)
         #expect(mac.launchReferences(policy, enrolment: nil).isEmpty, "no enrolment is known yet")
+
+        // The record of what BrewMDM added stays, so the next policy can keep or remove it.
+        #expect(try mac.store.load()?.added.map(\.reference) == ["acme/tools"])
 
         // Neither a full disk nor a policy record that cannot be read changes the answer.
         try #require(chmod(mac.directory, 0o500) == 0)
@@ -280,14 +259,6 @@ struct ManagedTapTrustTests {
         home = nil
         #expect(try FileManager.default.contentsOfDirectory(atPath: parent).isEmpty)
     }
-}
-
-private func pinnedState(instance: String, device: String) throws -> VerifiedPolicyState {
-    let root = EffectivePolicyProtocolV2.encodeCanonicalBase64URL(P256.Signing.PrivateKey().publicKey.x963Representation)
-    return try VerifiedPolicyStateCodec.makeTrustOnly(pinnedTrust: PolicyPinnedTrustV2(
-        instanceId: instance, deviceId: device, policyKeyEpoch: 1, policyRootPublicKey: root,
-        policyRootFingerprint: EffectivePolicyProtocolV2.keyFingerprint(root)
-    ))
 }
 
 private func enrolment(instance: String, device: String) -> PolicyBootstrapAuthority {

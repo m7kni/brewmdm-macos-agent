@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 
 /// The trust store BrewMDM owns, and its record of what it put there. It is a
 /// separate Homebrew configuration home, used only for the commands below. No
@@ -70,33 +71,17 @@ struct ManagedTapTrustStore: Sendable {
     }
 }
 
-extension ManagedTapTrustStore {
-    /// Stops commands trusting the taps of an earlier enrolment. Its policy stays stored
-    /// until the first refresh of the new enrolment, which can be long after the start.
-    /// Only the applied taps go: the record of what BrewMDM added is still needed to clean up.
-    func withdrawEarlierEnrolment(
-        policyStore: some PolicyTrustStore, authority: PolicyBootstrapAuthority
-    ) async throws {
-        do {
-            guard try await PolicyTrustManager(store: policyStore)
-                .bootstrapRequirement(authority: authority) == .authorityChanged else { return }
-        } catch PolicyTrustManagerError.stateUnavailable {
-            return // No tap is trusted from a policy record that cannot be read.
-        }
-        // Launches trust nothing from a tap record that cannot be read either.
-        guard var record = try? load(), !record.applied.isEmpty else { return }
-        record.applied = []
-        record.verifiedStoreDigest = nil
-        try save(record)
-    }
-}
-
+/// The enrolment that this process works for. A launch takes managed taps only from a policy of
+/// that enrolment: the policy of an earlier one stays stored until the first refresh of the new
+/// one, which can be long after the start. Nothing is written, so setting it cannot fail.
 package enum ManagedTapTrustEnrolment {
-    /// Run at every start, before anything runs Homebrew.
-    package static func withdrawEarlier(
-        policyStore: some PolicyTrustStore, authority: PolicyBootstrapAuthority
-    ) async throws {
-        try await ManagedTapTrustStore().withdrawEarlierEnrolment(policyStore: policyStore, authority: authority)
+    private static let stored = Mutex<PolicyBootstrapAuthority?>(nil)
+
+    static var current: PolicyBootstrapAuthority? { stored.withLock { $0 } }
+
+    /// Call before the process runs Homebrew. Until then no managed tap is trusted.
+    package static func use(_ authority: PolicyBootstrapAuthority) {
+        stored.withLock { $0 = authority }
     }
 }
 
@@ -270,20 +255,20 @@ enum ManagedTapTrustError: Error, Equatable, Sendable {
 }
 
 /// The references a package command may trust, checked again at every launch.
-/// A tap must have been applied and still be in the accepted signed policy with
-/// its signed remote, so a new policy withdraws trust from the next command
+/// A tap must have been applied and still be in the accepted signed policy of the
+/// current enrolment with its signed remote, so a new policy withdraws trust from the next command
 /// even before the store itself is cleaned.
 struct ManagedTapTrustLaunchReader: Sendable {
     var store = ManagedTapTrustStore()
     var eligibility = ManagedTapEligibility()
     var acceptedTaps: @Sendable () throws -> [TapTrustEntryV1]? = {
-        try Self.acceptedTaps(in: DarwinAtomicPolicyTrustStore().currentRecord(), enrolment: nil)
+        try Self.acceptedTaps(in: DarwinAtomicPolicyTrustStore().currentRecord(), enrolment: ManagedTapTrustEnrolment.current)
     }
 
     static func acceptedTaps(
-        in record: PolicyTrustStoreRecord, enrolment _: PolicyBootstrapAuthority?
+        in record: PolicyTrustStoreRecord, enrolment: PolicyBootstrapAuthority?
     ) -> [TapTrustEntryV1]? {
-        guard case .valid(let state) = record else { return nil }
+        guard case .valid(let state) = record, let enrolment, enrolment.covers(state.pinnedTrust) else { return nil }
         return state.lastKnownGood?.tapTrust
     }
 

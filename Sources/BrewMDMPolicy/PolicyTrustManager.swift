@@ -28,6 +28,12 @@ package final class PolicyBootstrapAuthority: Sendable, CustomStringConvertible,
     )
   }
 
+  /// Whether a stored trust belongs to this enrolment, so that its policy may be used.
+  package func covers(_ pinned: PolicyPinnedTrustV2) -> Bool {
+    pinned.instanceId == context.instanceId && pinned.deviceId == context.deviceId
+      && pinned.policyKeyEpoch >= context.expectedPolicyKeyEpoch
+  }
+
   package var description: String { "PolicyBootstrapAuthority(<redacted>)" }
   package var debugDescription: String { description }
   package var customMirror: Mirror {
@@ -369,10 +375,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       throw PolicyTrustManagerError.stateUnavailable
     }
     let pinned = state.pinnedTrust
-    guard pinned.instanceId == authority.context.instanceId,
-      pinned.deviceId == authority.context.deviceId,
-      pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
-    else {
+    guard authority.covers(pinned) else {
       throw PolicyTrustManagerError.authorityChanged
     }
     return pinned
@@ -424,10 +427,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
       throw PolicyTrustManagerError.stateUnavailable
     }
     let pinned = state.pinnedTrust
-    guard pinned.instanceId == authority.context.instanceId,
-      pinned.deviceId == authority.context.deviceId,
-      pinned.policyKeyEpoch >= authority.context.expectedPolicyKeyEpoch
-    else {
+    guard authority.covers(pinned) else {
       throw PolicyTrustManagerError.authorityChanged
     }
     return (pinned, lastKnownGood)
