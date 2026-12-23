@@ -578,6 +578,20 @@ struct BrewMDMEnrollmentConfigurationTests {
         #expect(FileManager.default.fileExists(atPath: fixture.source.path))
     }
 
+    @Test("a newer staged token replaces the one left in custody")
+    func installReplacesRetainedToken() throws {
+        let fixture = try PreauthorisationHandoffFixture(targetExists: false, targetDirectoryExists: false)
+        let handoff = fixture.handoff(targetParentMode: 0o1770)
+        try handoff.install()
+        let newer = try fixture.stage(0x32)
+
+        try handoff.install()
+
+        #expect(try fixture.consumer().consume() == newer)
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.targetParent.path) == ["pre-authorisation.v1"])
+    }
+
     @Test("handoff removes malformed staged one-shot material")
     func handoffRemovesMalformedSource() throws {
         let fixture = try PreauthorisationHandoffFixture(
@@ -848,6 +862,15 @@ private final class PreauthorisationHandoffFixture {
     }
 
     deinit { try? FileManager.default.removeItem(at: container) }
+
+    /// Stages another token the way a deployment tool does, and returns its bytes.
+    func stage(_ byte: UInt8) throws -> Data {
+        let material = Data(repeating: byte, count: DeviceAuthenticationV2Limits.credentialBytes)
+        try Data(DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(material).utf8).write(to: source)
+        guard chown(source.path, geteuid(), getegid()) == 0, chmod(source.path, 0o600) == 0
+        else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
+        return material
+    }
 
     func handoff(targetParentMode: mode_t = 0o700, sourceOwner: uid_t = geteuid()) -> DarwinBrewMDMPreauthorisationHandoff {
         DarwinBrewMDMPreauthorisationHandoff(
