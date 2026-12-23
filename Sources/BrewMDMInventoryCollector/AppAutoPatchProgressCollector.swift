@@ -415,6 +415,8 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
     private let maximumFileBytes: Int
     private let maximumDeferralFiles: Int
     private let maximumReceiptLines: Int
+    /// Only App Auto-Patch's root helper writes install receipts.
+    private let receiptOwner: uid_t
 
     package init(
         applicationBundlePath: String = AppAutoPatchCollectorDefaults.applicationBundlePath,
@@ -422,7 +424,8 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         helperRunningProbe: (@Sendable () -> Bool?)? = nil,
         maximumFileBytes: Int = AppAutoPatchCollectorDefaults.maximumStateFileBytes,
         maximumDeferralFiles: Int = AppAutoPatchCollectorDefaults.maximumDeferralFiles,
-        maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines
+        maximumReceiptLines: Int = AppAutoPatchCollectorDefaults.maximumReceiptLines,
+        receiptOwner: uid_t = 0
     ) {
         self.applicationBundlePath = applicationBundlePath
         self.supportDirectoryPath = supportDirectoryPath
@@ -430,6 +433,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         self.maximumFileBytes = maximumFileBytes
         self.maximumDeferralFiles = maximumDeferralFiles
         self.maximumReceiptLines = maximumReceiptLines
+        self.receiptOwner = receiptOwner
     }
 
     package func read(expectedRelease: String) -> AppAutoPatchLocalState {
