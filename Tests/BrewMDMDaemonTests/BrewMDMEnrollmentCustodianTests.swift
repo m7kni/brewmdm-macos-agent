@@ -2018,6 +2018,63 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
+    @Test("a profile token that arrives while the Mac waits for approval is claimed at once")
+    func approvalWaitGivesWayToALaterToken() async throws {
+        let issued = try issuedResult()
+        let managed = try PendingEnrollmentFixture(locatorCode: "01HJKMNP", completionResults: [.success(issued)])
+        // The claim waits for approval for a while, and would be approved in the end.
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.retryable(.completion)),
+                .failure(EnrollmentTransportError.retryable(.completion)), .success(issued),
+            ]
+        )
+        let starter = ManagedStarterFixture(managed: managed, interactive: interactive)
+        let material = Data(repeating: 7, count: DeviceAuthenticationV2Limits.credentialBytes)
+        let config = BrewMDMEnrollmentConfiguration(
+            origin: try configuration().origin, proposedDeviceName: "Build Mac",
+            proposedPlacement: nil, enrollmentTokenSource: .profile
+        )
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(config),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: starter, preauthorisationConsumer: starter,
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in },
+            managedEnrollmentToken: { _ in starter.events.withLock { $0.contains("interactive") } ? material : nil }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0 } == ["interactive", "managed"])
+        #expect(interactive.completionCount == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("a token already offered does not end a wait for approval")
+    func approvalWaitKeepsAnOfferedToken() async throws {
+        let interactive = try PendingEnrollmentFixture(
+            locatorCode: "12HJKMNP",
+            completionResults: [
+                .failure(EnrollmentTransportError.retryable(.completion)),
+                .failure(EnrollmentTransportError.retryable(.completion)), .success(try issuedResult()),
+            ]
+        )
+        // Every try of the token claim fails, so the token stays usable and unsettled.
+        let starter = ManagedStarterFixture(managed: nil, interactive: interactive, claimFailure: { _ in
+            .retryable(.preapproval)
+        })
+        let custodian = try tokenCustodian(starter, sleep: { _ in })
+
+        try await custodian.establishSession()
+
+        #expect(starter.events.withLock { $0.filter { $0 == "interactive" }.count } == 1)
+        #expect(interactive.completionCount == 3)
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("a waiting Mac reads a configuration that gains a token source")
     func waitingMacRereadsItsConfiguration() async throws {
         let issued = try issuedResult()

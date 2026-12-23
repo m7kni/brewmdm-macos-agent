@@ -494,6 +494,8 @@ private actor StubCapabilityBacking: EnrollmentCapabilityBacking {
     return result
   }
 
+  func completionWasSent() async -> Bool { completionCount > 0 }
+
   func counts() -> [Int] {
     [preapprovalCount, completionCount]
   }

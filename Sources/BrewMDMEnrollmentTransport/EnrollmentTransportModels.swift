@@ -243,6 +243,7 @@ public enum EnrollmentTransportError: Error, Equatable, Sendable, CustomStringCo
 protocol EnrollmentCapabilityBacking: Sendable {
   func provePreapproval() async throws
   func complete() async throws -> EnrollmentResult
+  func completionWasSent() async -> Bool
 }
 
 public final class PendingEnrollmentCapability: CustomStringConvertible,
@@ -262,6 +263,12 @@ public final class PendingEnrollmentCapability: CustomStringConvertible,
 
   public func complete() async throws -> EnrollmentResult {
     try await backing.complete()
+  }
+
+  /// Whether a completion has gone to the server. Until one has, this claim cannot have
+  /// enrolled the Mac, so it can be dropped for another.
+  public func completionWasSent() async -> Bool {
+    await backing.completionWasSent()
   }
 
   public var description: String { "PendingEnrollmentCapability(<redacted>)" }

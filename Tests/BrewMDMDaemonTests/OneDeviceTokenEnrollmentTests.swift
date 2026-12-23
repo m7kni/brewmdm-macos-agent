@@ -143,6 +143,25 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(mac.custodyHolds("pre-authorisation.v1") == (firstSource == profileSource))
     }
 
+    @Test("a newer profile token ends the approval wait that followed an unanswered claim")
+    func newerProfileTokenEndsTheApprovalWait() async throws {
+        let mac = try EnrollingMac(tokenKeys: profileSource)
+        let profileToken = Mutex(stagedToken)
+        // The five tries of the first claim's proof all fail.
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let waiting = WaitingForApproval()
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { profileToken.withLock { $0 } },
+            whenInteractive: { profileToken.withLock { $0 = newerToken } }, waiting: waiting
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(waiting.polls.withLock { $0 } == 1)
+        #expect(await custodian.hasActiveSession())
+    }
+
     @Test("a token file that is selected later replaces a profile token with an unanswered claim")
     func newerFileTokenTakesOverFromAProfile() async throws {
         let mac = try EnrollingMac(tokenKeys: profileSource)
@@ -437,7 +456,8 @@ private final class EnrollingMac: Sendable {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() },
         profileToken: @escaping @Sendable () -> Data? = { nil },
         whenInteractive: (@Sendable () throws -> Void)? = nil,
-        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+        beforeTokenLock: @escaping @Sendable () throws -> Void = {},
+        waiting: WaitingForApproval? = nil
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
             configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
@@ -445,7 +465,9 @@ private final class EnrollingMac: Sendable {
                 expectedGroupID: getegid(), expectedMode: 0o644
             ),
             keyProvider: FixedKeyProvider(),
-            enrollmentStarter: ClaimRouteStarter(transport: transport, whenInteractive: whenInteractive),
+            enrollmentStarter: ClaimRouteStarter(
+                transport: transport, whenInteractive: whenInteractive, waiting: waiting
+            ),
             preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(
                 testPath: custody.appending(path: "pre-authorisation.v1").path,
                 parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
@@ -461,8 +483,10 @@ private final class EnrollingMac: Sendable {
 /// Runs the production claim client against the synthetic server below.
 private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
     let transport: ClaimRouteTransport
-    /// What happens on the Mac when the daemon falls back. The interactive claim itself then fails.
+    /// What happens on the Mac when the daemon falls back. The interactive claim itself then
+    /// fails, unless `waiting` stands in for one.
     let whenInteractive: (@Sendable () throws -> Void)?
+    var waiting: WaitingForApproval?
 
     func beginManaged(
         configuration: BrewMDMEnrollmentConfiguration, signingKey: any DeviceIdentitySigningKey, token: Data
@@ -485,7 +509,23 @@ private struct ClaimRouteStarter: BrewMDMEnrollmentStarting {
             throw CancellationError()
         }
         try whenInteractive()
+        if let waiting { return waiting }
         throw EnrollmentTransportError.retryable(.preapproval)
+    }
+}
+
+/// An interactive claim that nobody approves. It lapses after a few polls.
+private final class WaitingForApproval: BrewMDMPendingEnrollment {
+    let polls = Mutex(0)
+
+    func provePreapproval() async throws {}
+
+    func complete() async throws -> EnrollmentResult {
+        let poll = polls.withLock { polls in
+            polls += 1
+            return polls
+        }
+        throw poll < 4 ? EnrollmentTransportError.retryable(.completion) : EnrollmentTransportError.terminal
     }
 }
 

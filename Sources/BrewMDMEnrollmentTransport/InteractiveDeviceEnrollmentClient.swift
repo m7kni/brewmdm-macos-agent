@@ -387,6 +387,13 @@ actor EnrollmentCapabilityState: EnrollmentCapabilityBacking {
     }
   }
 
+  func completionWasSent() -> Bool {
+    switch phase {
+    case .completionRetryable, .completed: true
+    default: false
+    }
+  }
+
   private struct AwaitingOwnerDecision: Error {}
 
   private func currentPairing(_ claim: EnrollmentTrustedClaim) async throws -> Pairing? {
