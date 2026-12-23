@@ -65,6 +65,42 @@ struct ScriptWorkCourierTests {
     #expect(server.storedWork() == Data("work".utf8))
   }
 
+  @Test("policy scripts wait until stored work has ended when the work route goes away", arguments: [
+    // Work lasts a day, and a script that started last may take an hour.
+    (0, false), (24 * 60 + 30, false), (25 * 60 + 10, true),
+  ])
+  func storedWorkHoldsPolicyScripts(ageMinutes: Int, policyScriptsMayRun: Bool) async throws {
+    let server = try CourierServer()
+    let document = try signedWork(ageMinutes: ageMinutes)
+    server.answer { $0.work = 200; $0.workBody = document }
+    #expect(await server.courier().exchange() == false)
+    #expect(server.storedWork() == document)
+
+    server.answer { $0.work = 404 }
+    #expect(await server.courier().exchange() == policyScriptsMayRun)
+    // It stays while it may still count, and goes before the first policy script.
+    #expect(server.storedWork() == (policyScriptsMayRun ? nil : document))
+    #expect(await server.courier().exchange() == policyScriptsMayRun)
+  }
+
+  @Test("stored bytes that are not work are removed before policy scripts run")
+  func unusableStoredWorkIsRemoved() async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = 200; $0.workBody = Data("work".utf8) }
+    _ = await server.courier().exchange()
+    server.answer { $0.work = 404 }
+    #expect(await server.courier().exchange())
+    #expect(server.storedWork() == nil)
+  }
+
+  @Test("policy scripts do not run while stored work cannot be removed")
+  func unremovableStoredWorkHoldsPolicyScripts() async throws {
+    let server = try CourierServer()
+    #expect(mkdir(server.directory + "/script-work.v1.json", 0o700) == 0)
+    server.answer { $0.work = 404 }
+    #expect(await server.courier().exchange() == false)
+  }
+
   @Test("the runner's status is sent when it changes, and tells the server what was accepted")
   func sendsChangedStatus() async throws {
     let server = try CourierServer()
@@ -180,6 +216,24 @@ struct ScriptWorkCourierTests {
       #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
     }
   }
+}
+
+/// Work in the form a server sends it. The courier does not check the signature, so this one is empty.
+private func signedWork(ageMinutes: Int) throws -> Data {
+  let now = UInt64(Date().timeIntervalSince1970 * 1000)
+  let issuedAt = now - UInt64(ageMinutes) * 60_000
+  let payload = ScriptWorkPayloadV1(
+    instanceId: "10000000-0000-4000-8000-000000000001", signingKeyEpoch: 1,
+    deviceKeySha256: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(repeating: 1, count: 32)),
+    issuedAt: issuedAt, expiresAt: issuedAt + ScriptWorkLimitsV1.lifetimeMilliseconds, entries: [])
+  let bytes = try JSONEncoder().encode(payload)
+  // The courier must be able to read what this test calls work.
+  #expect(try ScriptWorkProtocolV1.decodePayload(bytes) == payload)
+  return try JSONSerialization.data(withJSONObject: [
+    "schemaVersion": 1,
+    "payload": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(bytes),
+    "signature": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(count: 64)),
+  ] as [String: Any])
 }
 
 /// A server with one Mac's directories. Every courier is new, so only the disk carries state.
