@@ -1,0 +1,432 @@
+import BrewMDMDeviceIdentity
+import BrewMDMEndpointUpdate
+import BrewMDMMacOSProcess
+import BrewMDMProtocol
+import Foundation
+import Synchronization
+import Testing
+@testable import BrewMDMDaemon
+@testable import BrewMDMEnrollmentTransport
+@testable import BrewMDMReportingTransport
+
+/// `Tests/Fixtures/agent-requests.v1.json` lists every request that the agent sends. The server
+/// keeps a copy and sends each one to its own routes, so a request that differs from the list is one
+/// that nobody has tried on the server. Change the list here first, then copy it to the server.
+@Suite("Agent request list", .serialized)
+struct AgentRequestListTests {
+    @Test("the agent builds exactly the listed requests")
+    func requestsMatchTheList() async throws {
+        let sender = try AgentRequestSender()
+        let entries = try AgentRequestEntry.current()
+        // The script runner fetches this one from a process of its own.
+        #expect(Set(entries.map(\.name)) == Set(AgentRequestSender.senders.keys).union(["policy-root"]))
+        for entry in entries {
+            guard let send = AgentRequestSender.senders[entry.name] else { continue }
+            for status in entry.success {
+                AgentRequestStub.expect(status: status)
+                do {
+                    try await send(sender, entry)
+                } catch where status != 204 {
+                    // The stub's answer is empty, so a client that reads one refuses it.
+                } catch {
+                    Issue.record("\(entry.name): the agent refused the listed success \(status): \(error)")
+                }
+                let sent = AgentRequestStub.sent()
+                #expect(sent.count == 1, "\(entry.name)")
+                guard let request = sent.first else { continue }
+                try entry.check(request)
+            }
+        }
+    }
+
+    @Test("every agent path in the source is in the list")
+    func listCoversTheSource() throws {
+        let listed = Set(try AgentRequestEntry.current().map(\.path))
+        let source = try AgentRequestSource()
+        #expect(!source.paths.isEmpty && !source.operationSuffixes.isEmpty)
+        for path in source.paths where !listed.contains(where: { AgentRequestEntry.matches($0, path) }) {
+            Issue.record("\(path) is not in the list")
+        }
+        for path in listed where !source.paths.contains(where: { AgentRequestEntry.matches($0, path) }) {
+            Issue.record("\(path) is in the list, and no source names it")
+        }
+        for suffix in source.operationSuffixes {
+            #expect(listed.contains("/agent/v1/operations/{operationId}/\(suffix)"))
+        }
+    }
+}
+
+private struct AgentRequestEntry: Decodable {
+    let name: String
+    let agents: [String]
+    let method: String
+    let path: String
+    let query: String?
+    let auth: String
+    let idempotencyKey: Bool?
+    let contentType: String?
+    let contentEncoding: String?
+    let body: String?
+    let lastRelease: String?
+    let success: [Int]
+
+    var data: Data { Data((body ?? "").utf8) }
+
+    static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// What this version of the agent sends.
+    static func current() throws -> [Self] {
+        struct List: Decodable { let requests: [AgentRequestEntry] }
+        let data = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/agent-requests.v1.json"))
+        return try JSONDecoder().decode(List.self, from: data).requests
+            .filter { $0.agents.contains("macos") && $0.lastRelease == nil }
+    }
+
+    /// `{parameter}` in the list and `\(value)` in the source each stand for one part of a path.
+    static func matches(_ one: String, _ other: String) -> Bool {
+        let one = one.split(separator: "/"), other = other.split(separator: "/")
+        func open(_ part: Substring) -> Bool { part.hasPrefix("{") || part.hasPrefix("\\(") }
+        return one.count == other.count && zip(one, other).allSatisfy { $0 == $1 || open($0) || open($1) }
+    }
+
+    func member(_ key: String) throws -> String {
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return try #require(object?[key] as? String)
+    }
+
+    func parameter(_ key: String) throws -> String {
+        var components = URLComponents()
+        components.query = query
+        return try #require(components.queryItems?.first { $0.name == key }?.value)
+    }
+
+    func check(_ request: AgentRequestStub.Request) throws {
+        #expect(request.method == method, "\(name)")
+        #expect(Self.matches(path, request.path), "\(name) went to \(request.path)")
+        #expect(request.query == query, "\(name)")
+        #expect(request.headers["content-type"] == contentType, "\(name)")
+        #expect(request.headers["content-encoding"] == contentEncoding, "\(name)")
+        #expect((request.headers["idempotency-key"] != nil) == (idempotencyKey ?? false), "\(name)")
+        let authorization = request.headers["authorization"]
+        switch auth {
+        case "claim":
+            #expect(authorization?.hasPrefix("BrewMDM-Claim ") == true, "\(name)")
+            #expect(request.headers["brewmdm-claim-id"] != nil, "\(name)")
+        case "session":
+            #expect(authorization?.hasPrefix("Bearer ") == true, "\(name)")
+        default:
+            #expect(authorization == nil, "\(name)")
+        }
+        guard body != nil else {
+            #expect(request.body.isEmpty, "\(name)")
+            return
+        }
+        // The order of the members does not matter.
+        let sent = try #require(try JSONSerialization.jsonObject(with: request.body) as? NSDictionary)
+        let listed = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        #expect(sent == listed, "\(name)")
+    }
+}
+
+/// The paths written in the agent's source.
+private struct AgentRequestSource {
+    var paths: Set<String> = []
+    var operationSuffixes: Set<String> = []
+
+    init() throws {
+        let sources = AgentRequestEntry.root.appendingPathComponent("Sources")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let parts = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\"")
+            for (index, part) in parts.enumerated() {
+                if part.hasPrefix("/agent/v1/") || part.hasPrefix("/api/v1/agent/") {
+                    paths.insert(part)
+                } else if index > 0, parts[index - 1].hasSuffix("routeSuffix: ") {
+                    operationSuffixes.insert(part)
+                }
+            }
+        }
+    }
+}
+
+/// Sends each listed request through the function that the agent uses for it.
+private struct AgentRequestSender: Sendable {
+    typealias Send = @Sendable (AgentRequestSender, AgentRequestEntry) async throws -> Void
+
+    static let origin = "https://agent.invalid"
+    static let identifier = "11111111-1111-4111-8111-111111111111"
+
+    let agent: URLSessionAgentHTTPTransport
+    let enrolment: URLSessionEnrollmentHTTPTransport
+    let updates: BrewMDMDaemonEndpointUpdateTransport
+    let session: DeviceSessionCredential
+    let claim: DeviceClaimSecret
+
+    var delivery: EndpointUpdateDeliveryClient { EndpointUpdateDeliveryClient(transport: updates) }
+
+    init() throws {
+        let origin = try #require(URL(string: Self.origin))
+        session = try DeviceSessionCredential(bytes: Data(0...31))
+        claim = try DeviceClaimSecret(bytes: Data(0...31))
+        agent = try URLSessionAgentHTTPTransport(
+            baseOrigin: origin,
+            protocolClasses: [AgentRequestStub.self],
+            webSocketConnectionFactory: { request, _, _ in
+                AgentRequestStub.record(request)
+                return AgentRequestWebSocket()
+            }
+        )
+        enrolment = try URLSessionEnrollmentHTTPTransport(baseOrigin: origin, protocolClasses: [AgentRequestStub.self])
+        updates = try BrewMDMDaemonEndpointUpdateTransport(
+            baseOrigin: origin,
+            credential: session,
+            configureSession: { $0.protocolClasses = [AgentRequestStub.self] }
+        )
+    }
+
+    static let senders = [enrolmentSenders, reportSenders, consoleSenders, workSenders, updateSenders]
+        .reduce(into: [String: Send]()) { all, some in all.merge(some) { first, _ in first } }
+
+    private static let enrolmentSenders: [String: Send] = [
+        "claim-interactive": { _ = try await $0.enrolment.createClaim(body: $1.data) },
+        "claim-preauthorised": { _ = try await $0.enrolment.createClaim(body: $1.data) },
+        "reader-selection": { sender, _ in
+            _ = try await sender.enrolment.readerSelection(claimID: identifier, claimSecret: sender.claim)
+        },
+        "claim-challenge": {
+            _ = try await $0.enrolment.claimChallenge(body: $1.data, claimID: identifier, claimSecret: $0.claim)
+        },
+        "claim-proof": {
+            _ = try await $0.enrolment.provePreapproval(body: $1.data, claimID: identifier, claimSecret: $0.claim)
+        },
+        "claim-complete": {
+            _ = try await $0.enrolment.completeEnrollment(
+                body: $1.data, claimID: identifier, claimSecret: $0.claim, idempotencyKey: identifier)
+        },
+        "session-challenge": { _ = try await $0.agent.challenge(body: $1.data) },
+        "session": { _ = try await $0.agent.session(body: $1.data, idempotencyKey: identifier) },
+    ]
+
+    private static let reportSenders: [String: Send] = [
+        "homebrew-inventory": { _ = try await $0.agent.inventory(body: $1.data, credential: $0.session) },
+        "device-facts": { _ = try await $0.agent.deviceFacts(body: $1.data, credential: $0.session) },
+        "dependency-edges": { _ = try await $0.agent.dependencyEdges(body: $1.data, credential: $0.session) },
+        "custom-attribute-definitions": { sender, _ in
+            _ = try await sender.agent.customAttributeDefinitions(credential: sender.session)
+        },
+        "custom-attribute-values": { _ = try await $0.agent.customAttributeValues(body: $1.data, credential: $0.session) },
+        "runtime-surface-status": { _ = try await $0.agent.runtimeSurfaceStatus(body: $1.data, credential: $0.session) },
+        "tap-trust-report": { _ = try await $0.agent.tapTrustApplicationReport(body: $1.data, credential: $0.session) },
+        "app-reporting-scope": {
+            _ = try await $0.agent.appReportingScope(after: $1.parameter("after"), credential: $0.session)
+        },
+        "pending-app-receipt": {
+            _ = try await $0.agent.pendingAppObservationReceipt(body: $1.data, credential: $0.session)
+        },
+        "patcher-progress-receipt": {
+            _ = try await $0.agent.patcherProgressObservationReceipt(body: $1.data, credential: $0.session)
+        },
+        "definition-file-scope": {
+            _ = try await $0.agent.definitionFileScope(after: $1.parameter("after"), credential: $0.session)
+        },
+        "definition-file-receipt": { _ = try await $0.agent.definitionFileReceipt(body: $1.data, credential: $0.session) },
+        "log-stream-configuration": { sender, _ in
+            _ = try await sender.agent.endpointLogStreamConfiguration(credential: sender.session)
+        },
+        "log-batch": { _ = try await $0.agent.endpointLogBatch(body: $1.data, credential: $0.session) },
+        "containment-report": { _ = try await $0.agent.containment(body: $1.data, credential: $0.session) },
+        "command-analytics": { _ = try await $0.agent.commandAnalytics(body: $1.data, credential: $0.session) },
+        "command-analytics-user-origin": {
+            _ = try await $0.agent.userOriginCommandAnalytics(body: $1.data, credential: $0.session)
+        },
+        "command-analytics-user-origin-status": {
+            _ = try await $0.agent.userOriginCommandAnalyticsStatus(body: $1.data, credential: $0.session)
+        },
+        "upgrade-safety-status": { _ = try await $0.agent.reportUpgradeSafetyStatus($1.data, credential: $0.session) },
+        "candidate-licence-evidence": {
+            try await $0.agent.reportInstallCandidateLicenceEvidence($1.data, credential: $0.session)
+        },
+    ]
+
+    private static let consoleSenders: [String: Send] = [
+        "setup-progress": { sender, _ in _ = try await sender.agent.setupProgress(credential: sender.session) },
+        "policy-trust-bootstrap": { sender, _ in
+            _ = try await sender.agent.policyTrustBootstrap(credential: sender.session)
+        },
+        "policy-effective": { sender, _ in _ = try await sender.agent.effectivePolicy(credential: sender.session) },
+        "policy-acknowledgement": {
+            _ = try await $0.agent.policyApplicationAcknowledgement(
+                body: $1.data, deliveryID: nil, credential: $0.session)
+        },
+        "version-lock-receipt": {
+            _ = try await $0.agent.versionLockApplicationReceipt(body: $1.data, credential: $0.session)
+        },
+        "catalogue-query": { _ = try await $0.agent.catalogue(body: $1.data, credential: $0.session) },
+        "catalogue-request": {
+            _ = try await $0.agent.catalogueRequest(
+                body: $1.data, idempotencyKey: identifier, credential: $0.session)
+        },
+        "catalogue-self-install": {
+            _ = try await $0.agent.catalogueSelfInstall(
+                body: $1.data, idempotencyKey: identifier, credential: $0.session)
+        },
+        "managed-items-query": { _ = try await $0.agent.managedCatalogueQuery(body: $1.data, credential: $0.session) },
+        "managed-items-query-packages": {
+            _ = try await $0.agent.managedCatalogueQuery(body: $1.data, credential: $0.session)
+        },
+        "managed-items-request": {
+            _ = try await $0.agent.managedCatalogueRequest(
+                body: $1.data, idempotencyKey: identifier, credential: $0.session)
+        },
+        "managed-items-store-request": {
+            _ = try await $0.agent.managedCatalogueRequest(
+                body: $1.data, idempotencyKey: identifier, credential: $0.session)
+        },
+        "pending-native-updates": { sender, _ in
+            _ = try await sender.agent.pendingNativeUpdates(credential: sender.session)
+        },
+        "notices-query": { _ = try await $0.agent.companionNotices(body: $1.data, credential: $0.session) },
+        "notices-receipt": { _ = try await $0.agent.companionNoticeReceipt(body: $1.data, credential: $0.session) },
+    ]
+
+    private static let workSenders: [String: Send] = [
+        "script-readiness": {
+            _ = try await $0.agent.sendScriptReadiness(
+                body: $1.data, bodyLimit: 4096, origin: origin, credential: $0.session)
+        },
+        "script-result": {
+            try await $0.agent.submitScriptResult(
+                $1.data, origin: origin, runID: $1.member("runId"), bodyLimit: 65_536, credential: $0.session)
+        },
+        "script-work": { sender, _ in _ = try await sender.agent.scriptWork(after: 0, credential: sender.session) },
+        "script-run": { _ = try await $0.agent.scriptRun($1.data, credential: $0.session) },
+        "script-runner-status": { _ = try await $0.agent.scriptRunnerStatus($1.data, credential: $0.session) },
+        "operation-poll": { sender, _ in
+            _ = try await sender.agent.longPollOperationOffer(credential: sender.session)
+        },
+        "operation-stream": { sender, _ in
+            _ = try await sender.agent.webSocketOperationOffer(credential: sender.session)
+        },
+        "operation-acknowledgement": { _ = try await $0.agent.acknowledgeOperation(body: $1.data, credential: $0.session) },
+        "operation-start": { _ = try await $0.agent.startOperation(body: $1.data, credential: $0.session) },
+        "operation-output-chunk": {
+            _ = try await $0.agent.sendOperationOutputChunk(body: $1.data, credential: $0.session)
+        },
+        "operation-result": { _ = try await $0.agent.sendOperationResult(body: $1.data, credential: $0.session) },
+        "operation-failure": { _ = try await $0.agent.sendOperationFailure(body: $1.data, credential: $0.session) },
+        "command-offer": { sender, _ in _ = try await sender.agent.commandOffer(credential: sender.session) },
+        "command-result": { _ = try await $0.agent.sendCommandResult(body: $1.data, credential: $0.session) },
+        "command-output-chunk": { _ = try await $0.agent.sendCommandOutputChunk(body: $1.data, credential: $0.session) },
+        "command-failure": { _ = try await $0.agent.sendCommandFailure(body: $1.data, credential: $0.session) },
+        "endpoint-secret-delivery": {
+            _ = try await $0.agent.endpointSecretDelivery(
+                operationID: $1.parameter("operationId"),
+                deliveryAttemptID: $1.parameter("deliveryAttemptId"),
+                offerDigest: $1.parameter("offerDigest"),
+                credential: $0.session
+            )
+        },
+        "endpoint-secret-receipt": { _ = try await $0.agent.endpointSecretReceipt($1.data, credential: $0.session) },
+        "mirror-assignment": { sender, _ in _ = try await sender.agent.mirrorAssignment(credential: sender.session) },
+        "mirror-assignment-report": {
+            try await $0.agent.mirrorAssignmentEvent($1.data, receipt: false, credential: $0.session)
+        },
+        "mirror-assignment-receipt": {
+            try await $0.agent.mirrorAssignmentEvent($1.data, receipt: true, credential: $0.session)
+        },
+        "mirror-artefact-offer": { _ = try await $0.agent.mirrorArtefactOffer($1.data, credential: $0.session) },
+        "mirror-artefact-admission": { _ = try await $0.agent.mirrorArtefactAdmission($1.data, credential: $0.session) },
+    ]
+
+    private static let updateSenders: [String: Send] = [
+        "diagnostics-configuration": { sender, _ in _ = try await sender.updates.diagnosticsConfiguration() },
+        "brew-configuration": { sender, _ in _ = try await sender.updates.brewConfiguration() },
+        "brew-configuration-acknowledgement": {
+            try await $0.updates.acknowledgeBrewConfiguration(revision: 0, digest: $1.member("digest"))
+        },
+        "brew-configuration-report": {
+            try await $0.updates.reportEffectiveBrewConfiguration(HomebrewConfigurationCodec.decode($1.data))
+        },
+        "agent-update-resolve": { sender, _ in _ = try await sender.delivery.resolve() },
+        "agent-update-package": { sender, _ in
+            // The downloader builds this path. The source check covers it.
+            _ = try await sender.updates.get(path: "/agent/v1/endpoint-update/packages/\(identifier)")
+        },
+        "agent-update-stage": { try await $0.delivery.reportStaged(manifestID: $1.member("manifestId")) },
+        "agent-update-refusal": {
+            try await $0.delivery.reportRefusal(
+                manifestID: $1.member("manifestId"), stage: .admission, cause: .signatureMismatch)
+        },
+        "agent-update-outcome": {
+            try await $0.delivery.reportTerminalOutcome(
+                manifestID: $1.member("manifestId"), outcome: .applied, failure: nil)
+        },
+    ]
+}
+
+private struct AgentRequestWebSocket: AgentWebSocketConnection {
+    func receive() async throws -> URLSessionWebSocketTask.Message { throw AgentWebSocketConnectionError.invalidResponse }
+    func close(with _: URLSessionWebSocketTask.CloseCode, cancelPendingTasks _: Bool) {}
+}
+
+/// Records one request and answers it with an empty reply.
+private final class AgentRequestStub: URLProtocol {
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        let query: String?
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private static let state = Mutex<(status: Int, sent: [Request])>((200, []))
+
+    static func expect(status: Int) { state.withLock { $0 = (status, []) } }
+    static func sent() -> [Request] { state.withLock { $0.sent } }
+
+    static func record(_ request: URLRequest) {
+        var headers: [String: String] = [:]
+        for (name, value) in request.allHTTPHeaderFields ?? [:] { headers[name.lowercased()] = value }
+        let record = Request(
+            method: request.httpMethod ?? "",
+            path: request.url?.path(percentEncoded: true) ?? "",
+            query: request.url?.query(percentEncoded: true),
+            headers: headers,
+            body: body(of: request)
+        )
+        state.withLock { $0.sent.append(record) }
+    }
+
+    /// URLSession hands a body to a URLProtocol as a stream.
+    private static func body(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            body.append(contentsOf: buffer.prefix(count))
+        }
+        return body
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.record(request)
+        guard let url = request.url, let response = HTTPURLResponse(
+            url: url, statusCode: Self.state.withLock { $0.status }, httpVersion: "HTTP/1.1",
+            headerFields: ["Cache-Control": "no-store"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
