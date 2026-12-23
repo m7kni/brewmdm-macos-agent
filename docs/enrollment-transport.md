@@ -88,8 +88,8 @@ failure or success drops retained claim/proof/idempotency material.
 
 Only a bare HTTPS origin is accepted.
 [`URLSessionEnrollmentHTTPTransport`](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMEnrollmentTransport/URLSessionEnrollmentHTTPTransport.swift)
-constructs the fixed claim, challenge and completion paths. For
-[managed enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon uses the
+constructs the fixed claim, challenge and completion paths. For [managed
+enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon uses the
 enrolment token only in claim initiation. A token for one Mac and a token for
 many use the same path. The device signs the key-possession proof and the
 enrolment commitment as usual, and the agent verifies no signed server response
@@ -106,10 +106,13 @@ server's own refusal message counts as a refusal of the token. After a refusal,
 or when the retries run out, the daemon falls back to a new interactive claim,
 never to an approved session. When the retries run out, the daemon keeps the
 claim in memory and goes on with it before the next interactive claim, unless an
-install or a profile has put a newer token in place of its own. A staged token
-file stays until the server accepts the proof or refuses the token, so a
-restarted daemon claims with it again. The name of the earlier claim is not kept
-over a restart: a restarted daemon uses the current name.
+install or a profile has put a newer token in place of its own. A claim whose
+proof the daemon knows to be accepted goes on, because its token is spent. A
+staged token file stays while its claim has no clear answer, so a restarted
+daemon claims with it again. When a profile token replaces such a claim, the
+daemon removes the file only if it still holds that claim's token. The name of
+the earlier claim is not kept over a restart: a restarted daemon uses the
+current name.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads

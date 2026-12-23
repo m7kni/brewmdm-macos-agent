@@ -1204,8 +1204,8 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
               let current = currentToken(source: source, configuration: configuration), current != claim.token,
               !settledTokenDigests.contains(Data(SHA256.hash(data: current)))
         else { return false }
-        // The configuration no longer names the file, so nothing would claim with it again.
-        if claim.source == .file { try? discardStagedToken() }
+        // Only the replaced claim's own file goes. A newer one, which nothing has claimed with, stays.
+        if claim.source == .file { try? preauthorisationConsumer.remove(claim.token) }
         return true
     }
 

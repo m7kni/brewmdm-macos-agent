@@ -187,7 +187,9 @@ Choose one source before installing.
   file supplies the device name, the placement and the browser origin.
 - `file`: stage the token as a [protected token file](#protected-token-file).
   The daemon removes the file when the server accepts the Mac's proof or
-  refuses the token, or when the Mac is enrolled another way.
+  refuses the token, or when the Mac is enrolled another way. It also removes
+  the file when the configuration stops naming a token source, or when a
+  profile token replaces the unanswered claim made with that file.
 
 The daemon tries a claim, proof or completion up to five times when it gets no
 clear answer, with growing waits. On missing or refused material, or when those
