@@ -95,6 +95,22 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(!mac.custodyHolds("pre-authorisation.v1"))
     }
 
+    @Test("the staged token is locked against replacement while its claim is proved")
+    func claimLocksTheStagedToken() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let lockedDuringProof = Mutex<[Bool]>([])
+        let custodian = mac.custodian(
+            ClaimRouteTransport(proofFailures: 1), sleep: { [locked = mac.stagedTokenIsLocked] _ in
+                lockedDuringProof.withLock { $0.append(locked()) }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(lockedDuringProof.withLock { $0 } == [true])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("an enrolled Mac that still holds retired files and configuration starts normally")
     func enrolledMacWithRetiredStateResumes() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
@@ -170,6 +186,17 @@ private final class EnrollingMac {
     var stagedTokenIsHeld: @Sendable () -> Bool {
         let path = custody.appending(path: "pre-authorisation.v1").path
         return { FileManager.default.fileExists(atPath: path) }
+    }
+
+    /// Whether another process, such as the installer, would find the staged token locked.
+    var stagedTokenIsLocked: @Sendable () -> Bool {
+        let path = custody.appending(path: "pre-authorisation.v1").path
+        return {
+            let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+            guard descriptor >= 0 else { return false }
+            defer { _ = close(descriptor) }
+            return flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        }
     }
 
     private func own(_ url: URL, mode: mode_t) throws {

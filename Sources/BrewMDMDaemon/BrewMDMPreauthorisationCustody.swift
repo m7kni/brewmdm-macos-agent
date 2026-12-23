@@ -3,6 +3,7 @@ import BrewMDMProtocol
 import BrewMDMXPC
 import Darwin
 import Foundation
+import Synchronization
 
 package enum BrewMDMPreauthorisationCustodyError: Error, Equatable, Sendable {
     case absent
@@ -18,10 +19,28 @@ package enum DarwinBrewMDMPreauthorisationCustodyContract {
 package protocol BrewMDMPreauthorisationConsuming: Sendable {
     func consume() throws -> Data?
     func remove(_ expected: Data) throws
+    /// Locks the token's file, so that the installer does not replace it. Nil when it is gone.
+    func hold(_ expected: Data) throws -> BrewMDMPreauthorisationHold?
 }
 
 extension BrewMDMPreauthorisationConsuming {
     package func remove(_: Data) throws {}
+    package func hold(_: Data) throws -> BrewMDMPreauthorisationHold? { nil }
+}
+
+/// The lock on a staged token. It ends when it is released or the process stops.
+package final class BrewMDMPreauthorisationHold: Sendable {
+    private let descriptor: Mutex<Int32?>
+
+    fileprivate init(_ descriptor: Int32) { self.descriptor = Mutex(descriptor) }
+    deinit { release() }
+
+    package func release() {
+        descriptor.withLock { held in
+            if let descriptor = held { _ = close(descriptor) }
+            held = nil
+        }
+    }
 }
 
 package struct BrewMDMAbsentPreauthorisationConsumer: BrewMDMPreauthorisationConsuming {
@@ -119,6 +138,31 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         return material
+    }
+
+    package func hold(_ expected: Data) throws -> BrewMDMPreauthorisationHold? {
+        let (parentPath, name) = splitCustodyPath(testPath)
+        let parent = try openCustodyDirectory(parentPath)
+        defer { _ = close(parent) }
+        let descriptor = openat(
+            parent,
+            name,
+            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        guard descriptor >= 0 else {
+            if errno == ENOENT { return nil }
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        let hold = BrewMDMPreauthorisationHold(descriptor)
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+              (try? readExactly43(from: descriptor)) == Array(
+                DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(expected).utf8
+              )
+        else {
+            hold.release()
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        return hold
     }
 
     package func remove(_ expected: Data) throws {

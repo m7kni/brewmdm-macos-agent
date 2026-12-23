@@ -99,7 +99,10 @@ answer, a bounded number of times. The server answers a repeated claim with the
 one it already made, and accepts the same proof again for a token claim. Only the
 server's own refusal message counts as a refusal of the token. After a refusal, or
 when the retries run out, the daemon falls back to a new interactive claim, never
-to an approved session.
+to an approved session. When the retries run out, the daemon keeps the claim in
+memory and goes on with it before the next interactive claim. A staged token file
+stays until the server accepts the proof or refuses the token, so a restarted
+daemon claims with it again.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads
@@ -123,6 +126,9 @@ or diagnostics.
 ## Explicitly deferred
 
 Interactive pending claim state is intentionally abandoned on process exit.
-A token claim is abandoned in the same way. Durable sessions, reporting cadence and queueing,
+A token claim is abandoned in the same way, but a token whose proof was not
+accepted stays staged for the next start. A daemon that stops after the server
+accepted the proof, and before the Mac is enrolled, needs a new token or an
+interactive claim. Durable sessions, reporting cadence and queueing,
 package-operation authority, release signing, notarisation and distribution
 remain separate contracts.
