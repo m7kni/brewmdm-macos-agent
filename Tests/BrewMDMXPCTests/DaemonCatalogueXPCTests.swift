@@ -143,6 +143,32 @@ struct BrewMDMDaemonCatalogueXPCTests {
         #expect(calls == [.init(selection: selection, key: key, user: .init(uid: 502, auditSessionID: 77))])
     }
 
+    @Test("the existing companion gate attests the user of a store selection")
+    func managedStoreSelectionUsesAttestedPeer() async throws {
+        let recorder = CatalogueSubmitterRecorder(catalogueResult: .denied, requestResult: .available(Data()))
+        let peer = BrewMDMTrustedPeerIdentity(
+            effectiveUserIdentifier: 502, effectiveGroupIdentifier: 20, processIdentifier: 123, auditSessionIdentifier: 77
+        )
+        let selection = try BrewMDMManagedCatalogueStoreSelection(
+            itemID: "11111111-1111-4111-8111-111111111111", offerID: "22222222-2222-4222-8222-222222222222",
+            appStoreID: "1234567890"
+        )
+        let key = UUID()
+        let request = BrewMDMManagedCatalogueStoreSelectionXPC(identifier: UUID(), key: key, selection: selection)
+        for allowed in [false, true] {
+            let service = BrewMDMDaemonStatusService(
+                provider: CatalogueStatusProvider(), selfInstallSubmitter: UnusedSelfInstallSubmitter(),
+                catalogueSubmitter: recorder, peer: peer, permitsSelfInstall: allowed
+            )
+            let outcome: BrewMDMDaemonCatalogueXPCOutcome = await withCheckedContinuation { continuation in
+                service.managedCatalogueStoreRequest(request) { continuation.resume(returning: $0.outcome) }
+            }
+            #expect(outcome == (allowed ? .available : .denied))
+        }
+        let calls = await recorder.managedStoreSelections()
+        #expect(calls == [.init(selection: selection, key: key, user: .init(uid: 502, auditSessionID: 77))])
+    }
+
     @Test("catalogue XPC requests cannot carry caller-supplied user authority")
     func requestObjectsCarryIntentOnly() {
         let browse = BrewMDMDaemonCatalogueXPCRequest(requestIdentifier: UUID())
@@ -340,12 +366,19 @@ private struct ManagedSelectionCall: Equatable, Sendable {
     let user: BrewMDMLocalMacOSUser
 }
 
+private struct ManagedStoreSelectionCall: Equatable, Sendable {
+    let selection: BrewMDMManagedCatalogueStoreSelection
+    let key: UUID
+    let user: BrewMDMLocalMacOSUser
+}
+
 private actor CatalogueSubmitterRecorder: BrewMDMDaemonCatalogueSubmitting, BrewMDMManagedCatalogueSubmitting {
     private let catalogueResult: BrewMDMDaemonCataloguePayloadResult
     private let requestResult: BrewMDMDaemonCataloguePayloadResult
     private var users: [BrewMDMLocalMacOSUser] = []
     private var requests: [BrewMDMDaemonCatalogueRequestSubmission] = []
     private var managedRequests: [ManagedSelectionCall] = []
+    private var managedStoreRequests: [ManagedStoreSelectionCall] = []
 
     init(
         catalogueResult: BrewMDMDaemonCataloguePayloadResult,
@@ -380,7 +413,16 @@ private actor CatalogueSubmitterRecorder: BrewMDMDaemonCatalogueSubmitting, Brew
         return requestResult
     }
 
+    func requestManagedStoreApp(
+        _ selection: BrewMDMManagedCatalogueStoreSelection, key: UUID, for user: BrewMDMLocalMacOSUser
+    ) async -> BrewMDMDaemonCataloguePayloadResult {
+        managedStoreRequests.append(.init(selection: selection, key: key, user: user))
+        return requestResult
+    }
+
     func managedSelections() -> [ManagedSelectionCall] { managedRequests }
+
+    func managedStoreSelections() -> [ManagedStoreSelectionCall] { managedStoreRequests }
 
     func browsedUsers() -> [BrewMDMLocalMacOSUser] { users }
 

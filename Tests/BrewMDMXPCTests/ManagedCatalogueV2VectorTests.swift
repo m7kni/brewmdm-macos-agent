@@ -68,13 +68,13 @@ struct ManagedCatalogueV2VectorTests {
     }
   }
 
-  static func vectors() throws -> [String: Any] {
+  static func vectors(_ name: String = "managed-catalogue-v2") throws -> [String: Any] {
     let root = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let protocolRoot = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"]
       .map { URL(fileURLWithPath: $0) }
       ?? root.appendingPathComponent(".build/checkouts/brewmdm-protocol")
-    let url = protocolRoot.appendingPathComponent("vectors/managed-catalogue-v2.json")
+    let url = protocolRoot.appendingPathComponent("vectors/\(name).json")
     let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
     return try #require(object as? [String: Any])
   }

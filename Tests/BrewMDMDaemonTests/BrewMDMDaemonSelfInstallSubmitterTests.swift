@@ -281,13 +281,14 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
         let submitter = BrewMDMDaemonSelfInstallSubmitter { (transport, credential) }
         let user = BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
-        let query = try BrewMDMManagedCatalogueQuery(search: " Synthetic ", category: "Productivity", cursor: nil)
+        let query = try BrewMDMManagedCatalogueQuery(
+            search: " Synthetic ", category: "Productivity", cursor: nil, version: .packages)
         let firstResult = await submitter.managedCatalogue(query, for: user)
         try #require(firstResult == .available(first))
         let page = try BrewMDMManagedCataloguePayload.page(first, for: query)
         #expect(page.nextCursor == cursor)
         let next = try BrewMDMManagedCatalogueQuery(
-            search: "Synthetic", category: "Productivity", cursor: page.nextCursor)
+            search: "Synthetic", category: "Productivity", cursor: page.nextCursor, version: .packages)
         #expect(await submitter.managedCatalogue(next, for: user) == .available(last))
 
         let selection = try BrewMDMManagedCatalogueSelection(#require(page.items.first))
@@ -323,6 +324,82 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         #expect(calls[2].body == submission)
         #expect(calls[3] == calls[2])
         #expect(calls[2].idempotencyKey == key.uuidString.lowercased())
+    }
+
+    @Test("a browse asks for App Store items; only a server that refuses that page is asked for packages alone")
+    func managedStoreBrowseFallsBack() async throws {
+        let both = Data(#"{"schemaVersion":3,"items":[],"storeItems":[],"nextCursor":null}"#.utf8)
+        let packages = Data(#"{"schemaVersion":2,"items":[],"nextCursor":null}"#.utf8)
+        let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
+        let first = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: nil)
+        let later = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: cursor)
+        let cases: [(BrewMDMManagedCatalogueQuery, [AgentHTTPResponse], [Int], BrewMDMDaemonCataloguePayloadResult)] = [
+            (first, [Self.jsonResponse(200, both)], [3], .available(both)),
+            (first, [Self.jsonResponse(400, Data()), Self.jsonResponse(200, packages)], [3, 2], .available(packages)),
+            (first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data())], [3, 2], .unavailable(.httpStatus(400))),
+            (later, [Self.jsonResponse(400, Data())], [3], .unavailable(.httpStatus(400))),
+            (first, [Self.jsonResponse(503, Data())], [3], .unavailable(.httpStatus(503))),
+            (first, [Self.jsonResponse(403, Data())], [3], .denied),
+            // A server answers in the version it was asked for.
+            (first, [Self.jsonResponse(200, packages)], [3], .unavailable(.invalidResponse)),
+        ]
+        for (query, responses, versions, expected) in cases {
+            let transport = CatalogueTransportRecorder(
+                selfInstallResponse: Self.unusedResponse, catalogueResponse: Self.unusedResponse,
+                requestResponse: Self.unusedResponse, managedQueryResponses: responses
+            )
+            let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+            let submitter = BrewMDMDaemonSelfInstallSubmitter { (transport, credential) }
+            let result = await submitter.managedCatalogue(query, for: .init(uid: 502, auditSessionID: 77))
+            #expect(result == expected)
+            var sent: [Int] = []
+            for call in await transport.recordedCalls() {
+                let object = try JSONSerialization.jsonObject(with: call.body)
+                let body = try #require(object as? [String: Any])
+                sent.append(try #require(body["schemaVersion"] as? Int))
+            }
+            #expect(sent == versions)
+        }
+    }
+
+    @Test("a store request carries the item, offer, device user and key, and only its own answer is accepted")
+    func managedStoreRequest() async throws {
+        let result = Data("""
+            {"schemaVersion":3,"request":{"id":"44444444-4444-4444-8444-444444444444","source":"licensed-store",
+              "itemId":"11111111-1111-4111-8111-111111111111","offerId":"22222222-2222-4222-8222-222222222222",
+              "appStoreId":"1234567890","state":"awaiting-licence","reason":null,
+              "requestedAt":"2026-01-01T12:30:00Z","stateAt":"2026-01-01T12:30:00Z"}}
+            """.utf8)
+        let transport = CatalogueTransportRecorder(
+            selfInstallResponse: Self.unusedResponse, catalogueResponse: Self.unusedResponse, requestResponse: Self.unusedResponse,
+            managedRequestResponses: [
+                Self.jsonResponse(201, result), Self.jsonResponse(200, result), Self.jsonResponse(200, result),
+                Self.jsonResponse(409, Data()),
+            ]
+        )
+        let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
+        let submitter = BrewMDMDaemonSelfInstallSubmitter { (transport, credential) }
+        let user = BrewMDMLocalMacOSUser(uid: 502, auditSessionID: 77)
+        let selection = try BrewMDMManagedCatalogueStoreSelection(
+            itemID: "11111111-1111-4111-8111-111111111111", offerID: "22222222-2222-4222-8222-222222222222",
+            appStoreID: "1234567890"
+        )
+        let other = try BrewMDMManagedCatalogueStoreSelection(
+            itemID: selection.itemID, offerID: "55555555-5555-4555-8555-555555555555", appStoreID: selection.appStoreID
+        )
+        let key = UUID()
+        #expect(await submitter.requestManagedStoreApp(selection, key: key, for: user) == .available(result))
+        #expect(await submitter.requestManagedStoreApp(selection, key: key, for: user) == .available(result))
+        #expect(await submitter.requestManagedStoreApp(other, key: UUID(), for: user) == .unavailable(.invalidResponse))
+        #expect(await submitter.requestManagedStoreApp(selection, key: UUID(), for: user) == .unavailable(.httpStatus(409)))
+        let calls = await transport.recordedCalls()
+        try #require(calls.count == 4)
+        let expected = try Self.encoded([
+            "schemaVersion": 3, "source": "licensed-store", "itemId": selection.itemID, "offerId": selection.offerID,
+            "localUser": ["kind": "local-macos-user", "uid": 502, "auditSessionId": 77] as [String: Any],
+        ])
+        #expect(calls[0] == .init(route: .managedRequest, body: expected, idempotencyKey: key.uuidString.lowercased()))
+        #expect(calls[1] == calls[0])
     }
 
     private static func jsonResponse(_ code: Int, _ body: Data) -> AgentHTTPResponse {
