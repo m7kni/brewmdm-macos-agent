@@ -186,6 +186,26 @@ struct ScriptWorkCourierTests {
     #expect(server.seen.runs == ["0000000000001.single.a.json", "0000000000002.recurring.b.json"])
   }
 
+  @Test("a failed result listing preserves sent results and still fetches work")
+  func sentResultsSurviveListingFailure() async throws {
+    let server = try CourierServer()
+    let first = "0000000000001.single.a.json"
+    let next = "0000000000002.recurring.b.json"
+    try server.placeResult(first)
+    _ = await server.courier().exchange()
+    try #require(server.seen.runs == [first])
+
+    let parked = server.directory + "/parked"
+    try FileManager.default.moveItem(atPath: server.resultsDirectory, toPath: parked)
+    _ = await server.courier().exchange()
+    #expect(server.seen.floors == [0, 0])
+
+    try FileManager.default.moveItem(atPath: parked, toPath: server.resultsDirectory)
+    try server.placeResult(next)
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs == [first, next])
+  }
+
   @Test("a busy server gets the same result in the next cycle", arguments: [0, 404, 429, 503])
   func retriesResults(answer: Int) async throws {
     let server = try CourierServer()
