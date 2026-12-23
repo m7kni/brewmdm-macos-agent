@@ -308,9 +308,10 @@ test "$(grep -Fxc '  pull_request:' "$workflow")" -eq 1 || fail
 # required sentinel, so a title or body edit must not restart this workflow.
 test "$(grep -Fxc '    types: [opened, reopened, synchronize]' "$workflow")" -eq 1 || fail
 test "$(grep -Ec '^[[:space:]]+types:' "$workflow")" -eq 1 || fail
-# A close merge to main must not cancel the run of the commit before it; a pull request's older
-# run is superseded by its newer one.
-test "$(grep -Fxc '  group: ci-${{ github.event_name }}-${{ github.event_name == '\''pull_request'\'' && github.event.pull_request.number || github.run_id }}' "$workflow")" -eq 1 || fail
+# A running main run is never cancelled; a waiting one gives way to a newer push, which contains
+# its commit. A rerun keeps a group of its own, so it replaces nothing. A pull request's older run
+# is superseded by its newer one.
+test "$(grep -Fxc '  group: ci-${{ github.event_name }}-${{ github.event_name == '\''pull_request'\'' && github.event.pull_request.number || (github.event_name == '\''push'\'' && github.run_attempt == 1 && '\''main'\'') || github.run_id }}' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc '  cancel-in-progress: ${{ github.event_name == '\''pull_request'\'' }}' "$workflow")" -eq 1 || fail
 # The metadata jobs live in pr-metadata.yml now (asserted when the checker runs on that file). Their
 # reusables, their job ids and their results must not reappear here.

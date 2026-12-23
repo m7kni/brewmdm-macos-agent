@@ -413,10 +413,16 @@ for mutation in \
   expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
 done
 
-# A close merge must not cancel the run of the main commit before it.
-cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' "$temporary_root/ci.yml"
-expect_failure main-runs-cancel-each-other "$temporary_root/ci.yml"
+# A push to main must not cancel the running run before it, and a waiting run must give way to a
+# newer push. A rerun must not be able to replace a newer waiting run.
+for mutation in \
+  'main-runs-cancel-each-other:s/^  group: .*\n  cancel-in-progress: .*\n/  group: ci-\x24{{ github.ref }}\n  cancel-in-progress: true\n/m' \
+  'main-runs-never-give-way:s/ \|\| \(github\.event_name == .push. .*? .main.\)//' \
+  'rerun-replaces-a-waiting-run:s/ && github\.run_attempt == 1//'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/^(  actionlint:\n)/$1    permissions:\n      pull-requests: write\n/m' "$temporary_root/ci.yml"
