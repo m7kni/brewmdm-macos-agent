@@ -264,18 +264,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: 2c229e277424f75802a684d62b80cc93edaac518
+          ref: c71835d229328ad11190fb59c6d3357ab421eaae
           fetch-depth: 0
-          path: .private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518
+          path: .private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae
           persist-credentials: false
 
       - name: Check out private agent-core dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: accb7da41d4c2e5ccf29e7e7a544ae586305974f
+          ref: 2306c532631774f4a818eb2037ae5d954ea5b630
           fetch-depth: 0
-          path: .private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f
+          path: .private-dependencies/agent-core-2306c532631774f4a818eb2037ae5d954ea5b630
           persist-credentials: false
 
       - name: Install just
@@ -285,20 +285,20 @@ jobs:
 
       - name: Configure immutable private dependency mirrors
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518" rev-parse HEAD)" = \
-            '2c229e277424f75802a684d62b80cc93edaac518'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae" rev-parse HEAD)" = \
+            'c71835d229328ad11190fb59c6d3357ab421eaae'
           # The pinned agent-core still declares the second origin. Neither URL is fetched.
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae"
           swift package config set-mirror \
             --original 'https://github.com/brewmdm/protocol.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518"
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f" rev-parse HEAD)" = \
-            'accb7da41d4c2e5ccf29e7e7a544ae586305974f'
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae"
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-2306c532631774f4a818eb2037ae5d954ea5b630" rev-parse HEAD)" = \
+            '2306c532631774f4a818eb2037ae5d954ea5b630'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-accb7da41d4c2e5ccf29e7e7a544ae586305974f"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-2306c532631774f4a818eb2037ae5d954ea5b630"
 
       - name: Install checksum-verified actionlint
         shell: bash
@@ -371,7 +371,7 @@ jobs:
         # "effective-policy-v2.json couldn't be opened" while the identical
         # commit passed CI, because CI sets this and this workflow did not.
         env:
-          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae
         run: just check
 
       - name: Read protected signing material from OpenBao
@@ -579,15 +579,15 @@ jobs:
           BREWMDM_PACKAGE_ROOT="$package_root" \
           BREWMDM_PACKAGE_OUTPUT="$package_output" \
           BREWMDM_BUILD_TIMESTAMP="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518/schema/endpoint-update-limits.v1.json" \
-          BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518/schema/homebrew-containment-runtime-limits.v1.json" \
+          BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae/schema/endpoint-update-limits.v1.json" \
+          BREWMDM_CONTAINMENT_RUNTIME_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae/schema/homebrew-containment-runtime-limits.v1.json" \
             Packaging/build-package.sh
           printf '%s\n' '[release-package] Validate endpoint-update signing inputs'
           product_package="$package_output/BrewMDM-$BREWMDM_VERSION_INPUT-$BREWMDM_BUILD_VARIANT.pkg"
           # The compile-time variant selects the root eligibility. A test build
           # signs with test-only roots; a production build requires production
           # roots and never gets the test-only escape hatch.
-          roots_artifact="$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518/schema/endpoint-update-trust-roots.v1.json"
+          roots_artifact="$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae/schema/endpoint-update-trust-roots.v1.json"
           case "$BREWMDM_BUILD_VARIANT" in
             test) expected_root_eligibility=test-only; endpoint_update_allow_test_only=1 ;;
             production) expected_root_eligibility=production; endpoint_update_allow_test_only= ;;
@@ -616,8 +616,8 @@ jobs:
             BREWMDM_ENDPOINT_UPDATE_ALLOW_TEST_ONLY="$endpoint_update_allow_test_only" \
             BREWMDM_RELEASE_PACKAGE="$product_package" \
             BREWMDM_RELEASE_PROVENANCE="$product_package.provenance.json" \
-            BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518/schema/endpoint-update-limits.v1.json" \
-            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol-2c229e277424f75802a684d62b80cc93edaac518/schema/endpoint-update-trust-roots.v1.json" \
+            BREWMDM_ENDPOINT_UPDATE_LIMITS="$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae/schema/endpoint-update-limits.v1.json" \
+            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS="$GITHUB_WORKSPACE/.private-dependencies/protocol-c71835d229328ad11190fb59c6d3357ab421eaae/schema/endpoint-update-trust-roots.v1.json" \
             BREWMDM_ENDPOINT_UPDATE_RELEASE_PRIVATE_KEY="$signing_directory/endpoint-update-release-key.pem" \
             BREWMDM_ENDPOINT_UPDATE_MANIFEST_OUTPUT="$endpoint_update_manifest" \
             BREWMDM_ENDPOINT_UPDATE_DEVELOPER_TEAM_IDENTIFIER=YU65KTP3N8 \
