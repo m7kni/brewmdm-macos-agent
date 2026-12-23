@@ -29,7 +29,7 @@ jobs:
     # pr-metadata.yml, which owns the pull request metadata checks.
     if: always()
     needs: [actionlint, policy, linux-neutral, installer, installer-uninstall, packaging, swift-test]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Fail if any required job did not pass
@@ -72,7 +72,7 @@ jobs:
 
   actionlint:
     name: Workflow lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -108,7 +108,7 @@ jobs:
 
   policy:
     name: Policy checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       docs-only: ${{ steps.paths.outputs.docs-only }}
@@ -190,7 +190,7 @@ jobs:
     if: ${{ !cancelled() && needs.policy.result == 'success' && (github.event_name != 'pull_request' || needs.policy.outputs.docs-only != 'true') }}
     # An x64 runner: the pinned Swift image is the linux/amd64 manifest of swift 6.4.0. The workspace
     # streams into it over stdin and the build runs there.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       SWIFT_IMAGE: docker.io/library/swift:6.4@sha256:29ed9e2100ca06a89a243c8e3ba4631e87f2f52eca9f597bc3e292e107500d74
@@ -350,7 +350,7 @@ jobs:
 
   installer-uninstall:
     name: Installer uninstall check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Check out repository

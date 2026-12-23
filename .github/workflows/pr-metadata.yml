@@ -40,7 +40,7 @@ jobs:
   # never add or change one there. Reads the file list from the API, so no pull
   # request code is checked out.
   backlog-freeze:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -86,7 +86,7 @@ jobs:
     name: pr-metadata-success
     needs: [ac-evidence, backlog-freeze, pr-metadata]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
