@@ -20,12 +20,14 @@ enum ScriptRunnerPaths {
     static let historyTemporaryFileName = ".history.v1.json.tmp"
     static let statusFileName = "status.v1.json"
     static let statusTemporaryFileName = ".status.v1.json.tmp"
+    static let resultTemporaryFileName = ".result.v1.json.tmp"
 
     static let trust = ScriptRunnerFileName(name: trustFileName, temporaryName: trustTemporaryFileName)
     static let history = ScriptRunnerFileName(name: historyFileName, temporaryName: historyTemporaryFileName)
     static let status = ScriptRunnerFileName(name: statusFileName, temporaryName: statusTemporaryFileName)
 
     static let resultsDirectory = "results"
+    static let runsDirectory = "runs"
 }
 
 /// Everything a pass takes from outside. Production has one value of it, `system()`.
@@ -46,10 +48,15 @@ struct ScriptRunnerConfiguration: Sendable {
     /// This Mac's public key in X9.63 form, from the root helper.
     var devicePublicKey: @Sendable () async throws -> Data
     var nowMilliseconds: @Sendable () -> UInt64
+    var shellStartupFile: String
+    /// Changes with every start of the Mac, so an old process id is not mistaken for a new one.
+    var bootSession: String
+    /// True once launchd asked this job to stop.
+    var shouldStop: @Sendable () -> Bool
 
     /// Nil when the service account does not exist: the agent is not installed.
-    static func system() -> ScriptRunnerConfiguration? {
-        guard let account = serviceAccountOwner() else { return nil }
+    static func system(shouldStop: @escaping @Sendable () -> Bool = { false }) -> ScriptRunnerConfiguration? {
+        guard let account = serviceAccountOwner(), let bootSession = currentBootSession() else { return nil }
         let root = ScriptRunnerOwner(userID: 0, groupID: 0)
         return ScriptRunnerConfiguration(
             stateDirectory: ScriptRunnerPaths.stateDirectory,
@@ -66,8 +73,18 @@ struct ScriptRunnerConfiguration: Sendable {
             nowMilliseconds: {
                 let milliseconds = Date().timeIntervalSince1970 * 1_000
                 return milliseconds > 0 ? UInt64(milliseconds) : 0
-            }
+            },
+            shellStartupFile: ScriptRunnerInterpreter.shellStartupFile,
+            bootSession: bootSession,
+            shouldStop: shouldStop
         )
+    }
+
+    static func currentBootSession() -> String? {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var length = buffer.count
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &length, nil, 0) == 0, length > 1 else { return nil }
+        return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     }
 
     private static func serviceAccountOwner() -> ScriptRunnerOwner? {

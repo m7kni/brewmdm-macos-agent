@@ -60,6 +60,7 @@ final class ScriptRunnerFixture: Sendable {
     let managedPin = Mutex(ScriptRunnerPinReading.absent)
     let managedAddress = Mutex<String?>(nil)
     let deviceKeyIsAvailable = Mutex(true)
+    let bootSession = Mutex("this start")
 
     init() throws {
         // The runner refuses a path with a symbolic link in it, and the temporary directory has one.
@@ -98,7 +99,10 @@ final class ScriptRunnerFixture: Sendable {
                 guard deviceKeyIsAvailable.withLock({ $0 }) else { throw FixtureError.noServer }
                 return deviceKey.publicKey.x963Representation
             },
-            nowMilliseconds: { [self] in clock.withLock { $0 } }
+            nowMilliseconds: { [self] in clock.withLock { $0 } },
+            shellStartupFile: path + "/zshenv",
+            bootSession: bootSession.withLock { $0 },
+            shouldStop: { false }
         )
     }
 
@@ -131,14 +135,60 @@ final class ScriptRunnerFixture: Sendable {
         )
     }
 
+    /// Every finished result, oldest first.
+    func results() throws -> [ScriptWorkRunV1] {
+        let directory = stateDirectory + "/results"
+        return try FileManager.default.contentsOfDirectory(atPath: directory)
+            .filter { $0.hasSuffix(".json") && $0 != "status.v1.json" && !$0.hasPrefix(".") }.sorted()
+            .map { try ScriptWorkProtocolV1.decodeRun(Data(contentsOf: URL(fileURLWithPath: directory + "/" + $0))) }
+    }
+
+    /// Delivers these entries in a new signed document, starts the job and returns every result.
+    @discardableResult
+    func run(_ entries: ScriptWorkEntryV1..., from server: FixtureServer) async throws -> [ScriptWorkRunV1] {
+        advance(milliseconds: 1_000)
+        try deliver(document(entries, from: server))
+        try await pass()
+        return try results()
+    }
+
+    /// A Mac that trusts the server and has started its job once.
+    static func enrolled() async throws -> (ScriptRunnerFixture, FixtureServer) {
+        let mac = try ScriptRunnerFixture()
+        let server = FixtureServer()
+        mac.trust(server)
+        try await mac.pass()
+        return (mac, server)
+    }
+
+    /// What scripts wrote to a file in this Mac's directory.
+    func text(_ name: String) -> String? {
+        try? String(contentsOfFile: path + "/" + name, encoding: .utf8)
+    }
+
     // MARK: - Signed work
 
     func document(
         _ entries: [ScriptWorkEntryV1] = [], from server: FixtureServer, issuedAt: UInt64? = nil,
         deviceKey: P256.Signing.PrivateKey? = nil
     ) throws -> Data {
+        let payload = try ScriptRunnerState.encode(
+            self.payload(entries, from: server, issuedAt: issuedAt, deviceKey: deviceKey)
+        )
+        let signature = try server.key.signature(for: ScriptWorkProtocolV1.signedBytes(payload: payload))
+        return try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1,
+            "payload": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(payload),
+            "signature": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(signature.rawRepresentation),
+        ])
+    }
+
+    func payload(
+        _ entries: [ScriptWorkEntryV1], from server: FixtureServer, issuedAt: UInt64? = nil,
+        deviceKey: P256.Signing.PrivateKey? = nil
+    ) throws -> ScriptWorkPayloadV1 {
         let issued = issuedAt ?? now
-        let payload = try ScriptRunnerState.encode(ScriptWorkPayloadV1(
+        return ScriptWorkPayloadV1(
             instanceId: server.instanceID, signingKeyEpoch: server.epoch,
             deviceKeySha256: try ScriptWorkProtocolV1.deviceKeySHA256(
                 publicKey: DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
@@ -146,13 +196,7 @@ final class ScriptRunnerFixture: Sendable {
                 )
             ),
             issuedAt: issued, expiresAt: issued + ScriptWorkLimitsV1.lifetimeMilliseconds, entries: entries
-        ))
-        let signature = try server.key.signature(for: ScriptWorkProtocolV1.signedBytes(payload: payload))
-        return try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1,
-            "payload": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(payload),
-            "signature": DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(signature.rawRepresentation),
-        ])
+        )
     }
 
     func deliver(_ document: Data) throws {

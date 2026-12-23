@@ -575,6 +575,14 @@ struct BrewMDMEnrollmentCustodianTests {
             policyProvider: policy, scripts: scripts, upgradeSafetyDrainer: NoUpgradeSafetyDrainer(),
             logger: BrewMDMDiscardingEndpointLogger()
         )
+        // Once the server may give scripts to the root runner, the policy's own must not run too.
+        var held = convergence
+        held.scriptWork = { false }
+        await held.refresh()
+        #expect(try ledger.records().isEmpty)
+        #expect(try ledger.pendingResult() == nil)
+        ScriptConvergenceHTTP.exchange.withLock { $0 = .init(policy: policy.response, publication: ack.publicationID) }
+
         await convergence.refresh()
         let pending = try #require(try ledger.pendingResult())
         let record = try decodeManagedScriptResultV1(pending)

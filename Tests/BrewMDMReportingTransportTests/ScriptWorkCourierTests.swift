@@ -1,0 +1,253 @@
+import BrewMDMDeviceIdentity
+import BrewMDMPolicy
+import BrewMDMProtocol
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+@testable import BrewMDMReportingTransport
+
+@Suite("script work courier")
+struct ScriptWorkCourierTests {
+  @Test("only a server without the work route leaves scripts to the policy", arguments: [
+    (200, false), (204, false), (401, false), (404, true), (422, false), (429, false), (503, false), (0, false),
+  ])
+  func policyScriptsNeedAMissingRoute(status: Int, policyScriptsMayRun: Bool) async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = status }
+    #expect(await server.courier().exchange() == policyScriptsMayRun)
+  }
+
+  @Test("new work is stored for the runner, and the same work is not written again")
+  func storesNewWorkOnce() async throws {
+    let server = try CourierServer()
+    server.answer { $0.work = 200; $0.workBody = Data("first".utf8) }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() == Data("first".utf8))
+    let written = server.workInode()
+    _ = await server.courier().exchange()
+    #expect(server.workInode() == written)
+
+    server.answer { $0.workBody = Data("second".utf8) }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() == Data("second".utf8))
+    server.answer { $0.work = 204 }
+    _ = await server.courier().exchange()
+    #expect(server.storedWork() == Data("second".utf8))
+  }
+
+  @Test("the runner's status is sent when it changes, and tells the server what was accepted")
+  func sendsChangedStatus() async throws {
+    let server = try CourierServer()
+    _ = await server.courier().exchange()
+    #expect(server.seen.floors == [0])
+    try server.placeStatus(floor: 100)
+    _ = await server.courier().exchange()
+    _ = await server.courier().exchange()
+    try server.placeStatus(floor: 200)
+    _ = await server.courier().exchange()
+    #expect(server.seen.floors == [0, 100, 100, 200])
+    #expect(server.seen.statuses == 2)
+
+    // A new enrolment has heard nothing yet.
+    _ = await server.courier(enrollment: "other").exchange()
+    #expect(server.seen.statuses == 3)
+  }
+
+  @Test("a refused status or result does not hold back new work")
+  func failuresDoNotHoldBackWork() async throws {
+    let server = try CourierServer()
+    try server.placeStatus(floor: 100)
+    try server.placeResult("0000000000001.single.a.json")
+    server.answer { $0.status = 0; $0.runs = [0]; $0.work = 200; $0.workBody = Data("work".utf8) }
+    #expect(await server.courier().exchange() == false)
+    #expect(server.storedWork() == Data("work".utf8))
+  }
+
+  @Test("results go oldest first and once, and a conflict settles one", arguments: [200, 409, 422])
+  func sendsResultsOnce(answer: Int) async throws {
+    let server = try CourierServer()
+    try server.placeResult("0000000000002.recurring.b.json")
+    try server.placeResult("0000000000001.single.a.json")
+    server.answer { $0.runs = [answer, answer] }
+    _ = await server.courier().exchange()
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs == ["0000000000001.single.a.json", "0000000000002.recurring.b.json"])
+  }
+
+  @Test("a busy server gets the same result in the next cycle", arguments: [0, 404, 429, 503])
+  func retriesResults(answer: Int) async throws {
+    let server = try CourierServer()
+    try server.placeResult("0000000000001.single.a.json")
+    try server.placeResult("0000000000002.single.b.json")
+    server.answer { $0.runs = [answer, 200, 200] }
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs == ["0000000000001.single.a.json"])
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs.dropFirst() == ["0000000000001.single.a.json", "0000000000002.single.b.json"])
+  }
+
+  @Test("an expired session is replaced once")
+  func replacesTheSession() async throws {
+    let server = try CourierServer()
+    try server.placeResult("0000000000001.single.a.json")
+    server.answer { $0.runs = [401, 200] }
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs.count == 2)
+    #expect(await server.sessions.invalidations == 1)
+  }
+
+  @Test("only plain files of the runner's owner are sent")
+  func ignoresOtherFiles() async throws {
+    let server = try CourierServer()
+    try server.placeResult("0000000000001.single.a.json")
+    let results = server.resultsDirectory
+    #expect(symlink(results + "/0000000000001.single.a.json", results + "/0000000000002.single.b.json") == 0)
+    #expect(mkfifo(results + "/0000000000003.single.c.json", 0o600) == 0)
+    try Data("x".utf8).write(to: URL(fileURLWithPath: results + "/.result.v1.json.tmp"))
+    _ = await server.courier(resultsOwner: geteuid() + 1).exchange()
+    #expect(server.seen.runs.isEmpty)
+    _ = await server.courier().exchange()
+    #expect(server.seen.runs == ["0000000000001.single.a.json"])
+  }
+
+  @Test("the runner counts as absent only while it has no status")
+  func noticesTheRunner() throws {
+    let server = try CourierServer()
+    #expect(ScriptWorkCourier.runnerIsAbsent(resultsDirectory: server.resultsDirectory))
+    #expect(ScriptWorkCourier.runnerIsAbsent(resultsDirectory: server.resultsDirectory + "/none"))
+    try server.placeStatus(floor: 1)
+    #expect(!ScriptWorkCourier.runnerIsAbsent(resultsDirectory: server.resultsDirectory))
+  }
+
+  @Test("each route gets exactly the headers the server allows")
+  func wireContract() async throws {
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://device.example.invalid")),
+      protocolClasses: [CourierURLProtocol.self]
+    )
+    let credential = try DeviceSessionCredential(bytes: Data(0..<32))
+    _ = try await transport.scriptWork(after: 7, credential: credential)
+    _ = try await transport.scriptRun(Data("{}".utf8), credential: credential)
+    _ = try await transport.scriptRunnerStatus(Data("{}".utf8), credential: credential)
+    let requests = CourierURLProtocol.captured.withLock { $0 }
+    #expect(requests.map(\.httpMethod) == ["GET", "POST", "PUT"])
+    #expect(requests.map { $0.url?.path } == [
+      "/agent/v1/scripts/work", "/agent/v1/scripts/runs", "/agent/v1/scripts/status",
+    ])
+    #expect(requests.map { $0.url?.query } == ["after=7", nil, nil])
+    #expect(requests.map { $0.value(forHTTPHeaderField: "Content-Type") } == [
+      nil, "application/json", "application/json",
+    ])
+    for request in requests {
+      #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == nil)
+      #expect(request.value(forHTTPHeaderField: "Content-Encoding") == nil)
+      #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
+    }
+  }
+}
+
+/// A server with one Mac's directories. Every courier is new, so only the disk carries state.
+private final class CourierServer: ScriptWorkTransport {
+  /// Status 0 means that no answer comes.
+  struct Answers {
+    var work = 204
+    var workBody = Data()
+    var status = 204
+    /// One for each upload, then 200.
+    var runs: [Int] = []
+  }
+
+  struct Seen {
+    var floors: [UInt64] = []
+    var statuses = 0
+    var runs: [String] = []
+  }
+
+  let sessions = CourierSessions()
+  let directory: String
+  var resultsDirectory: String { directory + "/results" }
+  private let answers = Mutex(Answers())
+  private let log = Mutex(Seen())
+
+  init() throws {
+    directory = "/private/tmp/brewmdm-script-courier-\(UUID().uuidString)"
+    try FileManager.default.createDirectory(
+      atPath: directory + "/results", withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  }
+
+  deinit { try? FileManager.default.removeItem(atPath: directory) }
+
+  var seen: Seen { log.withLock { $0 } }
+  func answer(_ change: (inout Answers) -> Void) { answers.withLock { change(&$0) } }
+
+  func courier(enrollment: String = "one", resultsOwner: uid_t = geteuid()) -> ScriptWorkCourier {
+    ScriptWorkCourier(
+      sessionAcquirer: sessions, transport: self, enrollment: enrollment, directory: directory,
+      resultsDirectory: resultsDirectory, resultsOwner: resultsOwner)
+  }
+
+  /// A result's bytes are its own name. The courier does not look inside.
+  func placeResult(_ name: String) throws {
+    try Data(name.utf8).write(to: URL(fileURLWithPath: resultsDirectory + "/" + name))
+  }
+
+  func placeStatus(floor: UInt64) throws {
+    let status = ScriptWorkStatusV1(
+      runnerVersion: "1.2.3", trustState: ScriptWorkVocabularyV1.trustStateReady, issuedAtFloor: floor,
+      waiting: [], droppedResults: 0)
+    try ScriptWorkProtocolV1.encodeStatus(status).write(
+      to: URL(fileURLWithPath: resultsDirectory + "/status.v1.json"))
+  }
+
+  func storedWork() -> Data? { FileManager.default.contents(atPath: directory + "/script-work.v1.json") }
+
+  func workInode() -> UInt64? {
+    var status = stat()
+    return lstat(directory + "/script-work.v1.json", &status) == 0 ? UInt64(status.st_ino) : nil
+  }
+
+  func scriptWork(after issuedAtFloor: UInt64, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse {
+    log.withLock { $0.floors.append(issuedAtFloor) }
+    let (code, body) = answers.withLock { ($0.work, $0.workBody) }
+    return try response(code, body: body)
+  }
+
+  func scriptRun(_ body: Data, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse {
+    log.withLock { $0.runs.append(String(decoding: body, as: UTF8.self)) }
+    return try response(answers.withLock { $0.runs.isEmpty ? 200 : $0.runs.removeFirst() })
+  }
+
+  func scriptRunnerStatus(_: Data, credential _: DeviceSessionCredential) throws -> AgentHTTPResponse {
+    log.withLock { $0.statuses += 1 }
+    return try response(answers.withLock { $0.status })
+  }
+
+  private func response(_ code: Int, body: Data = Data()) throws -> AgentHTTPResponse {
+    guard code != 0 else { throw AgentHTTPTransportError.transportFailed }
+    return AgentHTTPResponse(statusCode: code, retryAfter: nil, body: body)
+  }
+}
+
+private actor CourierSessions: DeviceSessionAcquiring {
+  private(set) var invalidations = 0
+  func acquireSession() throws -> DeviceSessionCredential { try .init(bytes: Data(0..<32)) }
+  func invalidateSession(rejectedCredential _: DeviceSessionCredential) { invalidations += 1 }
+}
+
+private final class CourierURLProtocol: URLProtocol {
+  static let captured = Mutex<[URLRequest]>([])
+  override static func canInit(with _: URLRequest) -> Bool { true }
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    Self.captured.withLock { $0.append(request) }
+    guard let url = request.url,
+      let response = HTTPURLResponse(url: url, statusCode: 204, httpVersion: "HTTP/1.1", headerFields: nil)
+    else { return }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}

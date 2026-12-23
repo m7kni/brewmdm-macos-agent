@@ -27,6 +27,25 @@ route.
   verifies, launches or signs for a script, and execution never calls it.
 - The feature adds no new privilege path and no new Mach service.
 
+## The root script job
+
+A separate root job, `brewmdm-script-runner`, is in the source. It acts only when a server offers
+signed script work, and no Mac has it until a signed release carries it. Until then, the section
+above describes the whole runtime.
+
+- launchd starts it when its work file changes, at start-up and on an interval. It has no Mach
+  service and takes no work from its arguments or environment.
+- It checks the server's signature, this Mac's key and the document's age itself. The daemon only
+  carries the document and the results. Nothing that the `brewmdm` account can write is trusted.
+- It trusts a policy key from a managed profile, from a root-owned file, or from its own first TLS
+  connection to the managed server address. It never takes one from the daemon.
+- It runs only `/bin/zsh`, `/bin/bash` and the Command Line Tools `python3`, and only while root
+  alone can change them. It runs no Homebrew command.
+- It writes each start to disk before the script runs, so a crash can lose a result but cannot
+  repeat a script.
+- While the server offers signed script work, the daemon runs no script from the policy. A server
+  without that route keeps the behaviour above.
+
 ## Authority
 
 - The script body, its interpreter, its schedule and, for an attribute, its

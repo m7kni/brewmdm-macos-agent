@@ -1,15 +1,22 @@
+import BrewMDMManagedScript
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import os
 
-/// One start of the job, holding its lock. It checks the work and reports its own state.
+/// One start of the job, holding its lock. It checks the work, runs what is due, one script at a
+/// time, and reports its own state.
 struct ScriptRunnerPass: Sendable {
+    private typealias V = ScriptWorkVocabularyV1
+
     /// Another pass ends or is running a script. Waiting longer would only queue starts.
     static let lockWaitSeconds: Double = 10
+    private static let logger = Logger(subsystem: "app.brewmdm", category: "script-runner")
 
     let configuration: ScriptRunnerConfiguration
     let state: ScriptRunnerState
-    let results: ScriptRunnerDirectory
+    let results: ScriptRunnerResults
+    let runs: ScriptRunnerDirectory
     private let lock: ScriptRunnerLock
 
     /// Nil when another process kept the lock for the whole wait. A nil wait has no end.
@@ -18,12 +25,17 @@ struct ScriptRunnerPass: Sendable {
     ) throws -> ScriptRunnerPass? {
         let directory = try stateDirectory(configuration)
         guard let lock = ScriptRunnerLock.acquire(in: directory, waitingAtMost: seconds) else { return nil }
+        let resultsOwner = ScriptRunnerOwner(
+            userID: configuration.root.userID, groupID: configuration.serviceAccount.groupID
+        )
         return ScriptRunnerPass(
             configuration: configuration,
             state: ScriptRunnerState(directory: directory, owner: configuration.root),
-            results: try directory.child(
-                ScriptRunnerPaths.resultsDirectory, owner: configuration.resultsOwner, mode: 0o750
+            results: ScriptRunnerResults(
+                directory: try directory.child(ScriptRunnerPaths.resultsDirectory, owner: resultsOwner, mode: 0o750),
+                owner: resultsOwner
             ),
+            runs: try directory.child(ScriptRunnerPaths.runsDirectory, owner: configuration.root, mode: 0o711),
             lock: lock
         )
     }
@@ -34,45 +46,147 @@ struct ScriptRunnerPass: Sendable {
     }
 
     func run() async throws {
-        let intake = try await ScriptRunnerIntakeReader(configuration: configuration, state: state).read()
-        try report(intake)
+        try recover()
+        while !configuration.shouldStop() {
+            // Read again before every script, so a withdrawal counts at once.
+            let intake = try await ScriptRunnerIntakeReader(configuration: configuration, state: state).read()
+            guard let accepted = intake.history else { return try report(intake) }
+            let history = try settle(accepted, intake.payload)
+            let plan = ScriptRunnerPlan(
+                intake, history: history, now: configuration.nowMilliseconds(), someoneIsSignedIn: false
+            )
+            try report(intake, history: history, waiting: plan.waiting)
+            guard let entry = plan.next, let payload = intake.payload else { return }
+            try start(entry, payload, history)
+        }
     }
 
     /// Forgets the server and everything accepted from it. Finished results stay. The next start
     /// makes a new record, and a new history whose floor is that moment.
     func resetTrust() throws {
+        try recover()
         try state.remove(ScriptRunnerPaths.history)
         try state.remove(ScriptRunnerPaths.trust)
     }
 
-    private func report(_ intake: ScriptRunnerIntake) throws {
-        var waiting: [ScriptWorkWaitingV1] = []
-        if intake.clockIsBehind {
-            waiting = (intake.payload?.entries ?? []).map {
-                ScriptWorkWaitingV1(entryId: $0.entryId, reason: ScriptWorkVocabularyV1.waitingReasonClockBehind)
+    // MARK: - After a crash
+
+    /// Ends what an earlier start left behind and reports it once.
+    func recover() throws {
+        if case .value(var history) = state.load(
+            ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion
+        ), let active = history.running {
+            // With a result on disk the script and all it started had already been ended.
+            if try !results.contains(runId: active.identity.runId) {
+                let mayStillBeRunning = endLeftover(active)
+                let now = configuration.nowMilliseconds()
+                var run = active.identity.result(
+                    outcome: V.outcomeInterrupted, startedAt: active.startedAt, finishedAt: max(now, active.startedAt)
+                )
+                run.mayStillBeRunning = mayStillBeRunning
+                try results.save(run, isRecurring: active.identity.isRecurring, now: now)
             }
+            history.running = nil
+            try state.save(history, as: ScriptRunnerPaths.history)
         }
+        for leftover in ManagedScriptDirectory.entries(of: runs.descriptor) ?? [] { removeRun(leftover) }
+    }
+
+    /// True when something of the run could still be alive.
+    private func endLeftover(_ active: ScriptRunnerHistory.ActiveRun) -> Bool {
+        // Nothing outlives a restart of the Mac.
+        guard active.bootSession == configuration.bootSession else { return false }
+        // A number that now names another process gets no signal.
+        guard let process = active.process, ManagedScriptProcessIdentifier.current(process.processIdentifier) == process
+        else { return true }
+        var tree = ManagedScriptProcessTree(found: process, scope: .everyUser)
+        return !tree.end { usleep(20_000) }
+    }
+
+    /// The directory is walked by descriptor and no link is followed. The next start tries again.
+    private func removeRun(_ name: String) {
+        if !ManagedScriptDirectory.remove(name, from: runs.descriptor, repairsPermissions: false) {
+            Self.logger.error("run-directory-removal-failed")
+        }
+    }
+
+    // MARK: - Between scripts
+
+    /// Brings the records up to date with the newest work and reports the requests that ended.
+    private func settle(
+        _ accepted: ScriptRunnerHistory, _ payload: ScriptWorkPayloadV1?
+    ) throws -> ScriptRunnerHistory {
+        let now = configuration.nowMilliseconds()
+        var history = accepted
+        history.note(payload, now: now)
+        for (key, request) in history.requests where request.hasEnded(now) {
+            if try !results.contains(runId: request.identity.runId) {
+                try results.save(
+                    request.identity.result(outcome: V.outcomeNotStarted),
+                    isRecurring: request.identity.isRecurring, now: now
+                )
+            }
+            history.starts[key] = ScriptRunnerHistory.Start(startedAt: nil, seenAt: now)
+            history.requests[key] = nil
+        }
+        history.droppedResults += try results.prune(now: now)
+        if history != accepted { try state.save(history, as: ScriptRunnerPaths.history) }
+        return history
+    }
+
+    // MARK: - One script
+
+    private func start(
+        _ entry: ScriptWorkEntryV1, _ payload: ScriptWorkPayloadV1, _ planned: ScriptRunnerHistory
+    ) throws {
+        let startedAt = configuration.nowMilliseconds()
+        guard startedAt <= entry.notAfter, startedAt < payload.expiresAt else { return }
+        var history = planned
+        let identity = ScriptRunnerRunIdentity(
+            runId: history.requests[entry.historyKey]?.identity.runId ?? UUID().uuidString.lowercased(),
+            entry: entry, payload: payload
+        )
+        history.requests[entry.historyKey] = nil
+        history.starts[entry.historyKey] = ScriptRunnerHistory.Start(startedAt: startedAt, seenAt: startedAt)
+        history.running = ScriptRunnerHistory.ActiveRun(
+            identity: identity, startedAt: startedAt, bootSession: configuration.bootSession
+        )
+        // The start is on disk before anything runs. A failure here means the script does not run.
+        try state.save(history, as: ScriptRunnerPaths.history)
+
+        var run = ScriptRunnerRun(configuration: configuration, runs: runs, entry: entry, identity: identity)
+            .execute { process in
+                history.running?.process = process
+                try state.save(history, as: ScriptRunnerPaths.history)
+            }
+        run.startedAt = startedAt
+        let finishedAt = max(configuration.nowMilliseconds(), startedAt)
+        run.finishedAt = finishedAt
+        try results.save(run, isRecurring: identity.isRecurring, now: finishedAt)
+        history.running = nil
+        try state.save(history, as: ScriptRunnerPaths.history)
+        removeRun(identity.runId)
+    }
+
+    // MARK: - Status
+
+    private func report(
+        _ intake: ScriptRunnerIntake, history: ScriptRunnerHistory? = nil, waiting: [ScriptWorkWaitingV1] = []
+    ) throws {
         let status = try ScriptWorkProtocolV1.encodeStatus(ScriptWorkStatusV1(
             runnerVersion: configuration.runnerVersion,
             trustState: intake.trustState,
-            issuedAtFloor: intake.history?.issuedAtFloor ?? 0,
+            issuedAtFloor: history?.issuedAtFloor ?? 0,
             waiting: Array(waiting.prefix(Int(ScriptWorkLimitsV1.waitingEntries))),
-            droppedResults: 0,
+            droppedResults: history?.droppedResults ?? 0,
             lastRefusal: intake.lastRefusal
         ))
         // The daemon sends the file when it changes, so an unchanged one stays as it is.
-        let current = try? results.read(
+        let current = try? results.directory.read(
             ScriptRunnerPaths.statusFileName, maximumBytes: Int(ScriptWorkLimitsV1.statusBytes),
             owner: configuration.root.userID
         )
         guard current != status else { return }
-        try results.replace(ScriptRunnerPaths.status, with: status, owner: configuration.resultsOwner, mode: 0o640)
-    }
-}
-
-extension ScriptRunnerConfiguration {
-    /// Root writes the results. The service account's group may read them and change nothing.
-    var resultsOwner: ScriptRunnerOwner {
-        ScriptRunnerOwner(userID: root.userID, groupID: serviceAccount.groupID)
+        try results.directory.replace(ScriptRunnerPaths.status, with: status, owner: results.owner, mode: 0o640)
     }
 }

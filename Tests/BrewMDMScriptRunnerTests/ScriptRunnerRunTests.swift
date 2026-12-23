@@ -1,0 +1,492 @@
+import BrewMDMManagedScript
+import BrewMDMProtocol
+import Darwin
+import Foundation
+import Testing
+
+@testable import BrewMDMScriptRunner
+
+private typealias V = ScriptWorkVocabularyV1
+
+/// Real scripts, run by the job's own pass as the test's user.
+@Suite("script runner runs")
+struct ScriptRunnerRunTests {
+    private static let request = "30000000-0000-4000-8000-000000000001"
+    private static let otherScript = "20000000-0000-4000-8000-000000000002"
+
+    @Test("forged work runs nothing")
+    func forgedWorkRunsNothing() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(body: "touch '\(mac.path)/ran'")
+        #expect(try await mac.run(entry, from: FixtureServer(epoch: server.epoch)).isEmpty)
+        #expect(mac.text("ran") == nil)
+
+        // The control: the same entry, signed by the server.
+        #expect(try await mac.run(entry, from: server).map(\.outcome) == [V.outcomeExited])
+        #expect(mac.text("ran") != nil)
+    }
+
+    @Test("a result says what ran and how it ended")
+    func reportsTheRun() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(body: "echo out; echo err >&2; exit 3")
+        let run = try #require(try await mac.run(entry, from: server).first)
+        #expect(run.exitCode == 3)
+        #expect(run.stdout == "out\n")
+        #expect(run.stderr == "err\n")
+        #expect(run.instanceId == server.instanceID)
+        #expect(run.issuedAt == mac.now)
+        #expect(run.startedAt == mac.now)
+        #expect((run.entryId, run.scriptId, run.revision) == (entry.entryId, entry.scriptId, 1))
+        #expect(!run.mayStillBeRunning)
+    }
+
+    // MARK: - When
+
+    @Test("the same work runs once, in one document and in the next")
+    func sameWorkRunsOnce() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = "echo x >> '\(mac.path)/count'"
+        let assignment = mac.entry(body: body)
+        let request = mac.entry(request: Self.request, body: body)
+        #expect(try await mac.run(assignment, request, from: server).count == 2)
+        try await mac.pass()
+        #expect(try await mac.run(assignment, request, from: server).count == 2)
+        #expect(mac.text("count") == "x\nx\n")
+    }
+
+    @Test("a request that comes again in a later day's document does not run again")
+    func requestOutlivesItsDocument() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let day = ScriptWorkLimitsV1.lifetimeMilliseconds
+        #expect(try await mac.run(mac.entry(request: Self.request, notAfter: mac.now + day), from: server).count == 1)
+        mac.advance(milliseconds: 2 * day)
+        #expect(try await mac.run(mac.entry(request: Self.request, notAfter: mac.now + day), from: server).count == 1)
+    }
+
+    @Test("a new revision runs at once")
+    func newRevisionRunsAtOnce() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        try await mac.run(mac.entry(interval: 3_600), from: server)
+        let runs = try await mac.run(mac.entry(revision: 2, interval: 3_600), from: server)
+        #expect(runs.map(\.revision) == [1, 2])
+    }
+
+    @Test("a recurring script waits for its interval, and a clock moved back does not start it")
+    func recurringScriptKeepsItsInterval() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        #expect(try await mac.run(mac.entry(interval: 300), from: server).count == 1)
+        mac.advance(milliseconds: 299_999)
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
+        mac.clock.withLock { $0 -= 400_000 }
+        try await mac.pass()
+        #expect(try mac.results().count == 1)
+        mac.clock.withLock { $0 += 400_001 }
+        try await mac.pass()
+        #expect(try mac.results().count == 2)
+    }
+
+    @Test("a script that is longer than its interval does not hold back the others")
+    func longScriptDoesNotStarveOthers() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let long = mac.entry(interval: 300)
+        let other = mac.entry(script: Self.otherScript, interval: 300)
+        let request = mac.entry(request: Self.request)
+        let payload = try mac.payload([long, other, request], from: server)
+        let intake = ScriptRunnerIntake(trustState: V.trustStateReady, payload: payload)
+        var history = ScriptRunnerHistory(instanceId: server.instanceID, nowMilliseconds: mac.now)
+        func next(at now: UInt64) -> String? {
+            let entry = ScriptRunnerPlan(intake, history: history, now: now, someoneIsSignedIn: false).next
+            if let entry { history.starts[entry.historyKey] = .init(startedAt: now, seenAt: now) }
+            return entry?.entryId
+        }
+        // Each run takes 400 seconds, so both scripts are always due again.
+        let started = (0..<5).map { next(at: mac.now + UInt64($0) * 400_000) }
+        #expect(started == [Self.request, long.entryId, other.entryId, long.entryId, other.entryId])
+    }
+
+    @Test("a request that could not start in time is reported once and never runs")
+    func expiredWaitIsReported() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(request: Self.request, runAs: V.runAsSignedInUser, notAfter: mac.now + 60_000)
+        #expect(try await mac.run(entry, from: server).isEmpty)
+        #expect(try mac.status().waiting == [
+            ScriptWorkWaitingV1(entryId: entry.entryId, reason: V.waitingReasonNoSignedInUser),
+        ])
+        mac.advance(milliseconds: 60_000)
+        try await mac.pass()
+        try await mac.pass()
+        let run = try #require(try mac.results().first)
+        #expect(try mac.results().count == 1)
+        #expect(run.outcome == V.outcomeNotStarted)
+        #expect(run.startedAt == nil)
+        #expect(try mac.status().waiting.isEmpty)
+    }
+
+    @Test("a request that ends only with its document waits for the next one")
+    func waitGoesOnInTheNextDocument() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let day = ScriptWorkLimitsV1.lifetimeMilliseconds
+        func waiting() -> ScriptWorkEntryV1 {
+            // `run` moves the clock on by a second before it signs.
+            mac.entry(request: Self.request, runAs: V.runAsSignedInUser, notAfter: mac.now + 1_000 + day)
+        }
+        try await mac.run(waiting(), from: server)
+        mac.advance(milliseconds: 2 * day)
+        try await mac.pass()
+        #expect(try mac.results().isEmpty)
+        try await mac.run(waiting(), from: server)
+        #expect(try mac.status().waiting.map(\.entryId) == [Self.request])
+        // Withdrawn: nothing is left to report.
+        try await mac.run(from: server)
+        #expect(try mac.history().requests.isEmpty)
+        #expect(try mac.results().isEmpty)
+    }
+
+    // MARK: - With what
+
+    @Test("only programs that root alone can change may run a script")
+    func homebrewPythonIsNeverUsed() throws {
+        let mac = try ScriptRunnerFixture()
+        // As the Homebrew account's own interpreter would be: a good program, a bad owner.
+        try mac.place(Data("#!/bin/sh\n".utf8), at: mac.path + "/python3", mode: 0o755)
+        #expect(symlink("/bin/bash", mac.path + "/linked") == 0)
+        #expect(!ScriptRunnerInterpreter.belongsToRoot(mac.path + "/python3"))
+        #expect(!ScriptRunnerInterpreter.belongsToRoot(mac.path + "/linked"))
+        #expect(!ScriptRunnerInterpreter.belongsToRoot("/bin"))
+        #expect(ScriptRunnerInterpreter.belongsToRoot("/bin/bash"))
+
+        let found = ScriptRunnerInterpreter.find(
+            V.interpreterPython3, shellStartupFile: mac.path + "/zshenv", owner: ScriptRunnerFixture.owner
+        )
+        #expect(found == nil || found?.path == "/Library/Developer/CommandLineTools/usr/bin/python3")
+    }
+
+    @Test("zsh runs only without a start-up file, or with the agent's own", arguments: [
+        ("none", true), ("agent", true), ("other", false), ("open", false), ("link", false),
+    ])
+    func foreignZshenvIsRefused(file: String, runs: Bool) async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let startup = mac.path + "/zshenv"
+        switch file {
+        case "none": break
+        case "agent": try mac.place(BrewCommandShellHook.bytes, at: startup)
+        case "other": try mac.place(Data("source /opt/homebrew/etc/profile\n".utf8), at: startup)
+        case "open": try mac.place(BrewCommandShellHook.bytes, at: startup, mode: 0o666)
+        default:
+            try mac.place(BrewCommandShellHook.bytes, at: mac.path + "/real")
+            #expect(symlink(mac.path + "/real", startup) == 0)
+        }
+        let zsh = try await mac.run(mac.entry(body: "print -r -- $PATH", interpreter: "zsh"), from: server)
+        #expect(zsh.map(\.outcome) == [runs ? V.outcomeExited : V.outcomeInterpreterUnavailable])
+        if runs { #expect(zsh.first?.stdout == "/usr/bin:/bin:/usr/sbin:/sbin\n") }
+
+        // The file is zsh's alone, so bash runs in every case.
+        let bash = try await mac.run(mac.entry(script: Self.otherScript), from: server)
+        #expect(bash.last?.outcome == V.outcomeExited)
+    }
+
+    @Test("a script's data arrives unchanged and never becomes part of its text")
+    func dataNeverChangesTheScriptText() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let value = "$(touch '\(mac.path)/ran'); \"quoted\" `id` 'x' \\"
+        let entry = mac.entry(
+            body: "printf '%s' \"$PARAM_SITE\"; cat \"$0\" > '\(mac.path)/text'",
+            parameters: [ScriptWorkParameterV1(name: "PARAM_SITE", value: value)]
+        )
+        #expect(try await mac.run(entry, from: server).first?.stdout == value)
+        #expect(mac.text("ran") == nil)
+        #expect(mac.text("text") == entry.body)
+    }
+
+    @Test("the environment is a closed list")
+    func environmentIsClosed() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = "/usr/bin/env > '\(mac.path)/env'; echo $#; /bin/cat; /bin/pwd -P"
+        let run = try #require(try await mac.run(mac.entry(body: body), from: server).first)
+        let lines = try #require(mac.text("env")).split(separator: "\n").map(String.init)
+        // The last three are the shell's own.
+        let names = Set(lines.compactMap { $0.split(separator: "=").first.map(String.init) })
+        #expect(names.subtracting(["PWD", "SHLVL", "_"]) == [
+            "BREWMDM_SCRIPT_RUN", "HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER",
+        ])
+        #expect(lines.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"))
+        #expect(lines.contains("HOME=/var/root"))
+        #expect(lines.contains("BREWMDM_SCRIPT_RUN=\(run.runId)"))
+        #expect(run.stdout == "0\n\(mac.stateDirectory)/runs/\(run.runId)/tmp\n")
+    }
+
+    @Test("an attribute script gives a typed value or says that it has none", arguments: [
+        ("echo 42", .integer(42)), ("echo many", nil),
+    ] as [(String, ManagedScriptAttributeValueV1?)])
+    func attributeValueIsTyped(body: String, value: ManagedScriptAttributeValueV1?) async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        var entry = mac.entry(body: body, interval: 900)
+        entry.purpose = V.purposeAttribute
+        entry.attribute = ScriptWorkAttributeV1(
+            definitionId: "40000000-0000-4000-8000-000000000001", valueType: V.valueTypeInteger
+        )
+        let attribute = try #require(try await mac.run(entry, from: server).first?.attribute)
+        #expect(attribute.value == value)
+        #expect(attribute.unavailableReason == (value == nil ? V.unavailableReasonUnparseable : nil))
+    }
+
+    // MARK: - Files
+
+    @Test("a root run's files are closed to everyone else, and gone afterwards")
+    func rootRunDirectoryIsPrivate() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = "/usr/bin/stat -f '%Lp' \"$TMPDIR/..\" \"$TMPDIR\" \"$0\""
+        #expect(try await mac.run(mac.entry(body: body), from: server).first?.stdout == "700\n700\n400\n")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: mac.stateDirectory + "/runs").isEmpty)
+    }
+
+    @Test("cleaning up never follows a link out of the run's directory")
+    func cleanupNeverFollowsLinks() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let kept = mac.path + "/kept"
+        #expect(mkdir(kept, 0o755) == 0)
+        try mac.place(Data("kept".utf8), at: kept + "/file")
+        let body = """
+        ln -s '\(kept)' link; ln -s '\(kept)/file' file
+        mkdir -p a/b; ln -s '\(kept)' a/b/link; ln '\(kept)/file' a/hard
+        """
+        #expect(try await mac.run(mac.entry(body: body), from: server).first?.exitCode == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: mac.stateDirectory + "/runs").isEmpty)
+        #expect(mac.text("kept/file") == "kept")
+    }
+
+    @Test("results are readable by the service account's group and writable by root alone")
+    func resultsAreNotWritable() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        #expect(try await mac.run(mac.entry(), from: server).count == 1)
+        let directory = mac.stateDirectory + "/results"
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory) {
+            var status = stat()
+            #expect(lstat(directory + "/" + name, &status) == 0)
+            #expect(status.st_mode & 0o7777 == 0o640)
+        }
+        var status = stat()
+        #expect(lstat(directory, &status) == 0)
+        #expect(status.st_mode & 0o7777 == 0o750)
+    }
+
+    @Test("old results go, then the oldest recurring ones beyond the count")
+    func resultsAreBounded() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
+        let model = try mac.runModel(server: server)
+        func save(_ index: Int, recurring: Bool, at time: UInt64) throws {
+            var run = model
+            run.runId = String(format: "50000000-0000-4000-8000-%012d", index)
+            try pass.results.save(run, isRecurring: recurring, now: time)
+        }
+        let old = mac.now - ScriptRunnerResults.maximumAgeMilliseconds - 1
+        try save(1, recurring: false, at: old)
+        try save(2, recurring: false, at: old + 2)
+        for index in 3...260 { try save(index, recurring: true, at: old + UInt64(index)) }
+        #expect(try pass.results.prune(now: mac.now) == 3)
+        #expect(try mac.results().count == ScriptRunnerResults.maximumCount)
+        #expect(try !pass.results.contains(runId: "50000000-0000-4000-8000-000000000001"))
+        #expect(try pass.results.contains(runId: "50000000-0000-4000-8000-000000000002"))
+        #expect(try !pass.results.contains(runId: "50000000-0000-4000-8000-000000000005"))
+        #expect(try pass.results.contains(runId: "50000000-0000-4000-8000-000000000006"))
+    }
+
+    // MARK: - The end of a run
+
+    @Test("a script that runs too long is asked to stop")
+    func timeoutAsksFirst() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = "trap \"touch '\(mac.path)/asked'; exit 0\" TERM; while :; do sleep 0.1; done"
+        let run = try #require(try await mac.run(mac.entry(body: body, timeoutMilliseconds: 2_000), from: server).first)
+        #expect(run.outcome == V.outcomeTimedOut)
+        #expect(!run.mayStillBeRunning)
+        #expect(mac.text("asked") != nil)
+    }
+
+    @Test("a script that ignores the request is killed, with everything it started")
+    func timeoutKillsWhatIgnoresIt() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = """
+        trap '' TERM
+        sleep 300 & echo $! > '\(mac.path)/child'
+        while :; do sleep 0.1; done
+        """
+        let run = try #require(try await mac.run(mac.entry(body: body, timeoutMilliseconds: 2_000), from: server).first)
+        #expect(run.outcome == V.outcomeTimedOut)
+        #expect(!run.mayStillBeRunning)
+        try expectGone("child", mac)
+    }
+
+    @Test("what a finished script left running is ended")
+    func leftoversAreEnded() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let body = "sleep 300 & echo $! > '\(mac.path)/child'; exit 0"
+        #expect(try await mac.run(mac.entry(body: body), from: server).first?.exitCode == 0)
+        try expectGone("child", mac)
+    }
+
+    @Test("a stop request ends the script, reports it and starts nothing else")
+    func stopEndsTheScript() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        mac.advance(milliseconds: 1_000)
+        let started = mac.path + "/started"
+        try mac.deliver(mac.document([
+            mac.entry(request: Self.request, body: "touch '\(started)'; while :; do sleep 0.1; done"),
+            mac.entry(script: Self.otherScript),
+        ], from: server))
+        var configuration = mac.configuration()
+        configuration.shouldStop = { access(started, F_OK) == 0 }
+        try await mac.pass(configuration)
+        #expect(try mac.results().map(\.outcome) == [V.outcomeInterrupted])
+        #expect(try mac.history().running == nil)
+    }
+
+    @Test("a script does not run when its start cannot be written down")
+    func unwrittenStartRunsNothing() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let entry = mac.entry(body: "echo x >> '\(mac.path)/count'", interval: 300)
+        try await mac.run(entry, from: server)
+        mac.advance(milliseconds: 300_000)
+        // A directory cannot be replaced like the temporary file that belongs here.
+        let blocked = mac.stateDirectory + "/.history.v1.json.tmp"
+        #expect(mkdir(blocked, 0o700) == 0)
+        await #expect(throws: ScriptRunnerFileError.unavailable) { try await mac.pass() }
+        #expect(mac.text("count") == "x\n")
+        #expect(rmdir(blocked) == 0)
+        try await mac.pass()
+        #expect(mac.text("count") == "x\nx\n")
+    }
+
+    private func expectGone(_ name: String, _ mac: ScriptRunnerFixture) throws {
+        let text = try #require(mac.text(name)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let child = try #require(pid_t(text))
+        // launchd collects it, which can take a moment.
+        for _ in 0..<100 where kill(child, 0) == 0 { usleep(20_000) }
+        #expect(kill(child, 0) != 0)
+    }
+}
+
+/// The state a crash can leave, and what the next start makes of it.
+@Suite("script runner after a crash")
+struct ScriptRunnerCrashTests {
+    private struct Leftover {
+        let mac: ScriptRunnerFixture
+        let entry: ScriptWorkEntryV1
+        let runId: String
+    }
+
+    /// A Mac that stopped in the middle of a script, with that script's directory still there.
+    private func crashed(
+        process: ManagedScriptProcessIdentifier?, resultIsWritten: Bool = false
+    ) async throws -> Leftover {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        try await mac.run(from: server)
+        mac.advance(milliseconds: 1_000)
+        let entry = mac.entry(body: "touch '\(mac.path)/again'")
+        let document = try mac.document([entry], from: server)
+        try mac.deliver(document)
+        let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
+        let intake = try await ScriptRunnerIntakeReader(configuration: pass.configuration, state: pass.state).read()
+        var history = try #require(intake.history)
+        let payload = try #require(intake.payload)
+        let runId = "60000000-0000-4000-8000-000000000001"
+        let identity = ScriptRunnerRunIdentity(runId: runId, entry: entry, payload: payload)
+        history.starts[entry.historyKey] = .init(startedAt: mac.now, seenAt: mac.now)
+        history.running = .init(
+            identity: identity, startedAt: mac.now, bootSession: mac.bootSession.withLock { $0 }, process: process
+        )
+        try pass.state.save(history, as: ScriptRunnerPaths.history)
+        _ = try pass.runs.newChild(runId, owner: ScriptRunnerFixture.owner, mode: 0o700)
+        if resultIsWritten {
+            var run = identity.result(outcome: V.outcomeExited, startedAt: mac.now, finishedAt: mac.now)
+            run.exitCode = 0
+            try pass.results.save(run, isRecurring: false, now: mac.now)
+        }
+        return Leftover(mac: mac, entry: entry, runId: runId)
+    }
+
+    /// The next start of the job must report the run once and never repeat it.
+    private func recovered(_ leftover: Leftover) async throws -> ScriptWorkRunV1 {
+        try await leftover.mac.pass()
+        try await leftover.mac.pass()
+        let runs = try leftover.mac.results()
+        #expect(runs.map(\.runId) == [leftover.runId])
+        #expect(leftover.mac.text("again") == nil)
+        #expect(try leftover.mac.history().running == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: leftover.mac.stateDirectory + "/runs").isEmpty)
+        return try #require(runs.first)
+    }
+
+    /// A script of an earlier start: it leads its own session and nobody waits for it.
+    private func script() throws -> (child: ScriptRunnerChild, identifier: ManagedScriptProcessIdentifier) {
+        let child = try ScriptRunnerChild.startSuspended(
+            ["/bin/sleep", "300"], environment: [:], workingDirectory: "/"
+        )
+        child.resume()
+        return (child, try #require(ManagedScriptProcessIdentifier.current(child.processIdentifier)))
+    }
+
+    private func isRunning(_ child: ScriptRunnerChild) -> Bool {
+        var status: Int32 = 0
+        return waitpid(child.processIdentifier, &status, WNOHANG) == 0
+    }
+
+    @Test("a crash before the process was known is reported, and the script does not run again")
+    func crashAfterTheFirstWrite() async throws {
+        let run = try await recovered(crashed(process: nil))
+        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(run.mayStillBeRunning)
+    }
+
+    @Test("a script that outlived its runner is ended and reported")
+    func crashAfterTheSecondWrite() async throws {
+        let (child, identifier) = try script()
+        let run = try await recovered(crashed(process: identifier))
+        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(!run.mayStillBeRunning)
+        #expect(!isRunning(child))
+    }
+
+    @Test("a process that only has the old number gets no signal")
+    func reusedProcessIdIsNotSignalled() async throws {
+        let (child, identifier) = try script()
+        defer { child.abandon() }
+        let run = try await recovered(crashed(process: ManagedScriptProcessIdentifier(
+            processIdentifier: identifier.processIdentifier, startedSeconds: identifier.startedSeconds - 1,
+            startedMicroseconds: identifier.startedMicroseconds
+        )))
+        #expect(run.mayStillBeRunning)
+        #expect(isRunning(child))
+    }
+
+    @Test("nothing outlives a restart of the Mac, and no process is touched")
+    func restartEndsEverything() async throws {
+        let (child, identifier) = try script()
+        defer { child.abandon() }
+        let leftover = try await crashed(process: identifier)
+        leftover.mac.bootSession.withLock { $0 = "the next start" }
+        let run = try await recovered(leftover)
+        #expect(run.outcome == V.outcomeInterrupted)
+        #expect(!run.mayStillBeRunning)
+        #expect(isRunning(child))
+    }
+
+    @Test("a result that was already written stands")
+    func writtenResultStands() async throws {
+        let run = try await recovered(crashed(process: nil, resultIsWritten: true))
+        #expect(run.outcome == V.outcomeExited)
+    }
+}
+
+extension ScriptRunnerFixture {
+    /// A valid result to copy. It is not saved.
+    func runModel(server: FixtureServer) throws -> ScriptWorkRunV1 {
+        let entry = self.entry()
+        return ScriptRunnerRunIdentity(
+            runId: UUID().uuidString.lowercased(), entry: entry, payload: try payload([entry], from: server)
+        ).result(outcome: V.outcomeNotStarted)
+    }
+}

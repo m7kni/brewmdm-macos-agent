@@ -26,19 +26,25 @@ package enum ManagedScriptDirectory {
     }
 
     /// True when nothing of that name remains.
-    package static func remove(_ name: String, from parent: Int32, depth: Int = 0) -> Bool {
+    ///
+    /// A script can leave a directory its own account cannot read, so permissions are repaired
+    /// by default. Root can read every directory and must change nothing it finds.
+    package static func remove(
+        _ name: String, from parent: Int32, repairsPermissions: Bool = true, depth: Int = 0
+    ) -> Bool {
         var status = stat()
         guard fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return errno == ENOENT }
         guard (status.st_mode & S_IFMT) == S_IFDIR else { return unlinkat(parent, name, 0) == 0 }
         guard depth < maximumDepth else { return false }
-        // A script can leave a directory its own account cannot read.
-        _ = fchmodat(parent, name, S_IRWXU, AT_SYMLINK_NOFOLLOW)
+        if repairsPermissions { _ = fchmodat(parent, name, S_IRWXU, AT_SYMLINK_NOFOLLOW) }
         let directory = openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard directory >= 0 else { return false }
         defer { _ = close(directory) }
         guard let children = entries(of: directory) else { return false }
         var emptied = true
-        for child in children where !remove(child, from: directory, depth: depth + 1) { emptied = false }
+        for child in children where !remove(
+            child, from: directory, repairsPermissions: repairsPermissions, depth: depth + 1
+        ) { emptied = false }
         return emptied && unlinkat(parent, name, AT_REMOVEDIR) == 0
     }
 }

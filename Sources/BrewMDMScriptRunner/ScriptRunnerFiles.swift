@@ -110,6 +110,12 @@ final class ScriptRunnerDirectory: Sendable {
         )
     }
 
+    /// Fails when the name is already there.
+    func newChild(_ name: String, owner: ScriptRunnerOwner, mode: mode_t) throws -> ScriptRunnerDirectory {
+        guard Darwin.mkdirat(descriptor, name, S_IRWXU) == 0 else { throw ScriptRunnerFileError.unavailable }
+        return try child(name, owner: owner, mode: mode)
+    }
+
     /// A directory of the right owner that nobody else could write to is safe to keep. Its group
     /// and mode are set again, because a crash can come between creating it and setting them.
     private static func adopt(
@@ -148,17 +154,23 @@ final class ScriptRunnerDirectory: Sendable {
     /// Writes a new file and renames it into place. When this returns, both are on disk.
     func replace(_ file: ScriptRunnerFileName, with data: Data, owner: ScriptRunnerOwner, mode: mode_t) throws {
         try remove(file.temporaryName)
+        try create(file.temporaryName, with: data, owner: owner, mode: mode)
+        guard Darwin.renameat(descriptor, file.temporaryName, descriptor, file.name) == 0,
+              ScriptRunnerFile.flush(descriptor)
+        else { throw ScriptRunnerFileError.unavailable }
+    }
+
+    /// Fails when the name is already there, whatever it is.
+    func create(_ name: String, with data: Data, owner: ScriptRunnerOwner, mode: mode_t) throws {
         let output = Darwin.openat(
-            descriptor, file.temporaryName, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR
+            descriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR
         )
         guard output >= 0 else { throw ScriptRunnerFileError.unavailable }
         defer { _ = Darwin.close(output) }
         try ScriptRunnerFile.write(data, to: output)
         guard fchown(output, owner.userID, owner.groupID) == 0,
               fchmod(output, mode) == 0,
-              ScriptRunnerFile.flush(output),
-              Darwin.renameat(descriptor, file.temporaryName, descriptor, file.name) == 0,
-              ScriptRunnerFile.flush(descriptor)
+              ScriptRunnerFile.flush(output)
         else { throw ScriptRunnerFileError.unavailable }
     }
 

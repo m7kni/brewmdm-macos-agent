@@ -53,34 +53,3 @@ struct ScriptRunnerState: Sendable {
         try directory.remove(file.temporaryName)
     }
 }
-
-/// What this Mac has accepted from one server.
-struct ScriptRunnerHistory: Codable, Equatable, Sendable {
-    static let currentVersion = 1
-
-    let schemaVersion: Int
-    let instanceId: String
-    /// No document issued before this is accepted again.
-    var issuedAtFloor: UInt64
-    /// Names the newest accepted document. Nil in a new history, which accepts only later ones.
-    var payloadDigest: String?
-
-    /// A new history starts at the present moment, so a document saved before a reinstall
-    /// cannot run again.
-    init(instanceId: String, nowMilliseconds: UInt64) {
-        schemaVersion = Self.currentVersion
-        self.instanceId = instanceId
-        issuedAtFloor = nowMilliseconds
-        payloadDigest = nil
-    }
-
-    func admits(issuedAt: UInt64, digest: String) -> Bool {
-        issuedAt > issuedAtFloor || (issuedAt == issuedAtFloor && payloadDigest == digest)
-    }
-
-    /// The clock is behind the newest accepted document by more than the protocol allows.
-    func clockIsBehind(nowMilliseconds: UInt64) -> Bool {
-        issuedAtFloor > nowMilliseconds
-            && issuedAtFloor - nowMilliseconds > ScriptWorkLimitsV1.futureSkewMilliseconds
-    }
-}
