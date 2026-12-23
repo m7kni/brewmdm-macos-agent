@@ -197,6 +197,29 @@ struct ManagedScriptContainmentTests {
         #expect(await fixture.runner.ran == ["a"])
     }
 
+    @Test("a pass starts nothing once it is five minutes old, and the next one takes up what waited longest")
+    func agedPassEnds() async throws {
+        let first = "10000000-0000-4000-8000-00000000000a"
+        let second = "10000000-0000-4000-8000-00000000000b"
+        let fixture = try await Fixture(scripts: [
+            script(first, revision: 1, schedule: .every(seconds: 60)),
+            script(second, revision: 1, schedule: .every(seconds: 60)),
+        ])
+        let clock = AdvancingClock(1000)
+        await fixture.runner.whenRunning { clock.advance(by: 300) }
+        let adapter = ManagedScriptContainmentAdapter(
+            invocationGate: fixture.gate(), coordinator: fixture.coordinator,
+            plan: ManagedScriptRunPlan(
+                authority: fixture.authority, ledger: fixture.ledger, runner: fixture.runner, now: { clock.now }
+            )
+        )
+
+        try await adapter.runAndDeliver { _ in }
+        #expect(await fixture.runner.ran == [first])
+        try await adapter.runAndDeliver { _ in }
+        #expect(await fixture.runner.ran == [first, second])
+    }
+
     @Test("a script withdrawn while another runs does not start")
     func withdrawnScriptDoesNotStart() async throws {
         let fixture = try await Fixture(scripts: [
@@ -849,6 +872,17 @@ private struct Fixture: Sendable {
         ).runDueScripts { await results.append($0) }
         return await results.values
     }
+}
+
+private final class AdvancingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seconds: UInt64
+
+    init(_ seconds: UInt64) { self.seconds = seconds }
+
+    var now: UInt64 { lock.withLock { seconds } }
+
+    func advance(by interval: UInt64) { lock.withLock { seconds += interval } }
 }
 
 private actor Evidence {
