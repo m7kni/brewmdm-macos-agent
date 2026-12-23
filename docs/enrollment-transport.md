@@ -96,14 +96,16 @@ the enrolment commitment as usual, and the agent verifies no signed server
 response before the claim. The daemon keeps no enrolment state on disk until the
 Mac is bound. The daemon repeats a claim, proof or completion that got no clear
 answer, a bounded number of times. The server answers a repeated claim with the
-one it already made, and accepts the same proof again for a token claim. Only the
-server's own refusal message counts as a refusal of the token. After a refusal, or
-when the retries run out, the daemon falls back to a new interactive claim, never
-to an approved session. When the retries run out, the daemon keeps the claim in
-memory and goes on with it before the next interactive claim, unless an install
-has put a newer token in place of its own. A staged token file
-stays until the server accepts the proof or refuses the token, so a restarted
-daemon claims with it again.
+one it already made, but only for the same device name, so the daemon repeats it
+with the name of the first claim. The server also accepts the same proof again
+for a token claim. Only the server's own refusal message counts as a refusal of
+the token. After a refusal, or when the retries run out, the daemon falls back
+to a new interactive claim, never to an approved session. When the retries run
+out, the daemon keeps the claim in memory and goes on with it before the next
+interactive claim, unless an install has put a newer token in place of its own.
+A staged token file stays until the server accepts the proof or refuses the
+token, so a restarted daemon claims with it again. The name of the first claim
+is not kept over a restart.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads

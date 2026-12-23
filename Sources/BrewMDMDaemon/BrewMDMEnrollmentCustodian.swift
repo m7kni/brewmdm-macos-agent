@@ -650,6 +650,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private var settledTokenDigests: Set<Data> = []
     /// A token claim whose proof or completion got no clear answer. The next claim resumes it.
     private var unansweredTokenClaim: TokenClaim?
+    /// The configuration of each token's first claim, by the token's digest. The server repeats a
+    /// claim only for the same device name, and the Mac may be renamed while it waits.
+    private var firstTokenClaims: [Data: BrewMDMEnrollmentConfiguration] = [:]
     private var scriptBootstrapInProgress = false
     private var scriptBootstrapGeneration: UUID?
     // The synchronous policy transaction cannot await this actor. Revoke its
@@ -1120,7 +1123,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     ) async throws -> EnrollmentResult? {
         if let unanswered = unansweredTokenClaim {
             unansweredTokenClaim = nil
-            if unanswered.configuration == configuration {
+            if unanswered.configuration.origin == configuration.origin {
                 if let result = try await finishTokenClaim(unanswered) { return result }
                 // Still no clear answer: wait for the next claim. Otherwise this claim has
                 // ended, and a token that is still staged can claim again now.
@@ -1132,18 +1135,21 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         case .file: try? preauthorisationConsumer.consume()
         }
         guard let token else { return nil }
-        guard !settledTokenDigests.contains(Data(SHA256.hash(data: token))) else {
+        let digest = Data(SHA256.hash(data: token))
+        guard !settledTokenDigests.contains(digest) else {
             settleToken(token, source: source)
             return nil
         }
+        let first = firstTokenClaims[digest].flatMap { $0.origin == configuration.origin ? $0 : nil } ?? configuration
+        firstTokenClaims[digest] = first
         do {
             let pending = try await retryingTokenStep { [enrollmentStarter] in
                 try await enrollmentStarter.beginManaged(
-                    configuration: configuration, signingKey: signingKey, token: token
+                    configuration: first, signingKey: signingKey, token: token
                 )
             }
             return try await finishTokenClaim(TokenClaim(
-                token: token, source: source, configuration: configuration, pending: pending
+                token: token, source: source, configuration: first, pending: pending
             ))
         } catch is CancellationError {
             throw CancellationError()
