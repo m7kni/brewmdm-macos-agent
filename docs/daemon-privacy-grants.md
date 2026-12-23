@@ -1,3 +1,8 @@
+---
+kind: guide
+reader: operator
+---
+
 # Daemon privacy grants
 
 The daemon gathers two optional device facts about its own privacy access. The
@@ -13,7 +18,7 @@ object means that an older agent did not run these probes.
 ## Profile artifacts
 
 The package contains two device-scoped configuration profiles in
-[`Packaging/PPPC`](../Packaging/PPPC):
+[`Packaging/PPPC`](https://github.com/m7kni/brewmdm-macos-agent/tree/main/Packaging/PPPC):
 
 - `BrewMDM-Daemon-Privacy-production.mobileconfig` applies only to
   `app.brewmdm.daemon` signed by Team ID `YU65KTP3N8`.

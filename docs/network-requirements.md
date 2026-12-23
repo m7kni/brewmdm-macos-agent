@@ -1,3 +1,8 @@
+---
+kind: reference
+reader: operator
+---
+
 # Network requirements
 
 BrewMDM requires outbound HTTPS. Allow destinations by fully qualified domain name, not IP address:

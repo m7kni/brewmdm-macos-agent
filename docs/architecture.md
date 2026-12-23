@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: contributor
+---
+
 # Architecture
 
 This document is the canonical repository record for settled native-agent

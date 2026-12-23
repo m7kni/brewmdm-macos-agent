@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: operator
+---
+
 # How an endpoint updates itself
 
 The agent polls BrewMDM for updates instead of receiving a push. The service

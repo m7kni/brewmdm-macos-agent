@@ -1,3 +1,8 @@
+---
+kind: explanation
+reader: contributor
+---
+
 # Device identity custody
 
 `BrewMDMDeviceIdentity` owns one tenant-neutral P-256 signing key. The key is
