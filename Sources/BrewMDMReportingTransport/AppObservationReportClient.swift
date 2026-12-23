@@ -267,7 +267,10 @@ public actor AppObservationReportClient {
             }
 
             pass.recordSample(of: scope.kind, at: sampledAt)
-            let body = try buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass)
+            // Reading the host can wait on a child process.
+            let body = try await BlockingWaitExecutor.run { [pass] in
+                try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass)
+            }
             let scopeKind = scope.kind
             let responseOutcome = try await performAuthenticated(
                 expectedGeneration: generation
@@ -367,7 +370,7 @@ public actor AppObservationReportClient {
         }
     }
 
-    private func buildReceiptBody(
+    private static func buildReceiptBody(
         for scope: AppReportingScopeV1,
         sampledAt: UInt64,
         pass: ObservationPass

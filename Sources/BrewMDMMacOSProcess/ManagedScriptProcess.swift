@@ -1,3 +1,4 @@
+import BrewMDMInventoryCollector
 import BrewMDMManagedScript
 import Darwin
 import Dispatch
@@ -33,7 +34,9 @@ enum ManagedScriptProcess {
     static let terminationGraceNanoseconds = ManagedScriptProcessTree.graceNanoseconds
 
     static func run(_ launch: ManagedScriptLaunch, bounds: ManagedScriptRunBounds) async -> ManagedScriptExecution {
-        let worker = Task.detached { Self.runSynchronously(launch, bounds: bounds) }
+        let worker = Task.detached(executorPreference: BlockingWaitExecutor.shared) {
+            Self.runSynchronously(launch, bounds: bounds)
+        }
         return await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
