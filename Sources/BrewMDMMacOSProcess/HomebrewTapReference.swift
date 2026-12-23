@@ -120,9 +120,15 @@ struct HomebrewInstalledTapRemoteReader: Sendable {
 }
 
 /// Decides which signed taps may be trusted on this Mac now.
-struct ManagedTapEligibility: Sendable {
-    var installedRemote: @Sendable (String) -> HomebrewInstalledTapRemote = {
-        HomebrewInstalledTapRemoteReader().remote(ofTap: $0)
+package struct ManagedTapEligibility: Sendable {
+    var installedRemote: @Sendable (String) -> HomebrewInstalledTapRemote
+
+    package init() {
+        installedRemote = { HomebrewInstalledTapRemoteReader().remote(ofTap: $0) }
+    }
+
+    init(installedRemote: @escaping @Sendable (String) -> HomebrewInstalledTapRemote) {
+        self.installedRemote = installedRemote
     }
 
     /// The trust store reference for a signed tap, or nil to withhold trust.

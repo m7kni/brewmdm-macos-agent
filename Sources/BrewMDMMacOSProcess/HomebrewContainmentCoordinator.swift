@@ -1496,6 +1496,7 @@ package actor HomebrewContainmentCoordinator:
     private let greedyCaskArtifactObserver: any HomebrewGreedyCaskArtifactObserving
     private let greedyCaskArtifactDiagnosticEmitter: any HomebrewGreedyCaskArtifactDiagnosticEmitting
     private let tapExecutor: TapOperationExecutor?
+    private let tapEligibility: ManagedTapEligibility
     private let reportSink: any HomebrewContainmentReportSinking
     private let reportLatch: any HomebrewContainmentReportLatching
     private let endpointSecrets: any HomebrewEndpointSecretProviding
@@ -1516,6 +1517,7 @@ package actor HomebrewContainmentCoordinator:
         greedyCaskArtifactDiagnosticEmitter: any HomebrewGreedyCaskArtifactDiagnosticEmitting =
             DarwinHomebrewGreedyCaskArtifactDiagnosticEmitter(),
         tapExecutor: TapOperationExecutor? = nil,
+        tapEligibility: ManagedTapEligibility = ManagedTapEligibility(),
         reportSink: any HomebrewContainmentReportSinking,
         endpointSecrets: any HomebrewEndpointSecretProviding = NoHomebrewEndpointSecrets(),
         licenceEvidenceCollector: HomebrewInstallCandidateLicenceEvidenceCollector? = nil,
@@ -1539,6 +1541,7 @@ package actor HomebrewContainmentCoordinator:
         self.greedyCaskArtifactObserver = greedyCaskArtifactObserver
         self.greedyCaskArtifactDiagnosticEmitter = greedyCaskArtifactDiagnosticEmitter
         self.tapExecutor = tapExecutor
+        self.tapEligibility = tapEligibility
         self.reportSink = reportSink
         self.endpointSecrets = endpointSecrets
         self.licenceEvidenceCollector = licenceEvidenceCollector

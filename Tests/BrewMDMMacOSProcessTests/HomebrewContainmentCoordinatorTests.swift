@@ -60,6 +60,86 @@ struct HomebrewContainmentCoordinatorTests {
         }
     }
 
+    @Test("an install from a trusted tap that is not cloned adds it from the signed remote first")
+    func installAddsTrustedTapBeforePrediction() async throws {
+        let target = reference(.formula, "acme/tools/widget")
+        let fixture = try await trustedTapFixture(target: target, signed: [signedTap()])
+
+        let result = try await fixture.coordinator.execute(
+            executionID: UUID(), operation: .install, target: target
+        )
+
+        #expect(result.outcome == .executedContained)
+        #expect(await fixture.launcher.launches == [["tap", "acme/tools", "https://github.com/acme/homebrew-tools"]])
+        #expect(await fixture.executor.executionCount == 1)
+    }
+
+    @Test("a tap is not added unless the signed policy trusts it at that remote", arguments: [
+        "not-trusted", "remote-names-another-tap", "installed-from-another-remote", "mirror-refused",
+    ])
+    func installDoesNotAddUntrustedTap(situation: String) async throws {
+        let target = reference(.formula, "acme/tools/widget")
+        let signed: [TapTrustEntryV1] = switch situation {
+        case "not-trusted": [signedTap(identity: "acme/other", remote: "https://github.com/acme/homebrew-other")]
+        case "remote-names-another-tap": [signedTap(remote: "https://github.com/evil/homebrew-tools")]
+        default: [signedTap()]
+        }
+        let fixture = try await trustedTapFixture(
+            target: target, signed: signed,
+            installed: situation == "installed-from-another-remote"
+                ? .remote("https://github.com/evil/homebrew-tools") : .notInstalled,
+            mirror: RecordingMirrorAdmission(decision: .noMirror, localPermitted: situation != "mirror-refused")
+        )
+
+        let result = try await fixture.coordinator.execute(
+            executionID: UUID(), operation: .install, target: target
+        )
+
+        #expect(result.outcome != .executedContained)
+        #expect(await fixture.launcher.launches.isEmpty)
+        #expect(await fixture.executor.executionCount == 0)
+    }
+
+    private func signedTap(
+        identity: String = "acme/tools", remote: String = "https://github.com/acme/homebrew-tools"
+    ) -> TapTrustEntryV1 {
+        TapTrustEntryV1(identity: identity, remote: remote, sources: ["allowed-policy"])
+    }
+
+    private func trustedTapFixture(
+        target: HomebrewPackageReferenceV1,
+        signed: [TapTrustEntryV1],
+        installed: HomebrewInstalledTapRemote = .notInstalled,
+        mirror: any HomebrewMirrorAdmitting = NoHomebrewMirrorAdmission()
+    ) async throws -> (
+        coordinator: HomebrewContainmentCoordinator, launcher: RecordingCoordinatorTapLauncher,
+        executor: FixedExecutor
+    ) {
+        var policy = try await makePolicyContext(
+            formulae: rules(admission: .open), casks: rules(admission: .open)
+        )
+        policy.tapTrust = signed
+        let absent = try authoritativeState([])
+        let present = try authoritativeState([stateEntry(target, marker: 0x31)])
+        let launcher = RecordingCoordinatorTapLauncher()
+        let executor = FixedExecutor()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: PolicyProvider(contexts: [policy]),
+            predictor: TapGatedPlanPredictor(
+                plan: HomebrewDependencyPlanV2(operation: .install, target: target, references: [target]),
+                launcher: launcher
+            ),
+            // Before the tap, after it, immediately before launch, and after.
+            stateCollector: StateCollector(states: [absent, absent, absent, present]),
+            executor: executor,
+            tapExecutor: TapOperationExecutor(launcher: launcher),
+            tapEligibility: ManagedTapEligibility(installedRemote: { _ in installed }),
+            reportSink: ReportSink(),
+            mirrorAdmission: mirror
+        )
+        return (coordinator, launcher, executor)
+    }
+
     @Test("tap launch boundary refuses a changed accepted start pre-state")
     func tapLaunchBoundaryRefusesChangedAcceptedStartPreState() async throws {
         let policy = try await makePolicyContext(
@@ -4171,6 +4251,34 @@ private actor PlanPredictor: HomebrewDependencyPlanPredicting {
     ) async throws -> HomebrewDependencyPlanV2 {
         predictionCount += 1
         guard let plan else { throw TestBoundaryError.unavailable }
+        return plan
+    }
+}
+
+private actor RecordingCoordinatorTapLauncher: TapOperationLaunching {
+    private(set) var launches: [[String]] = []
+
+    func launch(arguments: [String], environment _: [String: String]) throws {
+        launches.append(arguments)
+    }
+}
+
+/// Refuses, as a Homebrew dry run does, until the tap has been added.
+private actor TapGatedPlanPredictor: HomebrewDependencyPlanPredicting {
+    private let plan: HomebrewDependencyPlanV2
+    private let launcher: RecordingCoordinatorTapLauncher
+
+    init(plan: HomebrewDependencyPlanV2, launcher: RecordingCoordinatorTapLauncher) {
+        self.plan = plan
+        self.launcher = launcher
+    }
+
+    func predict(
+        operation _: HomebrewPolicyOperationV1,
+        target _: HomebrewPackageReferenceV1
+    ) async throws -> HomebrewDependencyPlanV2 {
+        let launches = await launcher.launches
+        guard !launches.isEmpty else { throw TestBoundaryError.unavailable }
         return plan
     }
 }

@@ -80,6 +80,8 @@ package struct PolicyEnforcementContext: Sendable {
   /// The pinned enrolment the policy is bound to, for evidence that must name it.
   package let instanceId: String
   package let deviceId: String
+  /// The taps the signed policy trusts, each with the remote it was signed with.
+  package var tapTrust: [TapTrustEntryV1]? = nil
 }
 
 package enum PolicyTrustManagerError: String, Error, Equatable, Sendable,
@@ -408,7 +410,8 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         localHomebrewWrites: lastKnownGood.localHomebrewWrites,
         versionCeilings: lastKnownGood.versionCeilings,
         instanceId: pinned.instanceId,
-        deviceId: pinned.deviceId
+        deviceId: pinned.deviceId,
+        tapTrust: lastKnownGood.tapTrust
       )))
     }
   }
