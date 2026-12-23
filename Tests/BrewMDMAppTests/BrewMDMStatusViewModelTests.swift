@@ -34,6 +34,23 @@ struct BrewMDMStatusViewModelTests {
         #expect(absent.administratorContactActionURL == nil)
     }
 
+    @Test("a waiting report is named for what it waits for wherever status is written")
+    @MainActor
+    func waitingReportIsNamed() async throws {
+        let waiting = try BrewMDMDaemonStatusSnapshot.notConverging(reason: .reportDeliveryWaiting)
+        let model = BrewMDMStatusViewModel(client: SequencedStatusClient(responses: [
+            .snapshot(BrewMDMDaemonStatusSnapshot(state: .enrolled)), .snapshot(waiting),
+        ]))
+
+        await model.refresh()
+        await model.refresh()
+
+        // The menu bar accessibility label and the diagnostics row read this.
+        #expect(model.statusLabel == "Enrolled · changes waiting")
+        #expect(model.statusTransitions.map(\.text).contains("Status: Enrolled · changes waiting"))
+        #expect(BrewMDMNativePresentation.lastKnownState(waiting) == "Enrolled · changes waiting")
+    }
+
     @Test("a waiting report leaves every enrolled surface available")
     @MainActor
     func waitingReportStaysEnrolled() async throws {
