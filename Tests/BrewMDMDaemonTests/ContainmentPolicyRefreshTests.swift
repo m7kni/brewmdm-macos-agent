@@ -49,6 +49,19 @@ struct ContainmentPolicyRefreshTests {
         }
     }
 
+    @Test("a daemon answer of no assigned policy is final and mints no direct session")
+    func noAssignedPolicyDoesNotFallThroughToDirectMint() async {
+        let direct = RefreshRecorder()
+        let router = BrewMDMContainmentPolicyRefreshCoordinator(
+            daemon: NoAssignedPolicyRefresher(),
+            direct: direct,
+            deadline: immediateDeadline
+        )
+
+        await #expect(throws: PolicyRefreshError.noPolicyAssigned) { try await router.refresh() }
+        #expect(await direct.refreshCount == 0)
+    }
+
     @Test("the default daemon deadline is the transport's own end-to-end request ceiling")
     func defaultDeadlineMirrorsTheTransportResourceTimeout() {
         // The daemon refreshes over the network on the caller's behalf, so this
@@ -92,6 +105,10 @@ struct ContainmentPolicyRefreshTests {
         #expect(await direct.refreshCount == 0)
         #expect(await daemon.refreshCount == 0)
     }
+}
+
+private struct NoAssignedPolicyRefresher: BrewMDMContainmentPolicyRefreshing {
+    func refreshPolicy() async throws { throw PolicyRefreshError.noPolicyAssigned }
 }
 
 private actor SlowRefresher: BrewMDMContainmentPolicyRefreshing {
