@@ -97,7 +97,16 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
 
 ## Privilege boundaries (refuse proposals that cross them)
 
-- The root helper signs and does nothing else: no command execution, no Homebrew mutation.
+- What runs as root (owner ruling, 2026-12-22):
+  - The root helper signs and does nothing else: no command execution, no Homebrew mutation.
+  - Approved admin scripts run as root by default, or as the signed-in user when the admin chooses that.
+    A separate root job runs them. It verifies the server's signed work itself, takes no command from a
+    local user and trusts nothing that the `brewmdm` account can write.
+  - Homebrew never runs as root and has no blanket sudo rule. Its remote operations go through the
+    containment coordinator, on the service account.
+  - The root job is not built yet. Until it ships, scripts still run as the service account through the
+    containment coordinator, and `README.md` and `SECURITY.md` do not change. Add no other path to root
+    and no other mach service. The existing `.apply` job and install lifecycle are unaffected.
 - **Never attempt Secure Enclave. No fallback path, no OS-version branch.** The service account has
   no unlockable keybag in a non-login session; a `Done` task describing an SE design is history.
 - launchd labels under the variant prefix (`uk.brewmdm` test, `app.brewmdm` production):

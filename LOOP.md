@@ -50,7 +50,8 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   the committed bytes. Diff `Package.resolved` against `git show HEAD:Package.resolved`.
 - **A rarely dispatched workflow rots silently.** After any dependency-path change, dispatch the manual
   workflows too, or move the resolution into the shared script.
-- **The root helper signs and does nothing else.** No command execution, no Homebrew mutation.
+- **The root helper signs and does nothing else.** No command execution, no Homebrew mutation. Admin scripts
+  will run through a separate root job that is not built yet: `AGENTS.md` "Privilege boundaries" has the ruling.
 - **Never attempt Secure Enclave, with no fallback path and no OS-version branch.** The fallback is
   banned too.
 - **Read-only remote commands run in the daemon's non-root `brewmdm` context,** never the privileged
