@@ -96,13 +96,10 @@ enrolment commitment as usual, and the agent verifies no signed server response
 before the claim. The daemon keeps no enrolment state on disk until the Mac is
 bound. The daemon repeats a claim, proof or completion that got no clear answer,
 a bounded number of times. The server answers a repeated claim with the one it
-already made. Some server versions do so only for the same device name and
-refuse the token under another. If the Mac is renamed, the daemon therefore
-keeps the name of the earlier claim until that claim must have lapsed. That is
-one claim lifetime after the last try, because an answer that was lost does not
-show whether the server made a claim. After that it claims with the current
-name. The server also accepts the same proof again for a token claim. Only the
-server's own refusal message counts as a refusal of the token. After a refusal,
+already made. It does so under a new device name too, so if the Mac is renamed
+the next claim uses the current name. The server also accepts the same proof
+again for a token claim. Only the server's own refusal message counts as a
+refusal of the token. After a refusal,
 or when the retries run out, the daemon falls back to a new interactive claim,
 never to an approved session. When the retries run out, the daemon keeps the
 claim in memory and goes on with it before the next interactive claim, unless an

@@ -233,37 +233,8 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await custodian.hasActiveSession())
     }
 
-    // A lost answer may hide a claim, so each unanswered claim counts from its last try.
-    @Test("a renamed Mac claims under its new name once no claim under the first name can be pending")
-    func renamedMacClaimsAnewAfterTheLapse() async throws {
-        let interactive = try PendingEnrollmentFixture(
-            locatorCode: "12HJKMNP", completionResults: .init(repeating: .failure(EnrollmentTransportError.terminal), count: 3)
-        )
-        let managed = try PendingEnrollmentFixture(locatorCode: "01HJKMNP", completionResults: [.success(try issuedResult())])
-        let fallbacks = { @Sendable (events: [String]) in events.count(where: { $0 == "interactive" }) }
-        let starter = ManagedStarterFixture(managed: managed, interactive: interactive, claimFailure: { events in
-            fallbacks(events) < 3 ? .retryable(.preapproval) : nil
-        })
-        let lifetime = DeviceAuthenticationV2Limits.preauthorizationReservationLifetimeSeconds
-        // When each round of five tries runs: at the start, as the first claim lapses, soon
-        // after that round, and just past a whole lifetime with no try.
-        let rounds = [0, lifetime, lifetime + 200, 2 * lifetime + 201]
-        let start = ContinuousClock.now
-        let custodian = try renamedMac(starter, monotonicNow: {
-            start + .seconds(rounds[starter.events.withLock { fallbacks($0) }])
-        })
-
-        try await custodian.establishSession()
-
-        #expect(starter.claimedNames.withLock { $0 } == [String](repeating: "Build Mac", count: 15) + ["Renamed Mac"])
-        #expect(await custodian.hasActiveSession())
-    }
-
     /// A Mac whose name changes after its first claim.
-    private func renamedMac(
-        _ starter: ManagedStarterFixture,
-        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
-    ) throws -> BrewMDMEnrollmentCustodian {
+    private func renamedMac(_ starter: ManagedStarterFixture) throws -> BrewMDMEnrollmentCustodian {
         let origin = try configuration().origin
         let named = { (name: String) in
             BrewMDMEnrollmentConfiguration(
@@ -278,7 +249,7 @@ struct BrewMDMEnrollmentCustodianTests {
             enrollmentStarter: starter, preauthorisationConsumer: starter,
             bindingStore: BindingStoreFixture(),
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
-            statusUpdater: StatusUpdaterFixture(), sleep: { _ in }, monotonicNow: monotonicNow
+            statusUpdater: StatusUpdaterFixture(), sleep: { _ in }
         )
     }
 
