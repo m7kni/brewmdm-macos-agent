@@ -74,7 +74,7 @@ struct DaemonStartupRecoveryTests {
 
   @Test("a policy refresh that fails does not hold back the daemon runtime")
   func policyFaultReachesRuntimeStartup() {
-    #expect(DaemonRuntimeSurfaceStartup(.notConverging) != .retry)
+    #expect(DaemonRuntimeSurfaceStartup(.notConverging) == .startAwaitingPolicy)
     #expect(DaemonRuntimeSurfaceStartup(.cancelled) == .retry)
   }
 

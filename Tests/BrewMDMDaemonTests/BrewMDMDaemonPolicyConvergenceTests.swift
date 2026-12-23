@@ -156,8 +156,12 @@ struct BrewMDMDaemonPolicyConvergenceTests {
             statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
             #expect(statusStore.daemonStatus().blockingReason == reason)
 
-            statusStore.recordPolicyRefresh(failure: .unavailable)
-            #expect(statusStore.daemonStatus().blockingReason == reason)
+            // No answer, and an answer that was refused, both leave the fault standing.
+            for failure in [PolicyRefreshError.unavailable, .responseRejected] {
+                statusStore.recordPolicyRefresh(failure: failure)
+                #expect(statusStore.daemonStatus().state == .enrolledNotConverging)
+                #expect(statusStore.daemonStatus().blockingReason == reason)
+            }
             statusStore.recordPolicyRefresh(failure: answer)
             #expect(statusStore.daemonStatus().state == .enrolled)
             #expect(statusStore.daemonStatus().blockingReason == nil)
