@@ -96,7 +96,10 @@ The exact transport and state contract is
 verified-state boundary. Bootstrap requires package-scoped enrollment authority
 that current runtime targets cannot construct. The sole atomic record is either
 trust-only or a last-known-good policy; corrupt state is never equivalent to
-absence and never permits repinning.
+absence and never permits repinning. A completed new enrolment resets trust: the
+bootstrap verified against it replaces the stored root and policy, with the same
+instance or another. For an enrolled device only a signed root transition can
+change the root.
 
 A root transition can pin epoch N+1 while retaining an N-signed policy only for
 offline evaluation. From that transition onward an N-only bundle cannot update
