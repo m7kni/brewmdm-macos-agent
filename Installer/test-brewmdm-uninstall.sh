@@ -499,9 +499,9 @@ unset BREWMDM_TEST_PRINT_FAILURE BREWMDM_TEST_PRINT_STATUS
 reset_services
 make_assets
 mounted="$temporary_root/db/brewmdm-scripts/runs/one/tmp/volume"
-/bin/mkdir -p "$mounted"
+/bin/mkdir -p "$mounted" "$temporary_root/db/brewmdm-scripts/records"
 printf 'kept\n' > "$mounted/file"
-: > "$temporary_root/db/brewmdm-scripts/history.v1.json"
+: > "$temporary_root/db/brewmdm-scripts/records/history.v1.json"
 set +e
 BREWMDM_TEST_MOUNT="$mounted" run_uninstaller "$uninstaller" 0 2> "$temporary_root/mount-report"
 mount_status=$?
@@ -509,7 +509,7 @@ set -e
 unset BREWMDM_TEST_MOUNT
 [ "$mount_status" -eq 74 ] || { echo "an uninstall with a mounted volume exited $mount_status" >&2; exit 1; }
 [ "$(cat "$mounted/file" 2>/dev/null)" = kept ] || { echo 'the uninstall emptied a mounted volume' >&2; exit 1; }
-[ ! -e "$temporary_root/db/brewmdm-scripts/history.v1.json" ] || { echo 'the script records were left behind' >&2; exit 1; }
+[ ! -e "$temporary_root/db/brewmdm-scripts/records/history.v1.json" ] || { echo 'the script records were left behind' >&2; exit 1; }
 mapped_for shell file > "$temporary_root/mount-files"
 while IFS= read -r mapped; do
   [ ! -e "$mapped" ] || { echo "a mounted volume stopped the removal of $mapped" >&2; exit 1; }

@@ -26,6 +26,7 @@ enum ScriptRunnerPaths {
     static let history = ScriptRunnerFileName(name: historyFileName, temporaryName: historyTemporaryFileName)
     static let status = ScriptRunnerFileName(name: statusFileName, temporaryName: statusTemporaryFileName)
 
+    static let recordsDirectory = "records"
     static let resultsDirectory = "results"
     static let runsDirectory = "runs"
 }

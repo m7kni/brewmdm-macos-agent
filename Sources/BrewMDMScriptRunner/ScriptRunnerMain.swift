@@ -42,7 +42,7 @@ enum ScriptRunnerMain {
                 guard let pass = try ScriptRunnerPass.begin(configuration, waitingAtMost: nil) else {
                     return EX_SOFTWARE
                 }
-                try pass.resetTrust()
+                print(try pass.resetTrust().message)
             case let words where words.count == 3 && words[0] == ScriptRunnerUserMode.argument:
                 return ScriptRunnerUserMode(configuration: configuration).run(runId: words[1], userID: words[2])
             default:
@@ -51,6 +51,9 @@ enum ScriptRunnerMain {
             return EXIT_SUCCESS
         } catch {
             logger.error("pass-failed")
+            if arguments == ["reset-trust"] {
+                FileHandle.standardError.write(Data("The reset did not finish. Run it again.\n".utf8))
+            }
             return EX_SOFTWARE
         }
     }

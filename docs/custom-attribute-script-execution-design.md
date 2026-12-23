@@ -55,13 +55,16 @@ above describes the whole runtime.
 - It closes the ways by which a shell loads other code before the script or on its behalf. The
   environment is a fixed list plus the script's own data, whose names cannot be `FPATH`, `ZDOTDIR`,
   `BASH_ENV`, `ENV`, `SHELLOPTS` or an exported function. No start-up file runs except the agent's
-  own `/etc/zshenv`. zsh looks for functions only in `/usr/share/zsh`, and so does a zsh that a zsh
-  script starts.
+  own `/etc/zshenv`. zsh looks for functions only in `/usr/share/zsh`, and so does a zsh that any
+  script starts, unless the script changes `FPATH`.
+- Its records are in a directory that only root can open. A second name for one of root's files, such
+  as a hard link, changes nothing. Only the work file, which the `brewmdm` account writes, must have
+  one name.
+- `reset-trust` says what it removed. It works when the history of runs cannot be read, and says
+  that scripts may then run again.
 - The rest is the script author's duty. A root script must not run, source or load anything from a
   place that another account can change, such as `/opt/homebrew`, `/usr/local` or a home folder. That
-  includes a zsh that a bash or Python script starts, which looks for functions in
-  `/usr/local/share/zsh` first: set `FPATH` for it. It also includes every module path that a script
-  adds for Perl, Ruby or another language.
+  includes every module path that a script adds for Perl, Ruby or another language.
 - A script runs as root, or as the person whose session is on the screen when an administrator
   chooses that. The job joins that session, gives root up and checks that it cannot get it back
   before the script starts. Such a script waits while nobody is signed in. If that person signs

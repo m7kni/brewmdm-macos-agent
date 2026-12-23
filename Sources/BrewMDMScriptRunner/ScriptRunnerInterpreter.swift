@@ -10,9 +10,18 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     static let shellStartupFile = "/private/etc/zshenv"
     static let python = "/Library/Developer/CommandLineTools/usr/bin/python3"
 
-    /// The path is set again, because the start-up file ran first. zsh would also look for functions
-    /// in /usr/local/share first, which another account may own. Exported, so that a zsh that the
-    /// script starts does not look there either. With -c, the next argument becomes $0.
+    /// Every script has this in its environment, because a bash or Python script may start a zsh. By
+    /// itself zsh looks for functions in /usr/local/share first, which another account may own.
+    static let zshFunctionPath: String = {
+        let root = "/usr/share/zsh"
+        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).sorted()
+            .map { "\(root)/\($0)/functions" }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        return (["\(root)/site-functions"] + versions).joined(separator: ":")
+    }()
+
+    /// Both paths are set again, because the start-up file ran first. The function path is exported
+    /// for a zsh that the script starts. With -c, the next argument becomes $0.
     private static let zshStart = """
     PATH=/usr/bin:/bin:/usr/sbin:/sbin
     export FPATH=/usr/share/zsh/site-functions:/usr/share/zsh/$ZSH_VERSION/functions

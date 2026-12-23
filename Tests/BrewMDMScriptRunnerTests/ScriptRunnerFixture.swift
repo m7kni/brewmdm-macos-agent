@@ -83,7 +83,7 @@ final class ScriptRunnerFixture: Sendable {
     var stateDirectory: String { path + "/state" }
 
     /// Where the job keeps a record of its own.
-    func record(_ name: String) -> String { stateDirectory + "/" + name }
+    func record(_ name: String) -> String { stateDirectory + "/records/" + name }
 
     func configuration() -> ScriptRunnerConfiguration {
         ScriptRunnerConfiguration(

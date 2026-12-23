@@ -67,7 +67,7 @@ struct ScriptRunnerIntakeReader: Sendable {
         do {
             guard let data = try ScriptRunnerFile.read(
                 path: configuration.workFile, maximumBytes: Int(ScriptWorkLimitsV1.envelopeBytes),
-                owner: configuration.serviceAccount.userID
+                owner: configuration.serviceAccount.userID, hasOneName: true
             ) else { return intake }
             document = data
         } catch {

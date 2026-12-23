@@ -4,6 +4,27 @@ import Darwin
 import Foundation
 import os
 
+/// What a reset did, for the administrator who asked for it.
+enum ScriptRunnerResetReport: Equatable, Sendable {
+    case noHistory
+    case historyRemoved
+    case unusableHistoryRemoved
+
+    var message: String {
+        switch self {
+        case .noHistory:
+            "Removed the server key. There was no history of script runs."
+        case .historyRemoved:
+            "Removed the server key and the history of script runs. Finished results stay. "
+                + "A script whose result the server does not have may run again."
+        case .unusableHistoryRemoved:
+            "Removed the server key and a history of script runs that could not be used. Finished results stay. "
+                + "This Mac no longer knows what it ran, so scripts may run again. "
+                + "If a script was running when the job last stopped, it may still run and has no result."
+        }
+    }
+}
+
 /// One start of the job, holding its lock. It checks the work, runs what is due, one script at a
 /// time, and reports its own state.
 struct ScriptRunnerPass: Sendable {
@@ -30,7 +51,11 @@ struct ScriptRunnerPass: Sendable {
         )
         return ScriptRunnerPass(
             configuration: configuration,
-            state: ScriptRunnerState(directory: directory, owner: configuration.root),
+            // Closed to everyone else, so nobody can even name what is in it.
+            state: ScriptRunnerState(
+                directory: try directory.child(ScriptRunnerPaths.recordsDirectory, owner: configuration.root, mode: 0o700),
+                owner: configuration.root
+            ),
             results: ScriptRunnerResults(
                 directory: try directory.child(ScriptRunnerPaths.resultsDirectory, owner: resultsOwner, mode: 0o750),
                 owner: resultsOwner
@@ -40,7 +65,7 @@ struct ScriptRunnerPass: Sendable {
         )
     }
 
-    /// Other accounts may pass through it to their own run, and may not list it.
+    /// Other accounts may pass through it to the results or their own run, and may not list it.
     static func stateDirectory(_ configuration: ScriptRunnerConfiguration) throws -> ScriptRunnerDirectory {
         try ScriptRunnerDirectory.opened(path: configuration.stateDirectory, owner: configuration.root, mode: 0o711)
     }
@@ -66,21 +91,38 @@ struct ScriptRunnerPass: Sendable {
     }
 
     /// Forgets the server and everything accepted from it. Finished results stay. The next start
-    /// makes a new record, and a new history whose floor is that moment.
-    func resetTrust() throws {
+    /// makes a new record, and a new history whose floor is that moment. A history that cannot be
+    /// used does not stop this, because then there may be no other way out. The answer says so.
+    func resetTrust() throws -> ScriptRunnerResetReport {
         defer { withExtendedLifetime(lock) {} }
-        try recover()
+        let history = try? loadHistory()
+        try recover(from: history)
         try state.remove(ScriptRunnerPaths.history)
         try state.remove(ScriptRunnerPaths.trust)
+        switch history {
+        case .absent: return .noHistory
+        case .value: return .historyRemoved
+        case .unreadable, .unknownVersion, nil:
+            Self.logger.error("reset-trust: removed a history that could not be used")
+            return .unusableHistoryRemoved
+        }
     }
 
     // MARK: - After a crash
 
     /// Ends what an earlier start left behind and reports it once.
     func recover() throws {
-        if case .value(var history) = try state.load(
+        try recover(from: loadHistory())
+    }
+
+    private func loadHistory() throws -> ScriptRunnerStateReading<ScriptRunnerHistory> {
+        try state.load(
             ScriptRunnerPaths.history, as: ScriptRunnerHistory.self, version: ScriptRunnerHistory.currentVersion
-        ), let active = history.running {
+        )
+    }
+
+    private func recover(from reading: ScriptRunnerStateReading<ScriptRunnerHistory>?) throws {
+        if case .value(var history)? = reading, let active = history.running {
             // With a result on disk the script and all it started had already been ended.
             if try !results.contains(runId: active.identity.runId) {
                 let mayStillBeRunning = endLeftover(active)

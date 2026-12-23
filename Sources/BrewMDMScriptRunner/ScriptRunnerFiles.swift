@@ -20,10 +20,15 @@ struct ScriptRunnerFileName: Equatable, Sendable {
 }
 
 enum ScriptRunnerFile {
-    /// Reads one regular file with one link, once, into memory. Nil when it does not exist.
+    /// Reads one regular file, once, into memory. Nil when it does not exist.
     /// No symbolic link is followed anywhere in the path, and opening never blocks.
+    ///
+    /// `hasOneName` refuses a file with a second hard link. It is only for a file that another
+    /// account writes. Linking a file needs no right to read or change it, so for root's own files
+    /// the count says nothing, and refusing them would let another account stop this job.
     static func read(
-        path: String, maximumBytes: Int, owner: uid_t, group: gid_t? = nil, mode: mode_t? = nil
+        path: String, maximumBytes: Int, owner: uid_t, group: gid_t? = nil, mode: mode_t? = nil,
+        hasOneName: Bool = false
     ) throws -> Data? {
         let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
         let failure = errno
@@ -32,17 +37,19 @@ enum ScriptRunnerFile {
             throw ScriptRunnerFileError.unsafe
         }
         defer { _ = Darwin.close(descriptor) }
-        return try contents(of: descriptor, maximumBytes: maximumBytes, owner: owner, group: group, mode: mode)
+        return try contents(
+            of: descriptor, maximumBytes: maximumBytes, owner: owner, group: group, mode: mode, hasOneName: hasOneName
+        )
     }
 
     /// The checks are made on the open file, so a name that changes afterwards has no effect.
     static func contents(
-        of descriptor: Int32, maximumBytes: Int, owner: uid_t, group: gid_t?, mode: mode_t?
+        of descriptor: Int32, maximumBytes: Int, owner: uid_t, group: gid_t?, mode: mode_t?, hasOneName: Bool = false
     ) throws -> Data {
         var status = stat()
         guard Darwin.fstat(descriptor, &status) == 0 else { throw ScriptRunnerFileError.unavailable }
         guard (status.st_mode & S_IFMT) == S_IFREG,
-              status.st_nlink == 1,
+              !hasOneName || status.st_nlink == 1,
               status.st_uid == owner,
               group.map({ status.st_gid == $0 }) ?? true,
               mode.map({ (status.st_mode & 0o7777) == $0 }) ?? true,

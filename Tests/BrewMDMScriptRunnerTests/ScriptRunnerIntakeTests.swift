@@ -285,8 +285,9 @@ struct ScriptRunnerIntakeTests {
             return try #require(attributes[.posixPermissions] as? NSNumber).intValue
         }
         #expect(try mode("") == 0o711)
-        #expect(try mode("/trust.v1.json") == 0o600)
-        #expect(try mode("/history.v1.json") == 0o600)
+        #expect(try mode("/records") == 0o700)
+        #expect(try mode("/records/trust.v1.json") == 0o600)
+        #expect(try mode("/records/history.v1.json") == 0o600)
         #expect(try mode("/results") == 0o750)
         #expect(try mode("/results/status.v1.json") == 0o640)
     }

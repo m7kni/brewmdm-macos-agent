@@ -111,6 +111,7 @@ struct ScriptRunnerRun {
         var environment = Dictionary(entry.parameters.map { ($0.name, $0.value) }) { first, _ in first }
         environment.merge([
             "BREWMDM_SCRIPT_RUN": identity.runId,
+            "FPATH": ScriptRunnerInterpreter.zshFunctionPath,
             "HOME": user?.home ?? "/var/root",
             "LANG": "en_US.UTF-8",
             "LOGNAME": user?.name ?? "root",

@@ -351,7 +351,7 @@ struct ScriptRunnerTrustTests {
         let result = mac.stateDirectory + "/results/kept.json"
         try mac.place(Data("{}".utf8), at: result)
 
-        try ScriptRunnerPass.begin(mac.configuration())?.resetTrust()
+        #expect(try ScriptRunnerPass.begin(mac.configuration())?.resetTrust() == .historyRemoved)
         #expect(FileManager.default.fileExists(atPath: result))
         let rebuilt = FixtureServer(epoch: old.epoch)
         mac.trust(rebuilt)
@@ -371,7 +371,9 @@ struct ScriptRunnerTrustTests {
         let (mac, _) = try await ScriptRunnerFixture.enrolled()
         #expect(chmod(mac.record("history.v1.json"), 0) == 0)
         let pass = try #require(try ScriptRunnerPass.begin(mac.configuration()))
-        try pass.resetTrust()
+        let report = try pass.resetTrust()
+        #expect(report == .unusableHistoryRemoved)
+        #expect(report.message.contains("could not be used"))
         for name in ["history.v1.json", "trust.v1.json"] {
             #expect(!FileManager.default.fileExists(atPath: mac.record(name)))
         }

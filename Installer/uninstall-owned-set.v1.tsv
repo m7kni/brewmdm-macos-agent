@@ -133,10 +133,10 @@ __BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.agent.production	receipt	payload	shell
 /private/var/db/brewmdm/.script-work-sent.v1.json.tmp	file	store	home
 /private/var/db/brewmdm-scripts	bundle	store	shell
 /private/var/db/brewmdm-scripts/.script-runner.v1.lock	file	store	tree
-/private/var/db/brewmdm-scripts/trust.v1.json	file	store	tree
-/private/var/db/brewmdm-scripts/.trust.v1.json.tmp	file	store	tree
-/private/var/db/brewmdm-scripts/history.v1.json	file	store	tree
-/private/var/db/brewmdm-scripts/.history.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/records/trust.v1.json	file	store	tree
+/private/var/db/brewmdm-scripts/records/.trust.v1.json.tmp	file	store	tree
+/private/var/db/brewmdm-scripts/records/history.v1.json	file	store	tree
+/private/var/db/brewmdm-scripts/records/.history.v1.json.tmp	file	store	tree
 /private/var/db/brewmdm-scripts/results/status.v1.json	file	store	tree
 /private/var/db/brewmdm-scripts/results/.status.v1.json.tmp	file	store	tree
 /private/var/db/brewmdm-scripts/results/.result.v1.json.tmp	file	store	tree
