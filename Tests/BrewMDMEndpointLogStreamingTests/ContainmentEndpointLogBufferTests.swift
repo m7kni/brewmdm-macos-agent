@@ -69,7 +69,7 @@ func containmentTransientFailureUsesNamedRetryBudget() async {
     #expect(ContainmentEndpointLogBuffer.maximumFlushDuration == .milliseconds(250))
 }
 
-@Test("a never-returning durability boundary cannot withhold the containment result")
+@Test("a never-returning durability boundary cannot withhold the containment result", .timeLimit(.minutes(1)))
 func containmentNeverReturningBoundaryIsBoundedAndMarked() async {
     let clock = ContainmentTestClock()
     let recorder = NeverReturningTransactionRecorder()
@@ -98,7 +98,7 @@ func containmentNeverReturningBoundaryIsBoundedAndMarked() async {
     await recorder.release()
 }
 
-@Test("concurrent arrivals stay bounded and are attributed while a flush is slow")
+@Test("concurrent arrivals stay bounded and are attributed while a flush is slow", .timeLimit(.minutes(1)))
 func containmentConcurrentArrivalsAreAttributedAndBounded() async {
     let recorder = SlowTransactionRecorder()
     let observations = LockedContainmentClock([1, 1, 2, 2, 2, 2])
@@ -278,7 +278,7 @@ func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
     #expect(unavailableFallback.markers.count == 1)
 }
 
-@Test("recorder construction is bounded by the original flush deadline")
+@Test("recorder construction is bounded by the original flush deadline", .timeLimit(.minutes(1)))
 func containmentRecorderConstructionSharesFlushDeadline() async {
     let fallback = CapturingFallbackLossMarker()
     let clock = ContainmentTestClock()
@@ -451,7 +451,7 @@ func containmentUnavailableRecorderUsesFallbackMarker() async throws {
     #expect(marker.lastObservedAtUnixNanoseconds == 33)
 }
 
-@Test("timeout before marker admission makes a best-effort structured marker attempt")
+@Test("timeout before marker admission makes a best-effort structured marker attempt", .timeLimit(.minutes(1)))
 func containmentTimeoutBeforeMarkerAdmissionAttemptsFallbackMarker() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(
@@ -511,7 +511,7 @@ func containmentTimeoutBeforeMarkerAdmissionAttemptsFallbackMarker() async throw
     #expect(marker.lastObservedAtUnixNanoseconds == 66)
 }
 
-@Test("slow production durability leaves an attributable range and attempts a best-effort marker")
+@Test("slow production durability leaves an attributable range and attempts a best-effort marker", .timeLimit(.minutes(1)))
 func containmentSlowProductionBoundaryLeavesDetectableGap() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(
@@ -825,7 +825,7 @@ func containmentCutoffSelectsAgainstConcurrentOverflowAtomically() async {
     #expect(!skippedSelectedWindow)
 }
 
-@Test("a selected loss window is detached before later overflow can change its interval")
+@Test("a selected loss window is detached before later overflow can change its interval", .timeLimit(.minutes(1)))
 func containmentSelectedLossWindowIsImmutable() async throws {
     let recorder = SlowTransactionRecorder()
     let fallback = CapturingFallbackLossMarker()
@@ -861,7 +861,7 @@ func containmentSelectedLossWindowIsImmutable() async throws {
     #expect(marker.lastObservedAtUnixNanoseconds == 4)
 }
 
-@Test("in-flight overflow is attributed before a one-shot flush returns")
+@Test("in-flight overflow is attributed before a one-shot flush returns", .timeLimit(.minutes(1)))
 func containmentInFlightOverflowIsAttributedBeforeReturn() async throws {
     let recorder = SlowTransactionRecorder()
     let fallback = CapturingFallbackLossMarker()

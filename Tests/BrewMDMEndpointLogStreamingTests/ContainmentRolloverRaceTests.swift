@@ -27,19 +27,20 @@ func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn(failRecording
     buffer.record(containmentRaceRecord("overflow-full"))
 
     let recording = AsyncStream<Void>.makeStream()
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         buffer.record(containmentRaceRecord("overflow-next"))
         recording.continuation.finish()
     }
     await fallback.waitUntilInvoked()
+    try Task.checkCancellation()
 
     let started = clock.now
-    let flushing = Task { await buffer.flush() }
-    await flushing.value
+    await buffer.flush()
     #expect(started.duration(to: clock.now) == .zero)
     let operations = await recorder.operations
     fallback.release()
     for await _ in recording.stream {}
+    #expect(!fallback.timedOut)
     let operation = try #require(operations.first)
     #expect(operation.records.map(\.digest) == ["retained"])
     #expect(operation.losses.map(\.count) == [1])
@@ -75,17 +76,25 @@ private actor ContainmentRaceRecorder: EndpointLogStreamRecording {
 private final class BlockingFallbackLossMarker: @unchecked Sendable {
     private let lock = NSLock()
     private let released = DispatchSemaphore(value: 0)
+    private var releaseTimedOut = false
     private var captured: [ContainmentEndpointLogDiscardMarker] = []
     private let invoked = AsyncStream<Void>.makeStream()
 
+    var timedOut: Bool { lock.withLock { releaseTimedOut } }
     var markers: [ContainmentEndpointLogDiscardMarker] { lock.withLock { captured } }
 
     func record(_ marker: ContainmentEndpointLogDiscardMarker) {
-        lock.withLock {
+        // Only the rollover producer on its own thread waits. A flush that
+        // reports another loss must be able to return and release it.
+        let first = lock.withLock {
             captured.append(marker)
-            invoked.continuation.finish()
+            return captured.count == 1
         }
-        released.wait()
+        guard first else { return }
+        invoked.continuation.finish()
+        if released.wait(timeout: .now() + 30) == .timedOut {
+            lock.withLock { releaseTimedOut = true }
+        }
     }
 
     func waitUntilInvoked() async {
