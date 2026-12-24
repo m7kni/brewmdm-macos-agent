@@ -121,6 +121,9 @@ package actor HomebrewInventoryPublicationPublisher {
     private func drain() async {
         while true {
             guard let request = active else { return }
+            // The server may commit a new snapshot even if its reply is lost.
+            // Only a confirmed publication can suppress a later scan again.
+            lastSuccessfulSignature = nil
             do {
                 let reportedSignature = try await report(request.signature)
                 try recordPublicationSuccess()
