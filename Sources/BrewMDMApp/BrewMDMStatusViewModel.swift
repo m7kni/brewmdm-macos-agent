@@ -58,6 +58,10 @@ struct BrewMDMEnrollmentPresentation: Equatable, Sendable {
   let expiresAt: UInt64
   let locatorRotated: Bool
 
+  func currentCode(at now: Date) -> String? {
+    BrewMDMEnrollmentAccessibility.remaining(expiresAt: expiresAt, now: now) > 0 ? locatorCode : nil
+  }
+
   var verificationURL: URL? { URL(string: verificationURI) }
 }
 
@@ -81,7 +85,8 @@ enum BrewMDMEnrollmentAccessibility {
   }
 
   static func label(code: String, expiresAt: UInt64, now: Date) -> String {
-    "Enrollment code, \(spelledOut(code)), expires in \(countdown(expiresAt: expiresAt, now: now))"
+    guard remaining(expiresAt: expiresAt, now: now) > 0 else { return expiredAnnouncement }
+    return "Enrollment code, \(spelledOut(code)), expires in \(countdown(expiresAt: expiresAt, now: now))"
   }
 
   static func announcement(previousRemaining: UInt64?, remaining: UInt64) -> String? {

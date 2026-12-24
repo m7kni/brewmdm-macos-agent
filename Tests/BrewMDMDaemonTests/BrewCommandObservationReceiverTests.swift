@@ -249,6 +249,7 @@ struct BrewCommandObservationReceiverTests {
       recorder: BrewCommandTelemetryRecorder.userOrigin(directory: FileManager.default.temporaryDirectory),
       status: .available,
       report: { _ in nil },
+      jitter: { _ in 0 },
       sleep: { delay in
         state.record(sleep: delay)
         try await Task.sleep(for: .milliseconds(1))
@@ -279,6 +280,7 @@ struct BrewCommandObservationReceiverTests {
       receive: { buffer in Darwin.recv(input, buffer.baseAddress, buffer.count, MSG_DONTWAIT) })
     let runtime = BrewCommandObservationRuntime(
       makeReceiver: { receiver }, recorder: recorder, status: .available, report: { _ in nil },
+      jitter: { _ in 0 },
       sleep: { delay in
         state.record(sleep: delay)
         try await Task.sleep(for: delay)
@@ -323,6 +325,7 @@ struct BrewCommandObservationReceiverTests {
         state.record(status: status)
         return nil
       },
+      jitter: { _ in 0 },
       sleep: { duration in
         state.record(sleep: duration)
         try await Task.sleep(for: .milliseconds(2))

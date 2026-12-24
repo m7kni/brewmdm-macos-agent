@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -7,6 +8,48 @@ import Testing
 
 @Suite("endpoint update staging composition")
 struct EndpointUpdateStagingCompositionTests {
+    @Test("An interrupted publication resumes at acknowledgement without another package request")
+    func resumesWithoutDownload() async throws {
+        let fixture = try compositionFixture()
+        let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(chown(directory.path, geteuid(), getegid()) == 0)
+        #expect(chmod(directory.path, 0o700) == 0)
+        let manifest = fixture.manifest
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        try store.replace(.init(manifest: manifest, packageData: fixture.packageData))
+        try FileManager.default.moveItem(
+            at: directory.appendingPathComponent("endpoint-update-stage-v1.json"),
+            to: directory.appendingPathComponent(".endpoint-update-stage-v1.json.tmp")
+        )
+        let stager = EndpointUpdateStager(
+            store: store, verifier: CompositionSignatureVerifier(),
+            target: EndpointUpdateTarget(
+                packageIdentifier: manifest.packageIdentifier,
+                developerTeamIdentifier: manifest.developerTeamIdentifier,
+                agentVersion: manifest.compatibility.minimumAgentVersion,
+                macOSVersion: manifest.compatibility.minimumMacOSVersion
+            ),
+            now: { manifest.issuedAt }
+        )
+        let http = CompositionHTTPTransport(resolveBody: try resolveBody(manifest))
+        let package = CompositionPackageTransport(response: packageResponse(fixture: fixture))
+        let receipts = InMemoryEndpointUpdateReceiptStore()
+        let composition = EndpointUpdateStagingComposition(
+            httpTransport: http, packageTransport: package, stager: stager,
+            assessor: CompositionAssessor(expectedData: fixture.packageData), receiptStore: receipts
+        )
+        try await composition.runOnce()
+        #expect(await package.paths().isEmpty)
+        #expect(try receipts.read() == .staged(manifestID: manifest.manifestId))
+        #expect(await http.requests().map(\.path) == [
+            "/agent/v1/endpoint-update/resolve", "/agent/v1/endpoint-update/stages",
+        ])
+    }
+
     @Test("resolves, downloads, assesses, durably stages, and acknowledges without applying")
     func composesThroughStagedReceipt() async throws {
         let fixture = try compositionFixture()

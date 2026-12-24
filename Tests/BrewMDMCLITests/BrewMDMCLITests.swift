@@ -319,6 +319,24 @@ struct BrewMDMCLITests {
         #expect(client.callCount == 1)
     }
 
+    @Test("status never offers an expired code or its verification link")
+    func expiredEnrollmentLocator() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1_785_751_800,
+            locatorRotated: false
+        )
+        let result = await BrewMDMEnrollmentStatusCLI(
+            client: DaemonStatusClientFixture(snapshot),
+            now: { Date(timeIntervalSince1970: 1_785_751_800) }
+        ).run()
+        #expect(result.exitStatus != 0)
+        #expect(result.standardOutput.contains("expired"))
+        #expect(!result.standardOutput.contains("01HJKMNP"))
+        #expect(!result.standardOutput.contains("https://"))
+    }
+
     @Test("enrollment status presents the current locator and warns that restart replaces it")
     func presentsCurrentEnrollmentLocator() async throws {
         let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
@@ -328,13 +346,15 @@ struct BrewMDMCLITests {
             locatorRotated: false
         )
         let result = await BrewMDMEnrollmentStatusCLI(
-            client: DaemonStatusClientFixture(snapshot)
+            client: DaemonStatusClientFixture(snapshot),
+            now: { Date(timeIntervalSince1970: 1_785_751_799) }
         ).run()
 
         #expect(result.exitStatus == 0)
         #expect(result.standardOutput.hasPrefix(variantPrefix))
         #expect(result.standardOutput.contains("Current enrollment code: 01HJKMNP"))
         #expect(result.standardOutput.contains("https://brewmdm.uk/activate-device?code=01HJKMNP"))
+        #expect(result.standardOutput.contains("Expires at: 2026-08-03T10:10:00Z"))
         #expect(result.standardOutput.contains("A daemon restart replaces this code."))
         #expect(result.standardOutput.contains("Do not approve a code shown by an earlier status check."))
     }
@@ -348,7 +368,8 @@ struct BrewMDMCLITests {
             locatorRotated: true
         )
         let result = await BrewMDMEnrollmentStatusCLI(
-            client: DaemonStatusClientFixture(snapshot)
+            client: DaemonStatusClientFixture(snapshot),
+            now: { Date(timeIntervalSince1970: 1_785_751_799) }
         ).run()
 
         #expect(result.standardOutput.contains("Enrollment code rotated."))

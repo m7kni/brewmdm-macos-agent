@@ -2130,11 +2130,26 @@ package struct BrewMDMInstallLifecycle: Sendable {
         let accountReceipt = try BrewMDMServiceAccountLifecycle(system: serviceSystem).ensure()
         if accountReceipt?.ownsWholeAccount == true, !recordedState.createdAccount {
             stageRecorder.record(.stateWrite)
-            try stateStore.write(.init(
-                createdAccount: true,
-                ownership: recordedState.ownership,
-                prefixVolumeUUID: recordedState.prefixVolumeUUID
-            ))
+            do {
+                try stateStore.write(.init(
+                    createdAccount: true,
+                    ownership: recordedState.ownership,
+                    prefixVolumeUUID: recordedState.prefixVolumeUUID
+                ))
+            } catch let operationError {
+                // A failed sync can follow a successful rename. Undo creation
+                // only when the old record still disclaims account ownership.
+                if (try? stateStore.read()) == recordedState {
+                    do {
+                        try rollbackAccount(accountReceipt)
+                    } catch let rollbackError {
+                        throw BrewMDMInstallRollbackFailure(
+                            originatingError: operationError, rollbackError: rollbackError
+                        )
+                    }
+                }
+                throw operationError
+            }
         }
         // Keep a freshly recreated, recorded account in place for retry, as
         // before. Recovery grants no new durable custody; undo only this

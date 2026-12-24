@@ -314,13 +314,16 @@ public struct BrewMDMEnrollmentStatusCLIResult: Equatable, Sendable {
 public struct BrewMDMEnrollmentStatusCLI: Sendable {
     private let client: any BrewMDMDaemonStatusRequesting
 
-    public init(client: any BrewMDMDaemonStatusRequesting) {
+    private let now: @Sendable () -> Date
+
+    public init(client: any BrewMDMDaemonStatusRequesting, now: @escaping @Sendable () -> Date = Date.init) {
         self.client = client
+        self.now = now
     }
 
     public func run() async -> BrewMDMEnrollmentStatusCLIResult {
         do {
-            return Self.present(try await client.status())
+            return Self.present(try await client.status(), now: now())
         } catch {
             return BrewMDMEnrollmentStatusCLIResult(
                 standardOutput: "build variant: \(BrewMDMAgentBuild.variant.rawValue)\nunavailable\n",
@@ -330,7 +333,7 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
     }
 
     private static func present(
-        _ snapshot: BrewMDMDaemonStatusSnapshot
+        _ snapshot: BrewMDMDaemonStatusSnapshot, now: Date
     ) -> BrewMDMEnrollmentStatusCLIResult {
         let variant = "build variant: \(snapshot.buildVariant.rawValue)\n"
         switch snapshot.state {
@@ -375,6 +378,13 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                     exitStatus: EXIT_FAILURE
                 )
             }
+            let expiryDate = Date(timeIntervalSince1970: TimeInterval(expiry))
+            guard expiryDate > now else {
+                return BrewMDMEnrollmentStatusCLIResult(
+                    standardOutput: variant + "Enrollment code expired. Run status again to check for a new code.\n",
+                    exitStatus: EXIT_FAILURE
+                )
+            }
             let rotation = snapshot.locatorRotated
                 ? "Enrollment code rotated. The previous code is invalid.\n"
                 : ""
@@ -382,7 +392,7 @@ public struct BrewMDMEnrollmentStatusCLI: Sendable {
                 standardOutput: variant + rotation
                     + "Current enrollment code: \(code)\n"
                     + "Verification URL: \(uri)\n"
-                    + "Expires at: \(expiry)\n"
+                    + "Expires at: \(expiryDate.formatted(.iso8601))\n"
                     + "A daemon restart replaces this code. "
                     + "Do not approve a code shown by an earlier status check.\n",
                 exitStatus: EXIT_SUCCESS

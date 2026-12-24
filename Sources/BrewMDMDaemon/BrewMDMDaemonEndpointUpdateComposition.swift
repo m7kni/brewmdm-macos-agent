@@ -103,7 +103,7 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                 // silence is. Fail-closed is correct, silent fail-closed is
                 // not -- every rejection used to look exactly like a healthy
                 // endpoint with nothing to do (macos-agent#39).
-                pollAfterSeconds = await logAndReportSwallowedEndpointUpdateFailure(
+                let floor = await logAndReportSwallowedEndpointUpdateFailure(
                     error,
                     logger: logger,
                     pollAfterSeconds: pollAfterSeconds
@@ -123,6 +123,7 @@ package struct BrewMDMDaemonEndpointUpdateComposition: Sendable {
                         )
                     }
                 }
+                pollAfterSeconds = DaemonRetryDelay.seconds(floor)
             }
             do {
                 try await Task.sleep(for: .seconds(Int64(pollAfterSeconds)))

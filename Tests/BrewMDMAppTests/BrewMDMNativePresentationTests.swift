@@ -357,7 +357,7 @@ struct BrewMDMNativePresentationTests {
         == BrewMDMStatusHeroPresentation(
           symbol: "checkmark.shield",
           title: "This Mac is enrolled",
-          detail: "Compliant with every policy that applies to it.",
+          detail: "This Mac met policy at its last check.",
           tone: .accent
         )
     )
@@ -388,7 +388,7 @@ struct BrewMDMNativePresentationTests {
         snapshot: organisational,
         surface: .window
       ).detail
-        == "Enrolled under an organisational authorisation. Compliant with every policy that applies to it."
+        == "Enrolled under an organisational authorisation. This Mac met policy at its last check."
     )
   }
 

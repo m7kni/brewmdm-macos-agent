@@ -97,6 +97,55 @@ public struct HomebrewInventoryCollector: Sendable {
         agentVersion: String,
         catalogueFormulaIdentities: [String]
     ) async throws -> HomebrewInventorySnapshotV2 {
+        let content = try await collectContent(catalogueFormulaIdentities: catalogueFormulaIdentities, reuseInstalledMetadata: false)
+        let versionOutput: HomebrewCommandOutput
+        do {
+            versionOutput = try await runner.run(.version)
+        } catch {
+            throw HomebrewInventoryCollectorError.versionCommandFailed
+        }
+
+        let sourceVersions: HomebrewInventorySourceVersionsV1
+        do {
+            sourceVersions = try HomebrewInventorySourceV2.parseVersions(versionOutput.stdout)
+        } catch {
+            throw HomebrewInventoryCollectorError.invalidVersionOutput
+        }
+
+        let collectedAt = Self.timestamp(await clock.now())
+        do {
+            let snapshot = HomebrewInventorySnapshotV2(
+                collectedAt: collectedAt,
+                agentVersion: agentVersion,
+                endpointUpdateVariant: BrewMDMAgentBuild.variant.endpointUpdateVariant,
+                sourceVersions: sourceVersions,
+                content: content,
+                contentHash: try HomebrewInventoryConformance.contentHash(for: content)
+            )
+            try HomebrewInventoryConformance.verify(snapshot)
+            return snapshot
+        } catch {
+            throw HomebrewInventoryCollectorError.invalidSnapshot
+        }
+    }
+
+    /// A scheduled state read has no inventory report header. Recollect on
+    /// every call, including the authoritative check after acquiring the lease.
+    package func collectForContainment(
+        catalogueFormulaIdentities: [String],
+        greedy: @Sendable () async throws -> HomebrewCommandOutput
+    ) async throws -> (content: HomebrewInventoryContentV2, greedyOutdated: HomebrewInventoryOutdatedProjectionV2) {
+        let content = try await collectContent(catalogueFormulaIdentities: catalogueFormulaIdentities, reuseInstalledMetadata: true)
+        // Homebrew's --greedy adds casks only. The regular projection already
+        // covers every formula, but a cask can have a distinct greedy answer.
+        guard !content.installed.casks.isEmpty else { return (content, content.outdated) }
+        return (content, try Self.decodeGreedyOutdated(try await greedy(), installed: content.installed))
+    }
+
+    private func collectContent(
+        catalogueFormulaIdentities: [String],
+        reuseInstalledMetadata: Bool
+    ) async throws -> HomebrewInventoryContentV2 {
         let formulaReferences = catalogueFormulaIdentities.map {
             HomebrewPackageReferenceV1(kind: .formula, identity: $0)
         }
@@ -113,18 +162,12 @@ public struct HomebrewInventoryCollector: Sendable {
             throw HomebrewInventoryCollectorError.inventoryCommandFailed
         }
 
-        let formulaMetadataOutput: HomebrewCommandOutput?
-        if catalogueFormulaIdentities.isEmpty {
-            formulaMetadataOutput = nil
-        } else {
-            do {
-                formulaMetadataOutput = try await runner.run(
-                    .formulaMetadata(catalogueFormulaIdentities)
-                )
-            } catch {
-                throw HomebrewInventoryCollectorError.formulaMetadataCommandFailed
-            }
-        }
+        let installed = try Self.project { try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout) }
+        let catalogueMetadata = try await metadata(
+            identities: catalogueFormulaIdentities,
+            installed: installed,
+            containmentSource: reuseInstalledMetadata ? inventoryOutput.stdout : nil
+        )
 
         let outdatedOutput: HomebrewCommandOutput
         do {
@@ -133,80 +176,65 @@ public struct HomebrewInventoryCollector: Sendable {
             throw HomebrewInventoryCollectorError.outdatedCommandFailed
         }
 
-        let versionOutput: HomebrewCommandOutput
-        do {
-            versionOutput = try await runner.run(.version)
-        } catch {
-            throw HomebrewInventoryCollectorError.versionCommandFailed
+        let outdated = try Self.project {
+            try HomebrewInventorySourceV2.decodeOutdatedAndProject(outdatedOutput.stdout, installed: installed)
         }
-
-        let installed: HomebrewInventoryContentV1
-        let catalogueMetadata: [HomebrewInventoryCatalogueMetadataEntryV2]
+        let content = HomebrewInventoryContentV2(
+            hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
+            installed: installed,
+            outdated: outdated,
+            catalogueMetadata: catalogueMetadata
+        )
         do {
-            installed = try HomebrewInventorySourceV2.decodeAndProject(inventoryOutput.stdout)
-            if let formulaMetadataOutput {
-                catalogueMetadata = try HomebrewInventorySourceV2.decodeCatalogueMetadata(
-                    formulaMetadataOutput.stdout
-                )
-                guard catalogueMetadata.allSatisfy({ $0.kind == .formula }),
-                      catalogueMetadata.map(\.identity) == catalogueFormulaIdentities
-                else {
-                    throw HomebrewInventoryCollectorError.invalidInventorySource
-                }
-            } else {
-                catalogueMetadata = []
-            }
-        } catch let error as HomebrewInventorySourceError {
-            if case .invalidProjectedContent(let protocolError) = error {
-                throw HomebrewInventoryCollectorError.invalidInventoryProjection(protocolError)
-            }
-            throw HomebrewInventoryCollectorError.invalidInventorySource
-        } catch {
-            throw HomebrewInventoryCollectorError.invalidInventorySource
-        }
-
-        let outdated: HomebrewInventoryOutdatedProjectionV2
-        do {
-            outdated = try HomebrewInventorySourceV2.decodeOutdatedAndProject(
-                outdatedOutput.stdout,
-                installed: installed
-            )
-        } catch let error as HomebrewInventorySourceError {
-            if case .invalidProjectedContent(let protocolError) = error {
-                throw HomebrewInventoryCollectorError.invalidInventoryProjection(protocolError)
-            }
-            throw HomebrewInventoryCollectorError.invalidInventorySource
-        } catch {
-            throw HomebrewInventoryCollectorError.invalidInventorySource
-        }
-
-        let sourceVersions: HomebrewInventorySourceVersionsV1
-        do {
-            sourceVersions = try HomebrewInventorySourceV2.parseVersions(versionOutput.stdout)
-        } catch {
-            throw HomebrewInventoryCollectorError.invalidVersionOutput
-        }
-
-        let collectedAt = Self.timestamp(await clock.now())
-        do {
-            let content = HomebrewInventoryContentV2(
-                hashRevision: HomebrewInventoryProtocolV2.contentHashRevision,
-                installed: installed,
-                outdated: outdated,
-                catalogueMetadata: catalogueMetadata
-            )
-            let snapshot = HomebrewInventorySnapshotV2(
-                collectedAt: collectedAt,
-                agentVersion: agentVersion,
-                endpointUpdateVariant: BrewMDMAgentBuild.variant.endpointUpdateVariant,
-                sourceVersions: sourceVersions,
-                content: content,
-                contentHash: try HomebrewInventoryConformance.contentHash(for: content)
-            )
-            try HomebrewInventoryConformance.verify(snapshot)
-            return snapshot
+            try HomebrewInventoryConformance.validate(content)
         } catch {
             throw HomebrewInventoryCollectorError.invalidSnapshot
+        }
+        return content
+    }
+
+    private func metadata(
+        identities: [String], installed: HomebrewInventoryContentV1, containmentSource: Data?
+    ) async throws -> [HomebrewInventoryCatalogueMetadataEntryV2] {
+        guard !identities.isEmpty else { return [] }
+        let required: [String]
+        if let containmentSource {
+            // The containment projector hashes metadata only for installed entries.
+            // Keep the same default tap as its package reference.
+            let present = Set(installed.formulae.map { "\($0.identity.tap ?? "homebrew/core")/\($0.identity.token)" })
+            required = identities.filter { present.contains($0) }
+            guard !required.isEmpty else { return [] }
+            if let entries = try? HomebrewInventorySourceV2.decodeCatalogueMetadata(containmentSource) {
+                let requested = Set(required)
+                let matches = entries.filter { $0.kind == .formula && requested.contains($0.identity) }
+                if matches.map(\.identity) == required { return matches }
+            }
+        } else {
+            required = identities
+        }
+        let output: HomebrewCommandOutput
+        do {
+            output = try await runner.run(.formulaMetadata(required))
+        } catch {
+            throw HomebrewInventoryCollectorError.formulaMetadataCommandFailed
+        }
+        let entries = try Self.project { try HomebrewInventorySourceV2.decodeCatalogueMetadata(output.stdout) }
+        guard entries.allSatisfy({ $0.kind == .formula }), entries.map(\.identity) == required else {
+            throw HomebrewInventoryCollectorError.invalidInventorySource
+        }
+        return entries
+    }
+
+    private static func project<Value>(_ decode: () throws -> Value) throws -> Value {
+        do {
+            return try decode()
+        } catch let error as HomebrewInventorySourceError {
+            if case .invalidProjectedContent(let protocolError) = error {
+                throw HomebrewInventoryCollectorError.invalidInventoryProjection(protocolError)
+            }
+            throw HomebrewInventoryCollectorError.invalidInventorySource
+        } catch {
+            throw HomebrewInventoryCollectorError.invalidInventorySource
         }
     }
 

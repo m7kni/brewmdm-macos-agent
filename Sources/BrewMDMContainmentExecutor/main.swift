@@ -92,8 +92,14 @@ enum BrewMDMContainmentExecutorMain {
             ),
             current: { try await policySource.enforcementContext() }
         )
+        let commandArguments = Array(CommandLine.arguments.dropFirst())
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector(collectContents: {
             let policy = try await policySource.enforcementContext()
+            if commandArguments.isEmpty {
+                return try await inventory.collectForContainment(catalogueFormulaIdentities: policy.catalogueFormulaIdentities) {
+                    try await processRunner.collectGreedyOutdated()
+                }
+            }
             let content = try await inventory.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
@@ -105,32 +111,11 @@ enum BrewMDMContainmentExecutorMain {
             )
             return (content, greedyOutdated)
         })
-        let reportSink = HomebrewContainmentOneShotReportSink { report in
-            let identity = try await validatedIdentity()
-            let origin = try canonicalOrigin(identity.binding.origin)
-            let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
-                binding: identity.binding,
-                signingKey: identity.signingKey
-            )
-            let response = try await URLSessionAgentHTTPTransport(
-                baseOrigin: origin
-            ).containment(
-                body: try encodeHomebrewContainmentReportTransportV1(report),
-                credential: credential
-            )
-            guard response.statusCode == 200 else {
-                throw ContainmentCompositionError.unavailable
-            }
-            try validateHomebrewContainmentReportReceiptV1(
-                response.body,
-                executionID: report.executionId
-            )
-        }
+        let reportSink = makeReportSink()
         // Scheduled and local runs have no operation the control plane could
         // admit, so a selected customer mirror refuses their formula installs
         // and upgrades (macos-agent #284). The guard reads stored state only.
         let mirrorGuard = HomebrewMirrorLocalGuard(store: DarwinHomebrewMirrorAssignmentStore())
-        let commandArguments = Array(CommandLine.arguments.dropFirst())
         if commandArguments.isEmpty {
             let result = try await HomebrewContainmentScheduledInvocationRunner(
                 policyProvider: scheduledPolicyProvider,
@@ -391,6 +376,30 @@ enum BrewMDMContainmentExecutorMain {
         return try await PolicyTrustManager(store: store).openDefaultEnforcementContext(
             authority: try identity.binding.policyBootstrapAuthority()
         )
+    }
+
+    private static func makeReportSink() -> HomebrewContainmentOneShotReportSink {
+        HomebrewContainmentOneShotReportSink { report in
+            let identity = try await validatedIdentity()
+            let origin = try canonicalOrigin(identity.binding.origin)
+            let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
+                binding: identity.binding,
+                signingKey: identity.signingKey
+            )
+            let response = try await URLSessionAgentHTTPTransport(
+                baseOrigin: origin
+            ).containment(
+                body: try encodeHomebrewContainmentReportTransportV1(report),
+                credential: credential
+            )
+            guard response.statusCode == 200 else {
+                throw ContainmentCompositionError.unavailable
+            }
+            try validateHomebrewContainmentReportReceiptV1(
+                response.body,
+                executionID: report.executionId
+            )
+        }
     }
 
     private static func validatedIdentity() async throws -> ContainmentIdentity {

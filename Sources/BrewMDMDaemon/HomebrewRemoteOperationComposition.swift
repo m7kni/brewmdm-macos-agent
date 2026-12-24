@@ -336,7 +336,11 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 continue
             case .recoveryRetry(let afterSeconds):
                 do {
-                    try await Task.sleep(for: .seconds(Int64(afterSeconds)))
+                    // Respect explicit upgrade deferrals. Only spread the ordinary recovery poll.
+                    let delay = afterSeconds == OperationTransportLimitsV1.recoveryPollSeconds
+                        ? DaemonRetryDelay.seconds(afterSeconds, maximum: OperationTransportLimitsV1.retryMaximumSeconds)
+                        : afterSeconds
+                    try await Task.sleep(for: .seconds(Int64(delay)))
                 } catch {
                     return
                 }

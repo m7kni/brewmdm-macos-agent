@@ -420,7 +420,8 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
             statusUpdater: StatusUpdaterFixture(),
             logger: logger,
-            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: { _ in 0 }
         )
 
         try await custodian.establishSession()
@@ -789,6 +790,41 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(starter.beginCount == 0)
         #expect(minter.callCount == 1)
         #expect(await custodian.hasActiveSession())
+    }
+
+    @Test("Script preparation failure keeps policy work closed but still exchanges independent work",
+          arguments: [true, false])
+    func scriptPreparationFailure(online: Bool) async throws {
+        let fixture = try await ScriptBootstrapFixture(origin: "https://script-cycle.example.invalid")
+        let port = try await fixture.makeTransport()
+        let ack = try await fixture.custodian.reconcileScriptReplayBootstrap(using: port)
+        let ledger = try fixture.ledger(expected: ack.publicationID)
+        let policy = try await ScriptConvergenceFixture(directory: fixture.directory.directory.path, binding: fixture.enrolled)
+        var scripts = policy.cycle(
+            custodian: fixture.custodian, disk: fixture.directory.store, keys: KeyProviderFixture(fixture.signingKey)
+        )
+        let events = Mutex<[String]>([])
+        scripts.makeTransport = { _ in
+            events.withLock { $0.append("prepare") }
+            throw URLError(.notConnectedToInternet)
+        }
+        let convergence = HomebrewRemotePolicyConvergenceRefresher(
+            refreshOnline: { credential in
+                events.withLock { $0.append(credential == nil ? "ordinary" : "script") }
+                guard online else { throw URLError(.cannotConnectToHost) }
+                return (.idempotent, policy.response)
+            },
+            policyProvider: policy, scripts: scripts, upgradeSafetyDrainer: NoUpgradeSafetyDrainer(),
+            logger: BrewMDMDiscardingEndpointLogger(),
+            scriptWork: {
+                events.withLock { $0.append("exchange") }
+                return true
+            }
+        )
+        await convergence.refresh()
+        #expect(events.withLock { $0 } == ["prepare", "ordinary", "exchange"])
+        #expect(try ledger.records().isEmpty)
+        #expect(try ledger.pendingResult() == nil)
     }
 
     @Test("production convergence admits a signed assignment and retries only the recorded non-root refusal")

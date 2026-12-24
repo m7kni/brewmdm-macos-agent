@@ -7,6 +7,67 @@ import Testing
 
 @Suite("Endpoint update staging")
 struct EndpointUpdateStagerTests {
+    @Test("An unfinished package write and the read-only reader cannot promote a pending manifest")
+    func recoveryRequiresPublishedPackage() throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        let writer = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let reader = DarwinEndpointUpdateRootStagedPackageReader(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let staged = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        try writer.replace(staged)
+        let published = directory.path + "/endpoint-update-stage-v1.json"
+        let pending = directory.path + "/.endpoint-update-stage-v1.json.tmp"
+        let partial = directory.path + "/.endpoint-update-stage-v1.pkg.tmp"
+        #expect(rename(published, pending) == 0)
+        try Data([1]).write(to: URL(fileURLWithPath: partial))
+        #expect(try writer.read() == nil)
+        #expect(unlink(partial) == 0)
+        #expect(try reader.read() == nil)
+        #expect(FileManager.default.fileExists(atPath: pending))
+        try Data([1]).write(to: URL(fileURLWithPath: directory.path + "/endpoint-update-stage-v1.pkg"))
+        #expect(throws: EndpointUpdateStoreError.persistence) { try writer.read() }
+        #expect(!FileManager.default.fileExists(atPath: published))
+    }
+
+    @Test("Restart finishes an interrupted manifest rename without downloading the package again",
+          arguments: ["absent", "previous", "same bytes"])
+    func recoverManifestRename(previous: String) throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        func store() -> DarwinEndpointUpdateStore {
+            DarwinEndpointUpdateStore(
+                testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+            )
+        }
+        let expected = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        try store().replace(expected)
+        let published = directory.path + "/endpoint-update-stage-v1.json"
+        let pending = directory.path + "/.endpoint-update-stage-v1.json.tmp"
+        #expect(rename(published, pending) == 0)
+        if previous != "absent" {
+            var prior = fixture.rollbackManifest
+            if previous == "previous" {
+                prior.packageSha256 = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(repeating: 0, count: 32))
+            }
+            let bytes = try JSONEncoder().encode(["manifestTransport": JSONEncoder().encode(prior)])
+            try bytes.write(to: URL(fileURLWithPath: published))
+            #expect(chmod(published, 0o600) == 0)
+        }
+
+        let stager = EndpointUpdateStager(
+            store: store(), verifier: FixtureSignatureVerifier(), target: fixture.target, now: { fixture.manifest.issuedAt }
+        )
+        #expect(try stager.staged() == expected)
+        #expect(!FileManager.default.fileExists(atPath: pending))
+        #expect(try store().read() == expected)
+        try store().clear()
+        #expect(try store().read() == nil)
+    }
+
     @Test("A full disk during the manifest write leaves the previous update readable")
     func failedManifestWrite() throws {
         let directory = try TestDirectory()

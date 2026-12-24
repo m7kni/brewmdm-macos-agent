@@ -120,14 +120,17 @@ struct DaemonStartupRecovery: Sendable {
   typealias Sleep = @Sendable (Duration) async throws -> Void
 
   let retryDelay: Duration
+  private let random: @Sendable () -> Double
   private let sleep: Sleep
 
   init(
     retryDelay: Duration = .seconds(30),
+    random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
     sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
   ) {
     precondition(retryDelay > .zero)
     self.retryDelay = retryDelay
+    self.random = random
     self.sleep = sleep
   }
 
@@ -146,7 +149,7 @@ struct DaemonStartupRecovery: Sendable {
       } catch is any RuntimeStartupHealthPreservingError {
         await beforeRetry()
         do {
-          try await sleep(retryDelay)
+          try await sleep(retryDelay * (1 + random() / 4))
         } catch {
           return nil
         }
@@ -154,7 +157,7 @@ struct DaemonStartupRecovery: Sendable {
         await updateHealth(.runtimeNotStarted)
         await beforeRetry()
         do {
-          try await sleep(retryDelay)
+          try await sleep(retryDelay * (1 + random() / 4))
         } catch {
           return nil
         }
@@ -829,7 +832,8 @@ private func endpointLogReportingOrigin(
       case .terminal:
         throw error
       case .retryable(let retryAfter):
-        let delay = max(retrySeconds, retryAfter?.delaySeconds ?? 0)
+        let delay = DaemonRetryDelay.seconds(
+          retrySeconds, maximum: UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds), minimum: retryAfter?.delaySeconds ?? 0)
         let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
         retrySeconds = min(
           doubled.overflow ? .max : doubled.partialValue,
@@ -910,11 +914,13 @@ private func runAppObservationReporting(
         switch summary.disposition {
         case .completed where summary.scopesFetched > 0:
           delay = .seconds(120)
-        case .completed, .routeUnavailable, .notEnrolled, .generationChanged, .unavailable:
+        case .completed:
           delay = .seconds(300)
+        case .routeUnavailable, .notEnrolled, .generationChanged, .unavailable:
+          delay = .seconds(DaemonRetryDelay.seconds(300))
         }
       } else {
-        delay = .seconds(300)
+        delay = .seconds(DaemonRetryDelay.seconds(300))
       }
     } catch is CancellationError {
       return
@@ -925,7 +931,7 @@ private func runAppObservationReporting(
         await reporter.reset()
       }
       activeOrigin = nil
-      delay = .seconds(300)
+      delay = .seconds(DaemonRetryDelay.seconds(300))
     }
     do {
       try await Task.sleep(for: delay)

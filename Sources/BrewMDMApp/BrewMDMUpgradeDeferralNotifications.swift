@@ -55,6 +55,7 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
       // The end timestamp is stable across repeated observations and replacement offers.
       if deferral.state == .notificationGrace,
         let graceEndsAt = deferral.notificationGraceEndsAt,
+        graceEndsAt > nowSeconds, level < .deadlineReached,
         notifiedGraceEndsAt[id] != graceEndsAt
       {
         notifiedGraceEndsAt[id] = graceEndsAt
@@ -98,34 +99,23 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
   ) -> BrewMDMCompanionNotification {
     let packageLabel = "\(deferral.targetIdentity) (\(deferral.targetVersion))"
     let title: String
-    let body: String
     switch level {
     case .initial:
       return initialNotification(for: deferral, urgency: level.urgency, now: now)
     case .oneDay:
       title = "Upgrade due within 24 hours"
-      body = "\(packageLabel) is still waiting. Close the running app before the deadline."
     case .fourHours:
       title = "Upgrade due within 4 hours"
-      body = "\(packageLabel) must be applied within 4 hours. Close the running app to upgrade now."
     case .oneHour:
       title = "Upgrade due within 1 hour"
-      body = "\(packageLabel) will be applied at the next opportunity in less than 1 hour."
     case .fifteenMinutes:
-      title = "Upgrade due in 15 minutes"
-      body = "Save your work. \(packageLabel) will be applied automatically once the deadline passes."
+      title = "Upgrade due within 15 minutes"
     case .deadlineReached:
-      if deferral.state == .deadlineBlockedDetectionUnavailable {
-        title = "Upgrade deadline reached"
-        body = "\(packageLabel) passed its deadline and is waiting for the app check to succeed."
-      } else {
-        title = "Upgrade applying after deadline"
-        body = "The deadline for \(packageLabel) has passed. BrewMDM will apply it at the next opportunity."
-      }
+      title = "Upgrade deadline reached"
     case .deadlineStarted:
       title = "Upgrade started after deadline"
-      body = "\(packageLabel) started after its deadline passed."
     }
+    let body = "\(guidance(for: deferral)) \(packageLabel)"
     return BrewMDMCompanionNotification(
       category: .operations,
       title: title,
@@ -139,10 +129,11 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
     urgency: BrewMDMNotificationUrgency,
     now: Date
   ) -> BrewMDMCompanionNotification {
-    let title = deferral.state == .notificationGrace
-      ? "Upgrade notice: \(deferral.targetIdentity)"
-      : "Upgrade deferred: \(deferral.targetIdentity)"
-    var body = "\(deferral.targetIdentity) (\(deferral.targetVersion)): \(initialReason(for: deferral))"
+    let inGrace = deferral.state == .notificationGrace
+      && deferral.notificationGraceEndsAt.map { TimeInterval($0) > now.timeIntervalSince1970 } == true
+    let title = inGrace ? "Upgrade notice: \(deferral.targetIdentity)" : "Upgrade deferred: \(deferral.targetIdentity)"
+    let prefix = inGrace ? "The notice period has begun. " : ""
+    var body = "\(prefix)\(guidance(for: deferral)) \(deferral.targetIdentity) (\(deferral.targetVersion))."
     if let deadlineAt = deferral.deadlineAt {
       let countdown = BrewMDMNativePresentation.upgradeDeferralCountdown(deadlineAt: deadlineAt, now: now)
       body += " Deadline in \(countdown)."
@@ -150,22 +141,18 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
     return BrewMDMCompanionNotification(category: .operations, title: title, body: body, urgency: urgency)
   }
 
-  private static func initialReason(
-    for deferral: BrewMDMDaemonUpgradeDeferralSummary
-  ) -> String {
+  private static func guidance(for deferral: BrewMDMDaemonUpgradeDeferralSummary) -> String {
     switch deferral.state {
-    case .deferredBlockingProcess:
-      return "waiting for a running app to close."
+    case .deferredBlockingProcess, .notificationGrace:
+      "Save your work and quit the app if you have it open."
     case .deferredQuietHours:
-      return "deferred during quiet hours."
-    case .notificationGrace:
-      return "applying after a 15-minute notice period unless you close the app sooner."
+      "The upgrade is waiting for quiet hours to end."
     case .detectionUnavailable, .deadlineBlockedDetectionUnavailable:
-      return "waiting until running apps can be checked."
+      "BrewMDM needs to check for running apps. If this continues, contact your administrator."
     case .deadlineForced:
-      return "deadline passed; applying at the next opportunity."
+      "Save your work. The upgrade can start even if the app is open."
     case .deadlineStarted:
-      return "started after the deadline passed."
+      "The upgrade has started."
     }
   }
 }
@@ -207,9 +194,10 @@ extension BrewMDMNativePresentation {
       symbol = "moon.zzz"
       detailParts.append("Deferred until quiet hours end.")
     case .notificationGrace:
-      stateTitle = "Notice period"
+      let ended = deferral.notificationGraceEndsAt.map { $0 <= nowSeconds } == true
+      stateTitle = ended ? "Notice period ended" : "Notice period"
       symbol = "bell.badge"
-      detailParts.append("Applying after the 15-minute notice period.")
+      detailParts.append("Save your work and quit the app if you have it open.")
     case .detectionUnavailable:
       stateTitle = "Check unavailable"
       symbol = "exclamationmark.triangle"
@@ -219,9 +207,9 @@ extension BrewMDMNativePresentation {
       symbol = "exclamationmark.triangle"
       detailParts.append("Deadline passed; waiting for the running-app check to succeed.")
     case .deadlineForced:
-      stateTitle = "Applying after deadline"
+      stateTitle = "Deadline passed"
       symbol = "clock.badge.exclamationmark"
-      detailParts.append("Deadline passed. Applying at the next opportunity.")
+      detailParts.append("Save your work. The upgrade can start even if the app is open.")
     case .deadlineStarted:
       stateTitle = "Started after deadline"
       symbol = "clock.arrow.circlepath"
@@ -260,10 +248,11 @@ extension BrewMDMNativePresentation {
     let remaining = deadlineAt - nowSeconds
     let days = remaining / 86_400
     let hours = (remaining % 86_400) / 3_600
-    let minutes = max(1, (remaining % 3_600) / 60)
+    let minutes = (remaining % 3_600) / 60
     if days > 0 { return "\(days)d \(hours)h" }
+    if hours > 0 && minutes == 0 { return "\(hours)h" }
     if hours > 0 { return "\(hours)h \(minutes)m" }
-    return "\(minutes)m"
+    return minutes == 0 ? "less than a minute" : "\(minutes)m"
   }
 
   private static func toneForDeferral(

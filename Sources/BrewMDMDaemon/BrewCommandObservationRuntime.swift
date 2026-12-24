@@ -228,6 +228,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
   private let statusProvider: StatusProvider
   private let report: Reporter
   private let sleep: Sleeper
+  private let jitter: @Sendable (UInt64) -> UInt64
   private let reportRuntimeSurfaceDecline: RuntimeSurfaceDeclineReporter
 
   package convenience init(
@@ -235,6 +236,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
     recorder: BrewCommandTelemetryRecorder,
     status: BrewCommandUserOriginStatus,
     report: @escaping Reporter,
+    jitter: @escaping @Sendable (UInt64) -> UInt64 = { UInt64.random(in: 0 ... $0) },
     sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
     reportRuntimeSurfaceDecline: @escaping RuntimeSurfaceDeclineReporter = { _ in }
   ) {
@@ -243,6 +245,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
       recorder: recorder,
       statusProvider: { status },
       report: report,
+      jitter: jitter,
       sleep: sleep,
       reportRuntimeSurfaceDecline: reportRuntimeSurfaceDecline
     )
@@ -253,6 +256,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
     recorder: BrewCommandTelemetryRecorder,
     statusProvider: @escaping StatusProvider,
     report: @escaping Reporter,
+    jitter: @escaping @Sendable (UInt64) -> UInt64 = { UInt64.random(in: 0 ... $0) },
     sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
     reportRuntimeSurfaceDecline: @escaping RuntimeSurfaceDeclineReporter = { _ in }
   ) {
@@ -260,6 +264,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
     self.recorder = recorder
     self.statusProvider = statusProvider
     self.report = report
+    self.jitter = jitter
     self.sleep = sleep
     self.reportRuntimeSurfaceDecline = reportRuntimeSurfaceDecline
   }
@@ -278,7 +283,7 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
           await receivers.drainAndRecord(maximumDatagrams: 64, recorder: recorder)
         }
       }
-      group.addTask { [receivers, recorder, report, sleep, statusProvider, reportRuntimeSurfaceDecline] in
+      group.addTask { [receivers, recorder, report, sleep, jitter, statusProvider, reportRuntimeSurfaceDecline] in
         var ownerDisabled = false
         var lastStatus = initialStatus
         while !Task.isCancelled {
@@ -299,7 +304,8 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
           } else {
             status = observedStatus
           }
-          switch try? await report(status) {
+          let result = try? await report(status)
+          switch result {
           case .ownerDisabled:
             ownerDisabled = true
             await receivers.closeAndPurge(recorder: recorder)
@@ -311,7 +317,8 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
           case nil:
             break
           }
-          try? await sleep(.seconds(300))
+          let delay = result == nil ? DaemonRetryDelay.seconds(300, draw: jitter) : 300
+          try? await sleep(.seconds(delay))
         }
       }
       await group.next()

@@ -1,12 +1,36 @@
 import BrewMDMDaemon
 import Foundation
-import Testing
 import Synchronization
+import Testing
 
 @testable import BrewMDMDaemonExecutable
 
 @Suite("Daemon startup recovery", .serialized)
 struct DaemonStartupRecoveryTests {
+  @Test("Retry draws respect protocol ceilings and server floors at both ends of the window")
+  func retryWindows() {
+    #expect(DaemonRetryDelay.seconds(5, maximum: 10, draw: { $0 }) == 6)
+    #expect(DaemonRetryDelay.seconds(10, maximum: 10, draw: { $0 }) == 8)
+    #expect(DaemonRetryDelay.seconds(300, maximum: 300, draw: { $0 }) == 240)
+    #expect(DaemonRetryDelay.seconds(300, maximum: 300, minimum: 290, draw: { $0 }) == 290)
+    #expect(DaemonRetryDelay.seconds(300, maximum: 300, minimum: 600, draw: { $0 }) == 600)
+    #expect(DaemonRetryDelay.seconds(300, draw: { $0 }) == 375)
+    #expect(DaemonRetryDelay.seconds(600, maximum: 600, draw: { _ in 0 }) == 600)
+    #expect(DaemonRetryDelay.seconds(600, maximum: 600, draw: { $0 }) == 480)
+  }
+
+  @Test("Each startup failure draws a fresh delay, including preserved health failures")
+  func spreadsStartupFailures() async {
+    let probe = StartupRecoveryProbe(outcomes: [.failure, .preservedFailure, .success])
+    let draws = Mutex([0.0, 1.0])
+    let recovery = DaemonStartupRecovery(
+      random: { draws.withLock { $0.removeFirst() } },
+      sleep: { duration in await probe.recordSleep(duration) })
+    let started: Bool? = await recovery.acquire(attempt: { try await probe.attempt() }, updateHealth: { _ in })
+    #expect(started == true)
+    #expect(await probe.sleeps() == [.seconds(30), .milliseconds(37500)])
+  }
+
   @Test("An offline first start still acquires the runtime when the network returns a week later")
   func offlineFirstStart() async {
     let elapsed = Mutex(Duration.zero)
@@ -37,6 +61,7 @@ struct DaemonStartupRecoveryTests {
     let probe = StartupRecoveryProbe(outcomes: [.failure, .success])
     let recovery = DaemonStartupRecovery(
       retryDelay: .seconds(30),
+      random: { 0 },
       sleep: { duration in await probe.recordSleep(duration) }
     )
 
@@ -58,6 +83,7 @@ struct DaemonStartupRecoveryTests {
     let probe = StartupRecoveryProbe(outcomes: [.failure])
     let recovery = DaemonStartupRecovery(
       retryDelay: .seconds(30),
+      random: { 0 },
       sleep: { duration in
         await probe.recordSleep(duration)
         throw CancellationError()
@@ -108,6 +134,7 @@ struct DaemonStartupRecoveryTests {
   func gatedWorkWaitsForPolicy() async {
     let probe = StartupRecoveryProbe(outcomes: [.preservedFailure, .preservedFailure, .success])
     await DaemonPolicyGatedWork(recovery: DaemonStartupRecovery(
+      random: { 0 },
       sleep: { duration in await probe.recordSleep(duration) }
     )).run(
       awaitingPolicy: true,
@@ -126,6 +153,7 @@ struct DaemonStartupRecoveryTests {
   func gatedWorkStaysClosedWhenStopped() async {
     let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])
     await DaemonPolicyGatedWork(recovery: DaemonStartupRecovery(
+      random: { 0 },
       sleep: { _ in throw CancellationError() }
     )).run(
       awaitingPolicy: true,
@@ -153,6 +181,7 @@ struct DaemonStartupRecoveryTests {
   func waitsForConfigurationWithoutFailingClosed() async {
     let probe = StartupRecoveryProbe(outcomes: [.notConfigured, .notConfigured, .success])
     let recovery = DaemonStartupRecovery(
+      random: { 0 },
       sleep: { duration in await probe.recordSleep(duration) }
     )
 
@@ -173,6 +202,7 @@ struct DaemonStartupRecoveryTests {
     let probe = StartupRecoveryProbe(outcomes: [.preservedFailure])
     let recovery = DaemonStartupRecovery(
       retryDelay: .seconds(30),
+      random: { 0 },
       sleep: { duration in
         await probe.recordSleep(duration)
         throw CancellationError()
