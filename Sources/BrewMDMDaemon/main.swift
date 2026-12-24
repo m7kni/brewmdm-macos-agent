@@ -768,11 +768,13 @@ private func runEndpointLogStream(
   custodian: BrewMDMEnrollmentCustodian,
   statusStore: BrewMDMDaemonStatusStore
 ) async {
-  guard let outbox = await constructEndpointLogStream(
-    recorder: recorder,
-    keyProvider: keyProvider,
-    statusStore: statusStore
-  ) else { return }
+  guard let outbox = await acquireEndpointLogStream(construct: {
+    await constructEndpointLogStream(
+      recorder: recorder,
+      keyProvider: keyProvider,
+      statusStore: statusStore
+    )
+  }) else { return }
   let origin: URL
   do {
     origin = try await endpointLogReportingOrigin(custodian)
@@ -795,7 +797,7 @@ private func runEndpointLogStream(
   await composition.run()
 }
 
-func constructEndpointLogStream(
+@Sendable func constructEndpointLogStream(
   recorder: BrewMDMEndpointLogStreamRecorderCell,
   keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider,
   statusStore: BrewMDMDaemonStatusStore

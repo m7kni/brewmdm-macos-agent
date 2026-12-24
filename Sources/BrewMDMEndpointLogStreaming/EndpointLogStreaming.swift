@@ -292,6 +292,12 @@ package actor EndpointLogStreamOutbox {
         var recordSequences: [UInt64]
         var lossSnapshot: [StoredLoss]
         var createdAt: UInt64
+
+        func expired(at now: UInt64) -> Bool {
+            // A clock correction must not extend a failed publication's hold.
+            let distance = now >= createdAt ? now - createdAt : createdAt - now
+            return distance >= UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds)
+        }
     }
 
     private struct AcknowledgedBatch: Codable, Sendable, Equatable {
@@ -790,9 +796,7 @@ package actor EndpointLogStreamOutbox {
     package func pendingBatch(now: UInt64) async throws -> EndpointLogPendingBatch? {
         let preparation = try mutate { state -> BatchPreparation? in
             guard active(state.configuration, now: now) else { return nil }
-            if let signing = state.signing,
-               now >= signing.createdAt,
-               now - signing.createdAt >= UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds) {
+            if state.signing?.expired(at: now) == true {
                 state.signing = nil
             }
             guard state.batch == nil, state.signing == nil else { return nil }

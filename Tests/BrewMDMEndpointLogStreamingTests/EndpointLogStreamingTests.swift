@@ -353,6 +353,32 @@ func expiredSigningReservationIsReplacedSafely() async throws {
     #expect(try await box.retainedRecordCount() == 0)
 }
 
+@Test("a failed batch write before clock correction cannot stall delivery on the corrected clock")
+func clockCorrectionAfterFailedBatchWrite() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let calls = EndpointLogFsyncCalls(failingAt: .max)
+    let key = SuspendingSigningKey()
+    let box = try EndpointLogStreamOutbox(
+        location: directory.appendingPathComponent("outbox.json"),
+        signingKey: key,
+        fsyncCall: { calls.call($0) }
+    )
+    try await box.apply(configuration: enabled(until: 5_000), now: 1)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 3_601)
+    let pending = Task { try await box.pendingBatch(now: 3_601) }
+    await key.waitUntilSigningStarts()
+    // The reservation is durable. Only the write of the signed batch fails.
+    calls.failNext()
+    await key.releaseSigning()
+    await #expect(throws: EndpointLogStreamError.persistence) { _ = try await pending.value }
+
+    let recovered = try #require(await box.pendingBatch(now: 2))
+    #expect(recovered.firstSequence == 1)
+    #expect(recovered.recordCount == 1)
+    #expect(try await box.pendingBatch(now: 3) == recovered)
+}
+
 @Test("an orphaned signing reservation is cleared when the outbox restarts")
 func restartClearsOrphanedSigningReservation() async throws {
     let directory = try temporaryDirectory()

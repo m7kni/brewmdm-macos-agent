@@ -28,6 +28,8 @@ struct DarwinRuntimeSurfaceStatusJournalTests {
     #expect(try await fixture.journal.current() == second)
     #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
 
+    let staleWriter = DarwinRuntimeSurfaceStatusJournal(directory: fixture.directory.path)
+    #expect(try await !staleWriter.replace(first, ifCurrent: first))
     try await fixture.journal.clear(ifCurrent: first)
     #expect(try await fixture.journal.current() == second)
 
@@ -97,7 +99,7 @@ struct DarwinRuntimeSurfaceStatusJournalTests {
   }
 }
 
-private final class RuntimeSurfaceStatusJournalFixture {
+final class RuntimeSurfaceStatusJournalFixture {
   let directory: URL
   let journal: DarwinRuntimeSurfaceStatusJournal
 
@@ -144,5 +146,12 @@ private final class RuntimeSurfaceStatusJournalFixture {
       directory: directory.path,
       synchronizeDirectory: synchronizeDirectory
     )
+  }
+}
+
+private extension DarwinRuntimeSurfaceStatusJournal {
+  func replace(_ value: RuntimeSurfaceStatusV1) throws {
+    let written = try replace(value, ifCurrent: current())
+    try #require(written)
   }
 }

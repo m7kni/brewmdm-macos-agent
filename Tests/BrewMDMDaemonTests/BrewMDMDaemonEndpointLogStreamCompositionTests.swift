@@ -832,6 +832,45 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(await faults.count() == 1)
     }
 
+    @Test("the daemon resumes log delivery when storage recovers after the startup budget")
+    func outboxRecoversAfterStartupBudget() async {
+        let operation = OptionalEndpointLogOperationProbe(failures: 3)
+        let pauses = OptionalEndpointLogSleepProbe()
+        let faults = OptionalEndpointLogFaultProbe()
+        let result: Int? = await acquireEndpointLogStream(construct: {
+            await constructOptionalEndpointLogStream({
+                try await operation.attempt()
+                return 1
+            }, sleep: { _ in }, persistentFailure: { await faults.record() })
+        }, sleep: { delay in
+            await pauses.record(delay)
+            guard await operation.attempts() == 3 else { throw CancellationError() }
+        })
+
+        #expect(result == 1)
+        #expect(await operation.attempts() == 4)
+        #expect(await faults.count() == 1)
+        let delays = await pauses.delays()
+        #expect(delays.count == 1)
+        #expect(delays.allSatisfy { $0 >= .seconds(240) && $0 <= .seconds(300) })
+    }
+
+    @Test("shutdown interrupts the pause between attempts to reopen log storage")
+    func cancelBetweenOutboxAttempts() async {
+        let openings = OptionalEndpointLogFaultProbe()
+        let pauses = OptionalEndpointLogSleepProbe()
+        let result: Int? = await acquireEndpointLogStream(construct: {
+            await openings.record()
+            return nil
+        }, sleep: { delay in
+            await pauses.record(delay)
+            throw CancellationError()
+        })
+        #expect(result == nil)
+        #expect(await openings.count() == 1)
+        #expect(await pauses.delays().count == 1)
+    }
+
     @Test("a suspended construction attempt reaches its wall-clock fault boundary")
     func suspendedConstructionAttemptTimesOut() async {
         let operation = OptionalEndpointLogSuspendedOperationProbe()
