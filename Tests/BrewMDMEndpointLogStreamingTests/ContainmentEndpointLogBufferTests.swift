@@ -241,13 +241,16 @@ func containmentConstructorLockContentionIsRetried() async throws {
 
 @Test("factory persistence failure consumes retries while configured absence does not construct")
 func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
+    // Scheduling the synchronous factory must not spend the test's retry budget.
+    let policy = ContainmentEndpointLogRetryPolicy.testing(maximumAttempts: 2, wallClockBudget: .seconds(1))
+    let started = policy.now()
     let failedFactory = FailingRecorderFactory()
     let failedFallback = CapturingFallbackLossMarker()
     let failedBuffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: nil,
         recorderFactory: { try failedFactory.makeRecorder() },
-        retryPolicy: .testing(maximumAttempts: 2, wallClockBudget: .seconds(1)),
+        retryPolicy: policy,
         unixNanoseconds: { 19 },
         fallbackLossMarker: { marker in failedFallback.record(marker) }
     )
@@ -256,6 +259,7 @@ func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
     await failedBuffer.flush()
 
     #expect(failedFactory.attempts == 2)
+    #expect(policy.now() == started)
     #expect(failedFallback.markers.count == 1)
 
     let unavailableFallback = CapturingFallbackLossMarker()
