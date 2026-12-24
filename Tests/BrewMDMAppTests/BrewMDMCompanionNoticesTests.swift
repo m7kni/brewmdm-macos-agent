@@ -9,6 +9,20 @@ import Testing
 
 @MainActor
 struct BrewMDMCompanionNoticesTests {
+  @Test("notice failures spread retries and a successful query restores the normal cadence")
+  func noticeRecovery() async throws {
+    let client = try NoticeClientFixture()
+    let model = try Self.model(client: client, center: NoticeCenterFixture(status: .authorized))
+    await client.failQueries(2)
+    var delays: [Duration] = []
+    await model.run(random: { 1 }) { delay in
+      delays.append(delay)
+      if delays.count == 3 { throw CancellationError() }
+    }
+    #expect(delays == [.seconds(120), .seconds(240), .seconds(60)])
+    #expect(model.packet != nil)
+  }
+
   @Test(
     "administrator text reaches the window and Notification Centre, then the user acknowledges it")
   func presentsAndAcknowledgesNotice() async throws {
@@ -242,7 +256,17 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
   }
 
   func status() async throws -> BrewMDMDaemonStatusSnapshot { .init(state: .starting) }
-  func companionNotices() async throws -> CompanionNoticesQueryResponseV1 { response }
+  private var failures = 0
+
+  func failQueries(_ count: Int) { failures = count }
+
+  func companionNotices() async throws -> CompanionNoticesQueryResponseV1 {
+    if failures > 0 {
+      failures -= 1
+      throw URLError(.notConnectedToInternet)
+    }
+    return response
+  }
   func failNextAcknowledgement() { denyNextAcknowledgement = true }
 
   func reportCompanionNotice(_ id: String, event: CompanionNoticesReceiptEventV1) async throws {
