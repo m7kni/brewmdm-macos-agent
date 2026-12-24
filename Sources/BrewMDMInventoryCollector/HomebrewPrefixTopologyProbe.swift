@@ -51,6 +51,7 @@ struct HomebrewPrefixTopologyProbe {
         let inode: ino_t
         let mode: mode_t
         let links: nlink_t
+        let size: off_t
         let changedSeconds: Int
         let changedNanoseconds: Int
 
@@ -59,6 +60,7 @@ struct HomebrewPrefixTopologyProbe {
             inode = value.st_ino
             mode = value.st_mode
             links = value.st_nlink
+            size = value.st_size
             changedSeconds = value.st_ctimespec.tv_sec
             changedNanoseconds = value.st_ctimespec.tv_nsec
         }
@@ -156,6 +158,8 @@ struct HomebrewPrefixTopologyProbe {
             guard faccessat(parent, "brew", X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 else {
                 throw Failure.undetermined
             }
+            // A partly installed prefix can retain the executable bit on an empty file.
+            guard value.st_size > 0 else { throw Failure.undetermined }
             executable = Identity(value)
         }
 
