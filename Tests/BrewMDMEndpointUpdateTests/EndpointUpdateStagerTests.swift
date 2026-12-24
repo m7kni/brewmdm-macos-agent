@@ -7,6 +7,38 @@ import Testing
 
 @Suite("Endpoint update staging")
 struct EndpointUpdateStagerTests {
+    @Test("A full disk during the manifest write leaves the previous update readable")
+    func failedManifestWrite() throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let original = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        try store.replace(original)
+        var data = fixture.packageData
+        data[0] ^= 1
+        var manifest = fixture.manifest
+        manifest.packageSha256 = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+        let replacement = EndpointUpdateStagedPackage(manifest: manifest, packageData: data)
+        let full = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            writeBytes: { descriptor, bytes, count in
+                guard count == fixture.packageData.count else {
+                    errno = ENOSPC
+                    return -1
+                }
+                return Darwin.write(descriptor, bytes, count)
+            }
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) { try full.replace(replacement) }
+        #expect(try store.read() == original)
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(files.allSatisfy { !$0.hasSuffix(".tmp") })
+        try store.replace(replacement)
+        #expect(try store.read() == replacement)
+    }
+
     @Test("A new stage replaces a partial write after restart", arguments: [
         ".endpoint-update-stage-v1.pkg.tmp", ".endpoint-update-stage-v1.json.tmp"
     ])
