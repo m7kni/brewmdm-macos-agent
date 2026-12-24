@@ -539,14 +539,13 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         let versionDirectory = try openDirectory(version, from: caskDirectory)
         let versionDirectoryBaseline = try baseline(versionDirectory)
         let stagingLink = try readLink(appName, from: versionDirectory)
-        let linkTarget = stagingLink.target
-        let expectedBundle = URL(fileURLWithPath: appDirectoryPath, isDirectory: true)
-            .appendingPathComponent(appName, isDirectory: true).path
-        guard receiptShape.wrapperExecutables.allSatisfy({ executable in
-            (try? validateWrapperExecutable(executable, expectedBundle: expectedBundle, bundle: bundle)) != nil
-        }), Self.isCanonicalAbsoluteStagingLink(linkTarget, expectedBundle: expectedBundle) else {
-            throw HomebrewContainmentCoordinatorError.invalidState
+        func validateBundlePaths() throws {
+            try validateStagingLink(stagingLink.target, bundle: bundleBaseline)
+            for executable in receiptShape.wrapperExecutables {
+                try validateWrapperExecutable(executable, bundle: bundleBaseline)
+            }
         }
+        try validateBundlePaths()
         beforeManifest()
         let inventory = try manifest(root: bundle, deadline: deadline)
         try validateLinks(in: inventory, root: bundle, deadline: deadline)
@@ -576,6 +575,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
             versionDirectory: versionDirectoryBaseline,
             version: version
         ))
+        try validateBundlePaths()
         return Data(SHA256.hash(data: try manifestBytes(inventory, deadline: deadline)))
     }
 
@@ -965,14 +965,16 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
     path.isEmpty ? [] : path.split(separator: "/").map(String.init)
 }
 
-    private static func isCanonicalAbsoluteStagingLink(
-        _ target: String, expectedBundle: String
-    ) -> Bool {
-        guard target.hasPrefix("/"), target == expectedBundle else { return false }
+    // Swift string equality and the volume can disagree about case and Unicode.
+    // Walk each spelling without following links and compare the held directory.
+    private func validateStagingLink(_ target: String, bundle: DescriptorBaseline) throws {
         let components = target.split(separator: "/", omittingEmptySubsequences: false)
-        return components.dropFirst().allSatisfy { component in
-            !component.isEmpty && component != "." && component != ".."
+        guard target.hasPrefix("/"), components.dropFirst().allSatisfy({ !$0.isEmpty }) else {
+            throw HomebrewContainmentCoordinatorError.invalidState
         }
+        let directory = try openAbsoluteDirectory(target)
+        guard try identity(of: directory.rawValue) == bundle.identity
+        else { throw HomebrewContainmentCoordinatorError.invalidState }
     }
 
     private static func linkTargetComponents(from bytes: Data) throws -> [String] {
@@ -1128,23 +1130,19 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
         return try openRegular(String(final), from: current)
     }
 
-    private func validateWrapperExecutable(
-        _ executable: String, expectedBundle: String, bundle: Descriptor
-    ) throws {
-        guard executable.hasPrefix("/"), !executable.split(separator: "/").contains("..") else {
-            throw HomebrewContainmentCoordinatorError.invalidState
+    private func validateWrapperExecutable(_ executable: String, bundle: DescriptorBaseline) throws {
+        guard executable.hasPrefix("/") else { throw HomebrewContainmentCoordinatorError.invalidState }
+        var relative = executable.split(separator: "/").map(String.init)[...]
+        var directory = try Descriptor(open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW))
+        while relative.count > 3 {
+            directory = try openDirectory(relative.removeFirst(), from: directory)
+            if try identity(of: directory.rawValue) == bundle.identity {
+                guard relative.starts(with: ["Contents", "MacOS"]) else { break }
+                _ = try openRelativeRegular(relative.joined(separator: "/"), from: bundle.descriptor)
+                return
+            }
         }
-        let bundleComponents = expectedBundle.split(separator: "/").map(String.init)
-        let executableComponents = executable.split(separator: "/").map(String.init)
-        let required = bundleComponents + ["Contents", "MacOS"]
-        guard executableComponents.starts(with: required) else {
-            throw HomebrewContainmentCoordinatorError.invalidState
-        }
-        let relative = Array(executableComponents.dropFirst(bundleComponents.count))
-        guard relative.count > 2, relative.allSatisfy(Self.safeGreedyCaskPathComponent) else {
-            throw HomebrewContainmentCoordinatorError.invalidState
-        }
-        _ = try openRelativeRegular(relative.joined(separator: "/"), from: bundle)
+        throw HomebrewContainmentCoordinatorError.invalidState
     }
 
     private struct LinkObservation {
