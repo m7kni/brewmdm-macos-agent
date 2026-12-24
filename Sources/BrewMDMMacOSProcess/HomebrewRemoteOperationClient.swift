@@ -82,19 +82,22 @@ package enum HomebrewRemoteOperationClientError: Error, Equatable, Sendable {
 package struct HomebrewRemoteOperationClient: Sendable {
     private let ports: HomebrewRemoteOperationHTTPPorts
     private let now: @Sendable () -> UInt64
-    private let wait: @Sendable (UInt64) async -> Void
+    private let random: @Sendable () -> Double
+    private let wait: @Sendable (TimeInterval) async -> Void
 
     package init(
         ports: HomebrewRemoteOperationHTTPPorts,
         now: @escaping @Sendable () -> UInt64,
-        wait: @escaping @Sendable (UInt64) async -> Void = { seconds in
+        random: @escaping @Sendable () -> Double = { Double.random(in: 0 ..< 1) },
+        wait: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
             // Task.sleep observes cancellation. retry checks cancellation again after
             // the injected wait so test doubles may remain non-throwing.
-            try? await Task.sleep(for: .seconds(Int64(seconds)))
+            try? await Task.sleep(for: .seconds(seconds))
         }
     ) {
         self.ports = ports
         self.now = now
+        self.random = random
         self.wait = wait
     }
 
@@ -477,7 +480,10 @@ package struct HomebrewRemoteOperationClient: Sendable {
                     OperationTransportLimitsV1.retryMaximumSeconds,
                     proposed.overflow ? OperationTransportLimitsV1.retryMaximumSeconds : proposed.partialValue
                 )
-                await wait(delay)
+                // Spread clients after a common outage without shortening a
+                // protocol wait or exceeding the maximum delivery delay.
+                let jittered = Double(delay) * (1 + random() / 4)
+                await wait(min(jittered, Double(OperationTransportLimitsV1.retryMaximumSeconds)))
                 guard !Task.isCancelled else {
                     throw HomebrewRemoteOperationClientError.cancelled
                 }

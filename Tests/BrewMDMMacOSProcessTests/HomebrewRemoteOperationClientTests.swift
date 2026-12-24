@@ -75,19 +75,23 @@ struct HomebrewRemoteOperationClientTests {
         #expect(await sleeps.value == Int(OperationTransportLimitsV1.maximumDeliveryAttempts - 1))
     }
 
-    @Test("delivery retry uses the limits-derived exponential delay sequence")
-    func deliveryRetryUsesLimitsDerivedDelays() async {
+    @Test("delivery retry uses the limits-derived exponential delay sequence with bounded jitter", arguments: [0.0, 0.5, 1.0])
+    func deliveryRetryUsesLimitsDerivedDelays(draw: Double) async {
         let delays = Delays()
         let client = HomebrewRemoteOperationClient(
             ports: ports(acknowledge: { _ in throw ClientTestError.unavailable }),
             now: { 1 },
+            random: { draw },
             wait: { delay in await delays.append(delay) }
         )
 
         await #expect(throws: HomebrewRemoteOperationClientError.deliveryFailed) {
             _ = try await client.acknowledge(acknowledgementRequest())
         }
-        #expect(await delays.values == expectedRetryDelays())
+        let expected = expectedRetryDelays().map { base in
+            min(Double(OperationTransportLimitsV1.retryMaximumSeconds), Double(base) * (1 + draw / 4))
+        }
+        #expect(await delays.values == expected)
     }
 
     @Test("a retry replays exactly the same acknowledgement bytes")
@@ -510,8 +514,8 @@ private actor Bodies {
 }
 
 private actor Delays {
-    private(set) var values: [UInt64] = []
-    func append(_ value: UInt64) { values.append(value) }
+    private(set) var values: [TimeInterval] = []
+    func append(_ value: TimeInterval) { values.append(value) }
 }
 
 private enum ClientTestError: Error { case unavailable }
