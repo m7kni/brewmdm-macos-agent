@@ -336,6 +336,7 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
     do {
       return try await store.transaction { record in
         let pinned = try Self.openDefaultAuthority(record, authority: authority)
+        let identity = PolicyIdentityV1(effectiveRevision: 0, authenticatedEnvelopeDigest: Self.openDefaultDigest)
         let launchGuard = PolicyLaunchGuard(store: store as? DarwinAtomicPolicyTrustStore) { record in
           guard let current = try? Self.openDefaultAuthority(record, authority: authority),
                 current == pinned else { throw PolicyLaunchGuard.Refusal.unavailable }
@@ -344,9 +345,9 @@ package struct PolicyTrustManager<Store: PolicyTrustStore>: Sendable {
         return .noChange(PolicyEnforcementContext(
           launchGuard: launchGuard,
           pinnedTrust: pinned,
-          evaluator: .openDefault,
-          effectiveRevision: 0,
-          authenticatedEnvelopeDigest: Self.openDefaultDigest,
+          evaluator: try .openDefault(identity: identity),
+          effectiveRevision: identity.effectiveRevision,
+          authenticatedEnvelopeDigest: identity.authenticatedEnvelopeDigest,
           catalogueFormulaIdentities: [],
           upgradeSafety: nil,
           localHomebrewWrites: nil,

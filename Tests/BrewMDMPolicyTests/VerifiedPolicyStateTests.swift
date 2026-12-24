@@ -97,7 +97,7 @@ struct VerifiedPolicyStateTests {
             VerifiedPolicyStateCodec.encode(state)
         )
         let lastKnownGood = try #require(decoded.lastKnownGood)
-        let evaluator = OfflinePolicyEvaluator(lastKnownGood: lastKnownGood)
+        let evaluator = try OfflinePolicyEvaluator(lastKnownGood: lastKnownGood)
 
         #expect(String(decoding: lastKnownGood.canonicalPayloadBytes, as: UTF8.self)
             .contains("\"futureSyntheticTerm\""))

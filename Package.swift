@@ -60,7 +60,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.38"
+            revision: "v0.1.40"
         ),
     ] as [Package.Dependency],
     targets: [
@@ -139,6 +139,7 @@ let package = Package(
         .target(
             name: "BrewMDMPolicy",
             dependencies: [
+                .product(name: "BrewMDMDeviceReporting", package: "brewmdm-agent-core"),
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
