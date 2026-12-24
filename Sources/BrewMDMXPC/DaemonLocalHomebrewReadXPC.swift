@@ -110,8 +110,8 @@ public struct BrewMDMLocalHomebrewRead: Equatable, Sendable {
       return matches(value, tap)
     case .text:
       // Homebrew loads a search term shaped like a path, unless it is /regex/.
-      let isRegex = value.count > 1 && value.hasPrefix("/") && value.hasSuffix("/")
-      guard isRegex || !value.contains("/") || isValid(value, as: .package) else { return false }
+      let isRegex = value.utf8.count > 1 && value.utf8.first == 0x2F && value.utf8.last == 0x2F
+      guard isRegex || !value.utf8.contains(0x2F) || isValid(value, as: .package) else { return false }
       return value.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7f }
     }
   }

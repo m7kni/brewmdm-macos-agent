@@ -16,15 +16,16 @@ enum HomebrewTapReference {
             value.replaceSubrange(prefix, with: githubTap)
         }
         guard suffixInsensitiveHosts.contains(host(of: value)) else { return value }
-        while value.hasSuffix("/") { value.removeLast() }
+        while value.utf8.last == 0x2F { value.removeLast() }
         if value.hasSuffix(".git") { value.removeLast(4) }
         return value
     }
 
     static func reference(forRemote remote: String) -> String {
         let normalised = normalise(remote)
-        guard normalised.hasPrefix(githubTap) else { return normalised }
-        let parts = normalised.dropFirst(githubTap.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard normalised.utf8.starts(with: githubTap.utf8) else { return normalised }
+        let parts = normalised.unicodeScalars.dropFirst(githubTap.unicodeScalars.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, !parts[0].isEmpty, parts[1].hasPrefix("homebrew-") else { return normalised }
         return "\(parts[0])/\(parts[1].dropFirst("homebrew-".count))"
     }
@@ -39,7 +40,7 @@ enum HomebrewTapReference {
         if let at = rest.firstIndex(of: "@"), at != rest.startIndex, !rest[..<at].utf8.contains(0x2F) {
             rest = rest[rest.index(after: at)...]
         }
-        return String(rest.prefix { $0 != "/" && $0 != ":" })
+        return String(rest.unicodeScalars.prefix { $0 != "/" && $0 != ":" })
     }
 }
 

@@ -218,7 +218,7 @@ package struct HomebrewMirrorNetworkBoundary: Equatable, Sendable {
     static func host(of url: String) -> String? {
         guard url.hasPrefix("https://") else { return nil }
         let remainder = url.dropFirst("https://".count)
-        let authority = remainder.prefix { $0 != "/" }
+        let authority = String(remainder.unicodeScalars.prefix { $0 != "/" })
         let host: Substring
         if authority.hasPrefix("[") {
             guard let closing = authority.firstIndex(of: "]") else { return nil }

@@ -467,7 +467,7 @@ package actor HomebrewMirrorAdmissionGate: HomebrewMirrorAdmitting {
               offer.assignmentDigest == HomebrewMirrorAssignmentProtocolV1.assignmentDigest(selected.raw),
               offer.materialisationPlanId == selected.assignment.materialisationPlanId,
               offer.materialisationPlanDigest == selected.assignment.materialisationPlanDigest,
-              offer.mirrorUrl.hasPrefix(configuration.artifactBaseURL + "/")
+              offer.mirrorUrl.utf8.starts(with: (configuration.artifactBaseURL + "/").utf8)
         else { return .refused }
         // The same projection every brew child of the operation runs under.
         guard let boundary = HomebrewMirrorNetworkBoundary(assignment: selected.raw) else { return .unavailable }

@@ -39,7 +39,7 @@ public struct BrewMDMLocalHomebrewRequest: Equatable, Sendable {
   public init?(action: BrewMDMLocalHomebrewAction, operand: String, cask: Bool = false) {
     guard !operand.isEmpty else { return nil }
     let core = cask ? "homebrew/cask/" : "homebrew/core/"
-    let identity = operand.contains("/") ? operand : core + operand
+    let identity = operand.utf8.contains(0x2F) ? operand : core + operand
     self.init(
       action: action,
       target: HomebrewPackageReferenceV1(kind: cask ? .cask : .formula, identity: identity)

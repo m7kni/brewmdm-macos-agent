@@ -32,7 +32,7 @@ enum HomebrewDependencyPlanOutput {
             let dependencies = lines.map { identity in
                 HomebrewPackageReferenceV1(
                     kind: .formula,
-                    identity: identity.contains("/")
+                    identity: identity.utf8.contains(0x2F)
                         ? identity : "homebrew/core/\(identity)"
                 )
             }

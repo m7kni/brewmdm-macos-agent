@@ -77,10 +77,10 @@ package struct TapOperationExecutor: Sendable {
     ]
 
     package static func isCanonicalPublicRemote(_ value: String) -> Bool {
-        guard value.hasPrefix("https://"),
-              let slash = value.dropFirst(8).firstIndex(of: "/")
+        guard value.utf8.starts(with: "https://".utf8),
+              let slash = value.unicodeScalars.dropFirst(8).firstIndex(of: "/")
         else { return false }
-        let authority = value[value.index(value.startIndex, offsetBy: 8)..<slash]
+        let authority = String(value.unicodeScalars[..<slash].dropFirst(8))
         guard !authority.contains("@"),
               !authority.contains(":"),
               let components = URLComponents(string: value),
@@ -91,7 +91,7 @@ package struct TapOperationExecutor: Sendable {
               components.port == nil,
               components.query == nil,
               components.fragment == nil,
-              components.string == value
+              components.string?.utf8.elementsEqual(value.utf8) == true
         else { return false }
         // URLComponents normalizes an IDNA A-label to Unicode. Validate the
         // already parsed raw authority instead so canonical ASCII punycode
@@ -111,13 +111,14 @@ package struct TapOperationExecutor: Sendable {
             return false
         }
         let path = components.percentEncodedPath
-        guard path.hasPrefix("/"),
+        guard path.utf8.first == 0x2F,
               path != "/",
-              !path.hasSuffix("/"),
+              path.utf8.last != 0x2F,
               !path.contains("\\"),
               !path.contains("%")
         else { return false }
-        return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        return path.unicodeScalars.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
             .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 }
