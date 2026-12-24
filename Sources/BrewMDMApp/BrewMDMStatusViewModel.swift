@@ -551,53 +551,12 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ) {
         AccessibilityNotification.Announcement(announcement).post()
       }
-      var statusBanners: Set<String> = []
-      if status.isEnrolled {
-        statusBanners.insert("device-state.enrolled")
-        statusBanners.insert("device-state.\(refreshedSnapshot.compliance.rawValue)")
-      }
-      if currentStatusBanners != statusBanners {
-        await notifications.retainDelivered(prefix: "device-state.", keeping: statusBanners)
-        guard generation == refreshGeneration else { return }
-        currentStatusBanners = statusBanners
-      }
-      if !canReadCatalogue, currentApprovals != [] {
-        await notifications.retainDelivered(prefix: "software-approval.", keeping: [])
-        guard generation == refreshGeneration else { return }
-        currentApprovals = []
-      }
-      for notification in BrewMDMNotificationTransition.notifications(
+      guard await deliverStatusNotifications(
         previous: previousSnapshot,
-        current: refreshedSnapshot
-      ) {
-        await notifications.deliver(notification)
-        if generation != refreshGeneration {
-          if let id = notification.identifier, currentStatusBanners?.contains(id) == false {
-            await notifications.withdraw([id])
-          }
-          return
-        }
-      }
-      let banners = Set(refreshedSnapshot.upgradeDeferrals.map(BrewMDMUpgradeDeferralNotificationTracker.bannerID))
-      if banners != currentUpgradeBanners {
-        await notifications.retainDelivered(
-          prefix: BrewMDMUpgradeDeferralNotificationTracker.bannerPrefix, keeping: banners
-        )
-        guard generation == refreshGeneration else { return }
-        currentUpgradeBanners = banners
-      }
-      for notification in deferralNotificationTracker.notifications(
-        for: refreshedSnapshot.upgradeDeferrals,
-        now: now()
-      ) {
-        await notifications.deliver(notification)
-        if generation != refreshGeneration {
-          if let id = notification.identifier, currentUpgradeBanners?.contains(id) == false {
-            await notifications.withdraw([id])
-          }
-          return
-        }
-      }
+        current: refreshedSnapshot,
+        canReadCatalogue: canReadCatalogue,
+        generation: generation
+      ), await deliverDeferralNotifications(for: refreshedSnapshot, generation: generation) else { return }
       if !didEvaluateInstalledVersion, let installedVersion = installedAgentVersion() {
         didEvaluateInstalledVersion = true
         if let previousVersion = previousAgentVersion(), previousVersion != installedVersion {
@@ -1017,5 +976,69 @@ final class BrewMDMStatusViewModel: ObservableObject {
 struct BrewMDMUnavailableStatusClient: BrewMDMDaemonStatusRequesting {
   func status() async throws -> BrewMDMDaemonStatusSnapshot {
     throw BrewMDMDaemonStatusClientError.connectionUnavailable
+  }
+}
+
+extension BrewMDMStatusViewModel {
+  /// Withdraws and delivers the banners about this Mac's state. False means a
+  /// newer refresh took over and the caller stops.
+  private func deliverStatusNotifications(
+    previous: BrewMDMDaemonStatusSnapshot?,
+    current: BrewMDMDaemonStatusSnapshot,
+    canReadCatalogue: Bool,
+    generation: Int
+  ) async -> Bool {
+    var statusBanners: Set<String> = []
+    if status.isEnrolled {
+      statusBanners.insert("device-state.enrolled")
+      statusBanners.insert("device-state.\(current.compliance.rawValue)")
+    }
+    if currentStatusBanners != statusBanners {
+      await notifications.retainDelivered(prefix: "device-state.", keeping: statusBanners)
+      guard generation == refreshGeneration else { return false }
+      currentStatusBanners = statusBanners
+    }
+    if !canReadCatalogue, currentApprovals != [] {
+      await notifications.retainDelivered(prefix: "software-approval.", keeping: [])
+      guard generation == refreshGeneration else { return false }
+      currentApprovals = []
+    }
+    for notification in BrewMDMNotificationTransition.notifications(
+      previous: previous,
+      current: current
+    ) {
+      await notifications.deliver(notification)
+      if generation != refreshGeneration {
+        if let id = notification.identifier, currentStatusBanners?.contains(id) == false {
+          await notifications.withdraw([id])
+        }
+        return false
+      }
+    }
+    return true
+  }
+
+  private func deliverDeferralNotifications(for current: BrewMDMDaemonStatusSnapshot, generation: Int) async -> Bool {
+    let banners = Set(current.upgradeDeferrals.map(BrewMDMUpgradeDeferralNotificationTracker.bannerID))
+    if banners != currentUpgradeBanners {
+      await notifications.retainDelivered(
+        prefix: BrewMDMUpgradeDeferralNotificationTracker.bannerPrefix, keeping: banners
+      )
+      guard generation == refreshGeneration else { return false }
+      currentUpgradeBanners = banners
+    }
+    for notification in deferralNotificationTracker.notifications(
+      for: current.upgradeDeferrals,
+      now: now()
+    ) {
+      await notifications.deliver(notification)
+      if generation != refreshGeneration {
+        if let id = notification.identifier, currentUpgradeBanners?.contains(id) == false {
+          await notifications.withdraw([id])
+        }
+        return false
+      }
+    }
+    return true
   }
 }
