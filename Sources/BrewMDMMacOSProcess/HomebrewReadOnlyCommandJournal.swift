@@ -253,6 +253,7 @@ package final class DarwinHomebrewReadOnlyCommandJournal: @unchecked Sendable {
     private let directory: URL
     private let url: URL
     private let ownerUID: uid_t
+    private let closeWriter: @Sendable (Int32) -> Int32
     private let lock = NSLock()
     let refusals: HomebrewReportRefusals
 
@@ -260,12 +261,17 @@ package final class DarwinHomebrewReadOnlyCommandJournal: @unchecked Sendable {
         directory = URL(filePath: "/private/var/db/brewmdm", directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-read-only-command.v1")
         ownerUID = getuid()
+        closeWriter = { Darwin.close($0) }
         refusals = HomebrewReportRefusals(
             directory: directory, name: "homebrew-read-only-command.given-up", onGiveUp: reportGivenUp
         )
     }
 
-    package init(testDirectory: String) {
+    package init(
+        testDirectory: String,
+        closeWriter: @escaping @Sendable (Int32) -> Int32 = { Darwin.close($0) }
+    ) {
+        self.closeWriter = closeWriter
         directory = URL(filePath: testDirectory, directoryHint: .isDirectory)
         url = directory.appending(path: "homebrew-read-only-command.v1")
         ownerUID = getuid()
@@ -295,7 +301,11 @@ package final class DarwinHomebrewReadOnlyCommandJournal: @unchecked Sendable {
             let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
             guard descriptor >= 0 else { throw HomebrewReadOnlyCommandJournalError.unavailable }
             var renamed = false
-            defer { _ = close(descriptor); if !renamed { _ = unlink(temporary.path) } }
+            var descriptorOpen = true
+            defer {
+                if descriptorOpen { _ = closeWriter(descriptor) }
+                if !renamed { _ = unlink(temporary.path) }
+            }
             try bytes.withUnsafeBytes { buffer in
                 guard var pointer = buffer.baseAddress else { return }
                 var remaining = buffer.count
@@ -307,7 +317,10 @@ package final class DarwinHomebrewReadOnlyCommandJournal: @unchecked Sendable {
                     pointer = pointer.advanced(by: written)
                 }
             }
-            guard fsync(descriptor) == 0, close(descriptor) == 0,
+            guard fsync(descriptor) == 0 else { throw HomebrewReadOnlyCommandJournalError.unavailable }
+            // The descriptor number can be reused immediately, even when close reports an error.
+            descriptorOpen = false
+            guard closeWriter(descriptor) == 0,
                   rename(temporary.path, url.path) == 0
             else { throw HomebrewReadOnlyCommandJournalError.unavailable }
             renamed = true
