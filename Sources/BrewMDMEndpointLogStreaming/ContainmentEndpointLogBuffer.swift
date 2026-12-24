@@ -503,7 +503,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         // The synchronous factory may block in filesystem work. Keep the
         // cooperative executor available to enforce the original deadline.
         let built: (any EndpointLogStreamRecording)? = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
+            DispatchQueue(label: "app.brewmdm.endpoint-log-construction").async {
                 guard ContinuousClock.now < deadline else { return continuation.resume(returning: nil) }
                 continuation.resume(returning: try? recorderFactory())
             }
