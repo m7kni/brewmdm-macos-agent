@@ -241,6 +241,65 @@ struct BrewCommandObservationReceiverTests {
     #expect(metadata.st_mode & 0o777 == 0o771)
   }
 
+  @Test("an idle receiver sleeps only for its report deadline")
+  func idleReceiverHasNoDrainTimer() async {
+    let state = RuntimeState()
+    let runtime = BrewCommandObservationRuntime(
+      makeReceiver: { BrewCommandObservationReceiver(receive: { _ in -1 }) },
+      recorder: BrewCommandTelemetryRecorder.userOrigin(directory: FileManager.default.temporaryDirectory),
+      status: .available,
+      report: { _ in nil },
+      sleep: { delay in
+        state.record(sleep: delay)
+        try await Task.sleep(for: .milliseconds(1))
+      })
+    let task = Task { await runtime.run() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while state.sleeps.count < 5 && ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+    task.cancel()
+    await task.value
+    #expect(state.sleeps.count >= 5)
+    #expect(state.sleeps.allSatisfy { $0 == .seconds(300) })
+  }
+
+  @Test("a datagram wakes the receiver while the reporting task is asleep")
+  func datagramWakesReceiver() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(directory: directory)
+    let state = RuntimeState()
+    var pair: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    let input = pair[0]
+    defer { Darwin.close(input); Darwin.close(pair[1]) }
+    let receiver = BrewCommandObservationReceiver(
+      readDescriptor: input,
+      receive: { buffer in Darwin.recv(input, buffer.baseAddress, buffer.count, MSG_DONTWAIT) })
+    let runtime = BrewCommandObservationRuntime(
+      makeReceiver: { receiver }, recorder: recorder, status: .available, report: { _ in nil },
+      sleep: { delay in
+        state.record(sleep: delay)
+        try await Task.sleep(for: delay)
+      })
+    let task = Task { await runtime.run() }
+    defer { task.cancel() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while state.sleeps.isEmpty && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    let bytes: [UInt8] = [1, 0, 0]
+    #expect(bytes.withUnsafeBytes { Darwin.send(pair[1], $0.baseAddress, $0.count, 0) } == 3)
+    while recorder.snapshot().counters.isEmpty && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(1))
+    }
+    task.cancel()
+    await task.value
+    #expect(state.sleeps == [.seconds(300)])
+    #expect(recorder.snapshot().counters.first?.invocationCount == 1)
+  }
+
   @Test("retained runtime records independently of offers and closes on cancellation")
   func runtimeRecordsAndClosesOnCancellation() async throws {
     let directory = URL(fileURLWithPath: NSTemporaryDirectory())
