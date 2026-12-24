@@ -1,59 +1,70 @@
+import BrewMDMLogging
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMEndpointLogStreaming
 
-// Give the test task time to release the real lock after it observes the first
-// factory failure; production's 10 ms delay made that test scheduler-dependent.
-let containmentLockContentionRetryPolicy = ContainmentEndpointLogRetryPolicy.testing(
-    maximumAttempts: 3,
-    wallClockBudget: .seconds(5),
-    attemptTimeout: .seconds(1),
-    retryDelay: .seconds(1)
-)
+// A suspended attempt can only time out after the test has observed its
+// boundary. Ordinary attempts cancel their own separate timer on return.
+final class ContainmentTestClock: Sendable {
+    private let instant = Mutex(ContinuousClock.now)
 
-final class RecorderFactoryAttemptSignal: @unchecked Sendable {
-    private let lock = NSLock()
-    private var recordedAttempts = 0
-    private var recordedFailures = 0
+    var now: ContinuousClock.Instant { instant.withLock { $0 } }
 
-    var attempts: Int { lock.withLock { recordedAttempts } }
-    var failures: Int { lock.withLock { recordedFailures } }
-
-    func recordAttempt() {
-        lock.withLock { recordedAttempts += 1 }
+    func advance(by delay: Duration) {
+        instant.withLock { $0 += delay }
     }
 
-    func recordFailure() {
-        lock.withLock { recordedFailures += 1 }
-    }
-
-    func waitUntilFirstFailure() async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while failures == 0 {
-            guard clock.now < deadline else {
-                throw RecorderFactoryAttemptWaitError.deadlineExceeded
-            }
-            try await Task.sleep(for: .milliseconds(1))
-        }
-    }
-
-    func waitUntilAttempts(atLeast count: Int) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while attempts < count {
-            guard clock.now < deadline else {
-                throw RecorderFactoryAttemptWaitError.deadlineExceeded
-            }
-            try await Task.sleep(for: .milliseconds(1))
-        }
+    func expire(at deadline: ContinuousClock.Instant) {
+        instant.withLock { $0 = deadline }
     }
 }
 
-private enum RecorderFactoryAttemptWaitError: Error {
-    case deadlineExceeded
+extension ContainmentEndpointLogRetryPolicy {
+    static func controlled(
+        maximumAttempts: Int,
+        wallClockBudget: Duration,
+        attemptTimeout: Duration = .milliseconds(75),
+        clock: ContainmentTestClock = ContainmentTestClock(),
+        expireAfter: (@Sendable () async -> Void)? = nil
+    ) -> Self {
+        var policy = Self.testing(
+            maximumAttempts: maximumAttempts,
+            wallClockBudget: wallClockBudget,
+            attemptTimeout: attemptTimeout,
+            retryDelay: .zero
+        )
+        policy.now = { clock.now }
+        policy.waitUntil = { deadline in
+            if let expireAfter {
+                await expireAfter()
+                if !Task.isCancelled { clock.expire(at: deadline) }
+            } else {
+                let timer = AsyncStream<Void>.makeStream()
+                defer { timer.continuation.finish() }
+                for await _ in timer.stream {}
+            }
+        }
+        return policy
+    }
+}
+
+final class RecorderFactoryAttemptSignal: Sendable {
+    private let recordedAttempts = Mutex(0)
+    private let recordedFailures = Mutex(0)
+
+    var attempts: Int { recordedAttempts.withLock { $0 } }
+    var failures: Int { recordedFailures.withLock { $0 } }
+
+    func recordAttempt() {
+        recordedAttempts.withLock { $0 += 1 }
+    }
+
+    func recordFailure() {
+        recordedFailures.withLock { $0 += 1 }
+    }
 }
 
 final class FailingRecorderFactory: @unchecked Sendable {
@@ -68,20 +79,25 @@ final class FailingRecorderFactory: @unchecked Sendable {
     }
 }
 
-final class DelayedFailingRecorderFactory: @unchecked Sendable {
-    private let lock = NSLock()
-    private let delay: DispatchTimeInterval
-    private var recordedAttempts = 0
+final class BlockedRecorderFactory: Sendable {
+    private let entered = AsyncStream<Void>.makeStream()
+    private let release = DispatchSemaphore(value: 0)
+    private let recordedAttempts = Mutex(0)
 
-    init(delay: DispatchTimeInterval) { self.delay = delay }
-
-    var attempts: Int { lock.withLock { recordedAttempts } }
+    var attempts: Int { recordedAttempts.withLock { $0 } }
 
     func makeRecorder() throws -> any EndpointLogStreamRecording {
-        lock.withLock { recordedAttempts += 1 }
-        _ = DispatchSemaphore(value: 0).wait(timeout: .now() + delay)
+        recordedAttempts.withLock { $0 += 1 }
+        entered.continuation.finish()
+        release.wait()
         throw EndpointLogStreamError.persistence
     }
+
+    func waitUntilEntered() async {
+        for await _ in entered.stream {}
+    }
+
+    func unblock() { release.signal() }
 }
 
 func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
@@ -101,22 +117,46 @@ func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
     }
 }
 
-func constructionDeadlinePolicy(for factory: DelayedFailingRecorderFactory) -> ContainmentEndpointLogRetryPolicy {
-    // Hold time at admission until construction starts. A late dispatch
-    // otherwise correctly skips construction and exercises a different path.
-    let start = ContinuousClock.now
-    var policy = ContainmentEndpointLogRetryPolicy.testing(
-        maximumAttempts: 1,
-        wallClockBudget: .milliseconds(30),
-        attemptTimeout: .milliseconds(20)
-    )
-    policy.now = { factory.attempts == 0 ? start : .now }
-    policy.waitUntil = { deadline in
-        #expect(deadline == start + .milliseconds(20))
-        while factory.attempts == 0, ContinuousClock.now - start < .milliseconds(500) {
-            await Task.yield()
-        }
-        try? await Task.sleep(until: deadline, clock: .continuous)
+// This double models a suspended transaction without writing to an outbox.
+actor NeverReturningTransactionRecorder: EndpointLogStreamRecording {
+    private(set) var marker: ContainmentEndpointLogDiscardMarker?
+    private var continuation: CheckedContinuation<Void, Never>?
+    private let entered = AsyncStream<Void>.makeStream()
+
+    func waitUntilEntered() async {
+        for await _ in entered.stream {}
     }
-    return policy
+
+    func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
+        marker = operation.discardMarker
+        await withCheckedContinuation {
+            continuation = $0
+            entered.continuation.finish()
+        }
+    }
+
+    func release() { continuation?.resume(); continuation = nil }
+    func record(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) throws {}
+}
+
+actor DelayedTransactionRecorder: EndpointLogStreamRecording {
+    let clock: ContainmentTestClock
+    let delay: Duration
+    private(set) var attempts = 0
+
+    init(clock: ContainmentTestClock, delay: Duration) {
+        self.clock = clock
+        self.delay = delay
+    }
+
+    func recordContainment(_: ContainmentEndpointLogOperation) async throws {
+        attempts += 1
+        clock.advance(by: delay)
+    }
+
+    func record(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord) throws {}
+    func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) throws {}
 }
