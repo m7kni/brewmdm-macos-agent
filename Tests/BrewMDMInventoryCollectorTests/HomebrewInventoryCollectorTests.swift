@@ -5,6 +5,76 @@ import Foundation
 import XCTest
 
 final class HomebrewInventoryCollectorTests: XCTestCase {
+    func testContainmentReusesOnlyThisPassAndStillReadsGreedyCasks() async throws {
+        let formula = Data("""
+            {"formulae":[{"name":"wget","tap":"homebrew/core","full_name":"wget","desc":"Internet file retriever",\
+            "homepage":"https://www.gnu.org/software/wget/","versions":{"stable":"1.21.5"},\
+            "installed":[{"version":"1.21.4","installed_on_request":true}],"linked_keg":"1.21.4",\
+            "keg_only":false,"pinned":false,"outdated":true}],"casks":[]}
+            """.utf8)
+        let outdated = Data("""
+            {"formulae":[{"name":"wget","installed_versions":["1.21.4"],"current_version":"1.21.5",\
+            "pinned":false,"pinned_version":null}],"casks":[]}
+            """.utf8)
+        let cask = Data("""
+            {"formulae":[],"casks":[{"token":"example","tap":"homebrew/cask","name":["Example"],\
+            "desc":"Example app","homepage":"https://example.invalid/","installed":"1.0",\
+            "outdated":false,"auto_updates":true,"pinned":false,"pinned_version":null}]}
+            """.utf8)
+        let empty = Data(#"{"formulae":[],"casks":[]}"#.utf8)
+        let greedy = Data("""
+            {"formulae":[],"casks":[{"name":"example","installed_versions":["1.0"],"current_version":"2.0",\
+            "pinned":false,"pinned_version":null}]}
+            """.utf8)
+        actor PassRunner: HomebrewCommandRunning {
+            let inventory: [Data]
+            let outdated: [Data]
+            var index = -1
+            var commandNames: [String] = []
+
+            init(inventory: [Data], outdated: [Data]) {
+                self.inventory = inventory
+                self.outdated = outdated
+            }
+
+            func run(_ command: HomebrewCommand) throws -> HomebrewCommandOutput {
+                switch command {
+                case .inventory:
+                    commandNames.append("inventory")
+                    index += 1
+                    return .init(stdout: inventory[index])
+                case .outdated:
+                    commandNames.append("outdated")
+                    return .init(stdout: outdated[index])
+                case .formulaMetadata:
+                    commandNames.append("formula-metadata")
+                    return .init(stdout: inventory[index])
+                case .version:
+                    commandNames.append("version")
+                    return .init(stdout: Data("Homebrew 6.0.14\n".utf8))
+                }
+            }
+        }
+        let runner = PassRunner(inventory: [formula, cask], outdated: [outdated, empty])
+        let clock = RecordingClock(date: Date(timeIntervalSince1970: 1_785_744_000))
+        let collector = HomebrewInventoryCollector(runner: runner, clock: clock)
+        let first = try await collector.collectForContainment(catalogueFormulaIdentities: ["homebrew/core/wget"]) {
+            XCTFail("A formula-only pass already has the complete outdated answer")
+            return .init(stdout: empty)
+        }
+        XCTAssertEqual(first.content.catalogueMetadata.map(\.identity), ["homebrew/core/wget"])
+        XCTAssertEqual(first.greedyOutdated, first.content.outdated)
+        XCTAssertEqual(first.greedyOutdated.formulae.first?.identity.token, "wget")
+        let second = try await collector.collectForContainment(catalogueFormulaIdentities: []) { .init(stdout: greedy) }
+        XCTAssertTrue(second.content.installed.formulae.isEmpty)
+        XCTAssertTrue(second.content.outdated.casks.isEmpty)
+        XCTAssertEqual(second.greedyOutdated.casks.first?.identity.token, "example")
+        let commands = await runner.commandNames
+        let timeReads = await clock.callCount
+        XCTAssertEqual(commands, ["inventory", "outdated", "inventory", "outdated"])
+        XCTAssertEqual(timeReads, 0)
+    }
+
     func testCollectKeepsAnOverBoundLicenceRecordAfterCoreExtraction() async throws {
         // The extracted core retains the captured krb5 fixture and its decoder-level
         // regression. This product-side test needs only the collector seam, so keep
