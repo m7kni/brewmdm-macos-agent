@@ -65,8 +65,9 @@ final class HomebrewInventoryCollectorTests: XCTestCase {
         XCTAssertEqual(first.content.catalogueMetadata.map(\.identity), ["homebrew/core/wget"])
         XCTAssertEqual(first.greedyOutdated, first.content.outdated)
         XCTAssertEqual(first.greedyOutdated.formulae.first?.identity.token, "wget")
-        let second = try await collector.collectForContainment(catalogueFormulaIdentities: []) { .init(stdout: greedy) }
+        let second = try await collector.collectForContainment(catalogueFormulaIdentities: ["homebrew/core/wget"]) { .init(stdout: greedy) }
         XCTAssertTrue(second.content.installed.formulae.isEmpty)
+        XCTAssertTrue(second.content.catalogueMetadata.isEmpty)
         XCTAssertTrue(second.content.outdated.casks.isEmpty)
         XCTAssertEqual(second.greedyOutdated.casks.first?.identity.token, "example")
         let commands = await runner.commandNames
