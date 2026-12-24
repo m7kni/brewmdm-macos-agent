@@ -350,8 +350,10 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             S_IRUSR | S_IWUSR
         )
         guard descriptor >= 0 else { throw EndpointUpdateReceiptJournalError.persistence }
+        var published = false
         defer {
             _ = close(descriptor)
+            if !published { _ = unlinkat(directoryDescriptor, Self.temporaryName, 0) }
         }
         guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
               fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
@@ -361,12 +363,13 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         }
         try writeAll(encoded, descriptor: descriptor)
         guard fsync(descriptor) == 0,
-              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0,
-              fsync(directoryDescriptor) == 0
+              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
         else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
-        guard try readUnlocked(directoryDescriptor: directoryDescriptor) == state else {
+        published = true
+        guard fsync(directoryDescriptor) == 0,
+              try readUnlocked(directoryDescriptor: directoryDescriptor) == state else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
     }

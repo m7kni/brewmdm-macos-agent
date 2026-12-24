@@ -7,6 +7,74 @@ import Testing
 
 @Suite("Endpoint update staging")
 struct EndpointUpdateStagerTests {
+    @Test("A full disk during the manifest write leaves the previous update readable")
+    func failedManifestWrite() throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        let original = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        try store.replace(original)
+        var data = fixture.packageData
+        data[0] ^= 1
+        var manifest = fixture.manifest
+        manifest.packageSha256 = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: data)))
+        let replacement = EndpointUpdateStagedPackage(manifest: manifest, packageData: data)
+        let full = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            writeBytes: { descriptor, bytes, count in
+                guard count == fixture.packageData.count else {
+                    errno = ENOSPC
+                    return -1
+                }
+                return Darwin.write(descriptor, bytes, count)
+            }
+        )
+        #expect(throws: EndpointUpdateStoreError.persistence) { try full.replace(replacement) }
+        #expect(try store.read() == original)
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(files.allSatisfy { !$0.hasSuffix(".tmp") })
+        try store.replace(replacement)
+        #expect(try store.read() == replacement)
+    }
+
+    @Test("A new stage replaces a partial write after restart", arguments: [
+        ".endpoint-update-stage-v1.pkg.tmp", ".endpoint-update-stage-v1.json.tmp"
+    ])
+    func interruptedStage(name: String) throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        let staged = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        try store.replace(staged)
+        let temporary = directory.path + "/" + name
+        try Data("partial".utf8).write(to: URL(fileURLWithPath: temporary))
+        #expect(chmod(temporary, 0o600) == 0)
+        #expect(try store.read() == staged)
+        try store.replace(staged)
+        #expect(try store.read() == staged)
+        #expect(!FileManager.default.fileExists(atPath: temporary))
+    }
+
+    @Test("A partial floor write neither lowers the floor nor prevents the next advance")
+    func interruptedFloor() throws {
+        let directory = try TestDirectory()
+        let store = DarwinEndpointUpdateRollbackFloorStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        #expect(try store.advance(to: 200) == .advanced)
+        let temporary = directory.path + "/.endpoint-update-rollback-floor-v1.tmp"
+        try Data("2".utf8).write(to: URL(fileURLWithPath: temporary))
+        #expect(chmod(temporary, 0o600) == 0)
+        #expect(try store.advance(to: 199) == .rejected)
+        #expect(try store.current() == 200)
+        #expect(try store.advance(to: 201) == .advanced)
+        #expect(try store.current() == 201)
+    }
+
     @Test("stages only an admitted, unexpired artifact that exactly matches its manifest digest and size")
     func stagesVerifiedArtifact() throws {
         let fixture = try stagingFixture()

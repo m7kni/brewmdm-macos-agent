@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Foundation
 import Testing
+import Synchronization
 @testable import BrewMDMReportingTransport
 
 @Suite("Brew command telemetry recorder")
@@ -28,6 +29,44 @@ struct BrewCommandTelemetryRecorderTests {
     #expect(recorder.snapshot().counters.count == 1)
     let bytes = try Data(contentsOf: directory.appendingPathComponent("brew-command-user-origin-telemetry.v1.json"))
     #expect(!String(decoding: bytes, as: UTF8.self).contains("sensitive-package-name"))
+  }
+
+  @Test("A week offline cannot permanently block the next command report")
+  func offlineWeek() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let start = Date(timeIntervalSince1970: 1_785_744_000)
+    let first = BrewCommandTelemetryRecorder(directory: directory, now: { start })
+    first.record(command: "install", arguments: [])
+    let clock = Mutex(start.addingTimeInterval(7 * 86400))
+    let restarted = BrewCommandTelemetryRecorder(directory: directory, now: { clock.withLock { $0 } })
+    let prior = restarted.snapshot()
+    #expect(BrewCommandTelemetryProtocolV1.valid(prior))
+    #expect(prior.counters.first?.invocationCount == 1)
+    restarted.record(command: "upgrade", arguments: [])
+    clock.withLock { $0.addTimeInterval(Double(BrewCommandTelemetryLimitsV1.minimumWindowSeconds)) }
+    let current = restarted.snapshot()
+    #expect(BrewCommandTelemetryProtocolV1.valid(current))
+    #expect(current.truncated)
+    #expect(current.counters.map(\.subcommand) == [.upgrade])
+  }
+
+  @Test("After clock correction a new reporting interval starts on the corrected clock")
+  func correctedClock() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let start = Date(timeIntervalSince1970: 1_785_744_000)
+    let clock = Mutex(start.addingTimeInterval(86400))
+    let recorder = BrewCommandTelemetryRecorder.userOrigin(directory: directory, now: { clock.withLock { $0 } })
+    recorder.record(command: "install", arguments: [])
+    clock.withLock { $0 = start }
+    recorder.record(command: "upgrade", arguments: [])
+    clock.withLock { $0.addTimeInterval(Double(BrewCommandTelemetryLimitsV1.minimumWindowSeconds)) }
+    let restored = BrewCommandTelemetryRecorder.userOrigin(directory: directory, now: { clock.withLock { $0 } })
+    let report = restored.snapshot()
+    #expect(BrewCommandTelemetryProtocolV1.valid(report))
+    #expect(report.truncated)
+    #expect(report.counters.map(\.subcommand) == [.upgrade])
   }
 
   @Test("uses closed vocabulary, retains no argument text, and survives restart")
