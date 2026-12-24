@@ -30,7 +30,7 @@ func cleanupTerminatesClosesAndReaps() throws {
 @Test("cleanup before pipe setup still escalates when a writer stays open", .timeLimit(.minutes(1)))
 func cleanupBeforeNonblockingSetup() throws {
     var child = try TestProcessGroup.spawnIgnoringTermination()
-    defer { child.forceCleanupIfNeeded() }
+    defer { if child.stdoutRead >= 0 || child.stderrRead >= 0 { child.forceCleanupIfNeeded() } }
     // Cancellation can arrive between spawn and the executor setting O_NONBLOCK.
     // Keep a silent writer open independently of the child, even after SIGKILL.
     var pipeEnds: [Int32] = [-1, -1]
@@ -40,9 +40,10 @@ func cleanupBeforeNonblockingSetup() throws {
     let writer = pipeEnds[1]
     let finished = DispatchSemaphore(value: 0)
     let released = DispatchSemaphore(value: 0)
+    let expired = DispatchSemaphore(value: 0)
     DispatchQueue.global().async {
         if finished.wait(timeout: .now() + 10) == .timedOut {
-            Issue.record("cleanup blocked on a silent pipe")
+            expired.signal()
         }
         close(writer)
         released.signal()
@@ -52,6 +53,7 @@ func cleanupBeforeNonblockingSetup() throws {
     )
     finished.signal()
     released.wait()
+    #expect(expired.wait(timeout: .now()) == .timedOut, "cleanup blocked on a silent pipe")
     #expect(child.stdoutRead == -1)
     #expect(child.stderrRead == -1)
     var status: Int32 = 0

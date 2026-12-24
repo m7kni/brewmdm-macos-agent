@@ -764,6 +764,11 @@ enum HomebrewWaitStatus {
 }
 
 enum HomebrewProcessCleanup {
+    static func setNonBlocking(_ descriptor: Int32) -> Bool {
+        let flags = fcntl(descriptor, F_GETFL)
+        return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
+    }
+
     static func terminateAndReap(
         _ processIdentifier: pid_t,
         stdoutRead: inout Int32,
@@ -772,6 +777,10 @@ enum HomebrewProcessCleanup {
     ) {
         _ = kill(-processIdentifier, SIGTERM)
         let graceDeadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        // Cancellation or pipe setup failure can bring us here straight from
+        // spawn. A blocking read would prevent both escalation and reaping.
+        if stdoutRead >= 0, !setNonBlocking(stdoutRead) { closeDescriptor(&stdoutRead) }
+        if stderrRead >= 0, !setNonBlocking(stderrRead) { closeDescriptor(&stderrRead) }
         var childReaped = childWasAlreadyReaped
         while DispatchTime.now().uptimeNanoseconds < graceDeadline {
             drain(descriptor: &stdoutRead)
@@ -2298,8 +2307,8 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
             )
             throw MacOSHomebrewProcessError.cancelled
         }
-        guard setNonBlocking(descriptors.stdoutRead),
-              setNonBlocking(descriptors.stderrRead)
+        guard HomebrewProcessCleanup.setNonBlocking(descriptors.stdoutRead),
+              HomebrewProcessCleanup.setNonBlocking(descriptors.stderrRead)
         else {
             HomebrewProcessCleanup.terminateAndReap(
                 processIdentifier,
@@ -2456,11 +2465,6 @@ struct POSIXHomebrewProcessExecutor: HomebrewProcessOutputCapturing,
             if result < 0, errno == EINTR { continue }
             return nil
         }
-    }
-
-    private static func setNonBlocking(_ descriptor: Int32) -> Bool {
-        let flags = fcntl(descriptor, F_GETFL)
-        return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
     }
 
     private static func closeDescriptor(_ descriptor: inout Int32) {

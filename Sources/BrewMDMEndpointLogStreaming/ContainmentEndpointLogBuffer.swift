@@ -252,9 +252,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
               clock.now < deadline
         {
             attempts += 1
-            let remaining = clock.now.duration(to: deadline)
-            let timeout = min(retryPolicy.attemptTimeout, remaining)
-            let result = await attempt(work.operation, timeout: timeout)
+            let attemptDeadline = min(deadline, clock.now.advanced(by: retryPolicy.attemptTimeout))
+            let result = await attempt(work.operation, deadline: attemptDeadline)
             switch result {
             case .completed:
                 completed = true
@@ -375,11 +374,11 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
 
     private func attempt(
         _ operation: ContainmentEndpointLogOperation,
-        timeout: Duration
+        deadline: ContinuousClock.Instant
     ) async -> AttemptResult {
         let (events, continuation) = AsyncStream<AttemptResult>.makeStream()
         let recording = Task {
-            switch self.recorderForAttempt() {
+            switch await self.recorderForAttempt(deadline: deadline) {
             case .configuredUnavailable:
                 continuation.yield(.configuredUnavailable)
             case .factoryFailed:
@@ -388,7 +387,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 // A synchronous factory can ignore cancellation. Do not let
                 // one that completes after this attempt's deadline admit or
                 // persist an operation after the fallback has been emitted.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
                 do {
                     try await recorder.recordContainment(operation)
                     continuation.yield(.completed)
@@ -400,7 +399,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             }
         }
         let timeoutTask = Task {
-            try? await Task.sleep(for: timeout)
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
             continuation.yield(.timedOut)
         }
@@ -498,22 +497,22 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         case factoryFailed
     }
 
-    private func recorderForAttempt() -> RecorderAttempt {
+    private func recorderForAttempt(deadline: ContinuousClock.Instant) async -> RecorderAttempt {
         if let recorder = lock.withLock({ recorder }) { return .recorder(recorder) }
         guard let recorderFactory else { return .configuredUnavailable }
-        do {
-            let constructed = try recorderFactory()
-            // Construction runs inside the attempt Task. If its synchronous
-            // body ignored cancellation and crossed the deadline, discard the
-            // capability rather than retaining it for a later operation.
-            guard !Task.isCancelled else { return .factoryFailed }
-            return lock.withLock {
-                if let recorder { return .recorder(recorder) }
-                recorder = constructed
-                return .recorder(constructed)
+        // The synchronous factory may block in filesystem work. Keep the
+        // cooperative executor available to enforce the original deadline.
+        let built: (any EndpointLogStreamRecording)? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                guard ContinuousClock.now < deadline else { return continuation.resume(returning: nil) }
+                continuation.resume(returning: try? recorderFactory())
             }
-        } catch {
-            return .factoryFailed
+        }
+        guard let built, !Task.isCancelled, ContinuousClock.now < deadline else { return .factoryFailed }
+        return lock.withLock {
+            if let recorder { return .recorder(recorder) }
+            recorder = built
+            return .recorder(built)
         }
     }
 
