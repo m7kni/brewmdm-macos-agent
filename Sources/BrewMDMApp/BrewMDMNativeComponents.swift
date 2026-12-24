@@ -471,6 +471,7 @@ struct BrewMDMUpgradeDeferralCard: View {
               Text(presentation.title)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
+                .help(presentation.title)
               Spacer(minLength: 4)
               BrewMDMStatusPill(text: presentation.stateTitle, tone: presentation.tone)
             }
@@ -489,6 +490,26 @@ struct BrewMDMUpgradeDeferralCard: View {
       }
       .accessibilityElement(children: .combine)
       .accessibilityIdentifier("brewmdm-upgrade-deferral-\(deferral.targetIdentity)")
+    }
+  }
+}
+
+/// Keep the instructions and copy action on the same clock as the code.
+struct BrewMDMApprovalTimeline<Content: View>: View {
+  let presentation: BrewMDMEnrollmentPresentation
+  let model: BrewMDMStatusViewModel
+  @ViewBuilder let content: (String, Date) -> Content
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      let _ = model.postEnrollmentExpiryAnnouncement(
+        expiresAt: presentation.expiresAt, now: context.date)
+      if let code = presentation.currentCode(at: context.date) {
+        content(code, context.date)
+      } else {
+        Text("This code has expired. Wait for a new code before sending it to your administrator.")
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
   }
 }

@@ -123,6 +123,10 @@ enum BrewMDMFirstRunCopy {
   static let readOnlyCommands =
     "It reads your Homebrew inventory with four fixed read-only commands: what is installed, details of the formulae your policy lists, what is outdated, and your Homebrew version. It does not read your files, your browsing or your keystrokes."
 
+  static let notificationExplanation =
+    "BrewMDM can notify you about enrollment, compliance, software requests, software changes and agent updates. "
+    + "You may also see upgrade reminders and administrator messages."
+
   static let rotation =
     "A new code is issued when this one expires. Anything you shared before then stops working."
   static let menuBarHandoff =
@@ -241,14 +245,12 @@ struct BrewMDMFirstRunView: View {
         .accessibilityHidden(true)
       Text("Let BrewMDM tell you when something changes")
         .font(.title2.weight(.semibold))
-      Text(
-        "Three things, and nothing else: your enrollment was approved, a software request was answered, or this Mac’s compliance changed. macOS will ask you to confirm."
-      )
+      Text(BrewMDMFirstRunCopy.notificationExplanation)
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       GroupBox {
         Text(
-          "Without them, the menu-bar icon is the only signal. You can change this later in macOS Settings."
+          "You can still open BrewMDM to check status and read messages. Change notifications in System Settings."
         )
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -276,48 +278,50 @@ struct BrewMDMFirstRunView: View {
 
   private func awaitingApproval(_ presentation: BrewMDMEnrollmentPresentation) -> some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("Send this code to your administrator")
-        .font(.title2.weight(.semibold))
-      Text(
-        "They approve this Mac in the BrewMDM console. It cannot be approved here, and nothing happens until they do."
-      )
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        let countdown = BrewMDMEnrollmentAccessibility.countdown(
-          expiresAt: presentation.expiresAt, now: context.date)
-        let _ = status.postEnrollmentExpiryAnnouncement(
-          expiresAt: presentation.expiresAt, now: context.date)
-        GroupBox {
-          VStack(spacing: 12) {
-            VStack(spacing: 12) {
-              Text(presentation.locatorCode)
-                .font(.title.monospaced().weight(.semibold))
-                .textSelection(.enabled)
-              LabeledContent("Expires in", value: countdown)
-                .accessibilityIdentifier("brewmdm-enrollment-expiry")
-                .accessibilityRespondsToUserInteraction(false)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(
-              BrewMDMEnrollmentAccessibility.label(
-                code: presentation.locatorCode,
-                expiresAt: presentation.expiresAt,
-                now: context.date
-              )
-            )
-            .accessibilityIdentifier("brewmdm-enrollment-code")
-            Button("Copy code") { copy(presentation.locatorCode) }
-              .buttonStyle(.borderedProminent)
-              .tint(BrewMDMNativeColors.accent)
-          }
-          .frame(maxWidth: .infinity)
-        }
-      }
-      GroupBox {
-        Text(BrewMDMFirstRunCopy.rotation)
+      BrewMDMApprovalTimeline(presentation: presentation, model: status) { code, now in
+        VStack(alignment: .leading, spacing: 16) {
+          Text("Send this code to your administrator")
+            .font(.title2.weight(.semibold))
+          Text(
+            "They approve this Mac in the BrewMDM console. It cannot be approved here, and nothing happens until they do."
+          )
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
+          let countdown = BrewMDMEnrollmentAccessibility.countdown(
+            expiresAt: presentation.expiresAt, now: now)
+          GroupBox {
+            VStack(spacing: 12) {
+              VStack(spacing: 12) {
+                Text(code)
+                  .font(.title.monospaced().weight(.semibold))
+                  .textSelection(.enabled)
+                LabeledContent("Expires in", value: countdown)
+                  .accessibilityIdentifier("brewmdm-enrollment-expiry")
+                  .accessibilityRespondsToUserInteraction(false)
+              }
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel(
+                BrewMDMEnrollmentAccessibility.label(
+                  code: code,
+                  expiresAt: presentation.expiresAt,
+                  now: now
+                )
+              )
+              .accessibilityIdentifier("brewmdm-enrollment-code")
+              Button("Copy code") {
+                if let current = presentation.currentCode(at: .now) { copy(current) }
+              }
+                .buttonStyle(.borderedProminent)
+                .tint(BrewMDMNativeColors.accent)
+            }
+            .frame(maxWidth: .infinity)
+          }
+          GroupBox {
+            Text(BrewMDMFirstRunCopy.rotation)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
       }
       Text("You can close this. The menu bar keeps waiting.")
         .font(.caption)

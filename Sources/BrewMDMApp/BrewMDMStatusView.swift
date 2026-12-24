@@ -115,7 +115,7 @@ struct BrewMDMMainView: View {
     else {
       return base
     }
-    return ("Enrolled · checked in \(shortTime(checkIn))", base.tone)
+    return ("Enrolled · checked in \(BrewMDMNativePresentation.checkInText(checkIn))", base.tone)
   }
 
   @ViewBuilder
@@ -176,7 +176,7 @@ struct BrewMDMMainView: View {
         BrewMDMStatusHero(presentation: windowHero)
         if let checkIn = viewModel.snapshot?.lastCheckInAt {
           HStack(spacing: 30) {
-            BrewMDMFigure(value: shortTime(checkIn), label: "Last check-in")
+            BrewMDMFigure(value: BrewMDMNativePresentation.checkInText(checkIn), label: "Last check-in")
             if let counts = viewModel.catalogueCounts {
               BrewMDMFigure(value: "\(counts.available)", label: "Available software")
               BrewMDMFigure(
@@ -559,65 +559,67 @@ struct BrewMDMMainView: View {
       GroupBox("Enrollment") {
         VStack(alignment: .leading, spacing: 10) {
           if case .awaitingApproval(let presentation) = viewModel.status {
-            if presentation.locatorRotated {
-              Label(
-                "Enrollment code rotated. The previous code is invalid.",
-                systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
-              )
-              .foregroundStyle(.secondary)
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-              let countdown = BrewMDMEnrollmentAccessibility.countdown(
-                expiresAt: presentation.expiresAt, now: context.date)
-              let _ = viewModel.postEnrollmentExpiryAnnouncement(
-                expiresAt: presentation.expiresAt, now: context.date)
-              VStack(alignment: .leading, spacing: 8) {
-                LabeledContent("Enrollment code") {
-                  Text(presentation.locatorCode)
-                    .font(.title2.weight(.semibold).monospaced())
-                    .textSelection(.enabled)
-                }
-                LabeledContent("Expires in", value: countdown)
-                  .monospacedDigit()
-                  .accessibilityIdentifier("brewmdm-enrollment-expiry")
-                  .accessibilityRespondsToUserInteraction(false)
-              }
-              .accessibilityElement(children: .ignore)
-              .accessibilityLabel(
-                BrewMDMEnrollmentAccessibility.label(
-                  code: presentation.locatorCode,
-                  expiresAt: presentation.expiresAt,
-                  now: context.date
-                )
-              )
-              .accessibilityIdentifier("brewmdm-enrollment-code")
-            }
-            Button("Copy code") { copy(presentation.locatorCode) }
-              .buttonStyle(.borderedProminent)
-            Divider()
-            Text("What happens next")
-              .font(.headline)
-            ForEach(
-              Array(BrewMDMNativePresentation.enrollmentApprovalSteps.enumerated()),
-              id: \.offset
-            ) { index, step in
-              HStack(alignment: .firstTextBaseline) {
-                Text("\(index + 1).")
-                  .monospacedDigit()
+            BrewMDMApprovalTimeline(presentation: presentation, model: viewModel) { code, now in
+              VStack(alignment: .leading, spacing: 10) {
+                if presentation.locatorRotated {
+                  Label(
+                    "Enrollment code rotated. The previous code is invalid.",
+                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                  )
                   .foregroundStyle(.secondary)
-                  .accessibilityHidden(true)
-                Text(step)
+                }
+                let countdown = BrewMDMEnrollmentAccessibility.countdown(
+                  expiresAt: presentation.expiresAt, now: now)
+                VStack(alignment: .leading, spacing: 8) {
+                  LabeledContent("Enrollment code") {
+                    Text(code)
+                      .font(.title2.weight(.semibold).monospaced())
+                      .textSelection(.enabled)
+                  }
+                  LabeledContent("Expires in", value: countdown)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("brewmdm-enrollment-expiry")
+                    .accessibilityRespondsToUserInteraction(false)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                  BrewMDMEnrollmentAccessibility.label(
+                    code: code,
+                    expiresAt: presentation.expiresAt,
+                    now: now
+                  )
+                )
+                .accessibilityIdentifier("brewmdm-enrollment-code")
+                Button("Copy code") {
+                  if let current = presentation.currentCode(at: .now) { copy(current) }
+                }
+                  .buttonStyle(.borderedProminent)
+                Divider()
+                Text("What happens next")
+                  .font(.headline)
+                ForEach(
+                  Array(BrewMDMNativePresentation.enrollmentApprovalSteps.enumerated()),
+                  id: \.offset
+                ) { index, step in
+                  HStack(alignment: .firstTextBaseline) {
+                    Text("\(index + 1).")
+                      .monospacedDigit()
+                      .foregroundStyle(.secondary)
+                      .accessibilityHidden(true)
+                    Text(step)
+                      .fixedSize(horizontal: false, vertical: true)
+                  }
+                }
+                Text(BrewMDMNativePresentation.enrollmentCloseableGuidance)
+                  .foregroundStyle(.secondary)
                   .fixedSize(horizontal: false, vertical: true)
+                Text(
+                  "A new code is issued when this one expires. Nothing is installed or changed until this Mac is approved."
+                )
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
               }
             }
-            Text(BrewMDMNativePresentation.enrollmentCloseableGuidance)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-            Text(
-              "A new code is issued when this one expires. Nothing is installed or changed until this Mac is approved."
-            )
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
           } else {
             Text(enrollmentSummary)
           }
@@ -735,7 +737,7 @@ struct BrewMDMMainView: View {
       }
       GroupBox("Notifications") {
         VStack(alignment: .leading, spacing: 8) {
-          Toggle("Install and removal completion", isOn: $operationNotifications)
+          Toggle("Software changes and upgrade reminders", isOn: $operationNotifications)
           Toggle("Software request decisions", isOn: $requestNotifications)
           Toggle("Agent updates", isOn: $updateNotifications)
         }
@@ -1140,12 +1142,6 @@ struct BrewMDMMainView: View {
     )
   }
 
-  private func shortTime(_ timestamp: UInt64) -> String {
-    Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(
-      date: .omitted,
-      time: .shortened
-    )
-  }
 
   private func copy(_ value: String) {
     NSPasteboard.general.clearContents()

@@ -4,10 +4,37 @@ import BrewMDMReportingTransport
 import BrewMDMXPC
 import Foundation
 import Testing
+import Synchronization
 
 @testable import BrewMDMDaemon
 
 struct BrewMDMDaemonCompanionNoticesTests {
+  @Test("Notice reads and acknowledgements invalidate only a rejected session",
+        arguments: [401, 503], [true, false])
+  func rejectedSession(status: Int, acknowledging: Bool) async throws {
+    let credential = try DeviceSessionCredential(bytes: Data(0..<32))
+    let transport = NoticeTransportFixture(query: Data(), receipt: Data(), status: status)
+    let invalidations = Mutex<[Bool]>([])
+    let service = BrewMDMDaemonCompanionNotices(
+      requestContext: { (transport, credential) },
+      invalidateSession: { rejected in invalidations.withLock { $0.append(rejected === credential) } }
+    )
+    let user = BrewMDMLocalMacOSUser(uid: 501, auditSessionID: 23)
+    await #expect(throws: AgentHTTPTransportError.invalidResponse) {
+      if acknowledging {
+        _ = try await service.reportNotice(
+          "11111111-1111-4111-8111-111111111111", event: .acknowledged, for: user
+        )
+      } else {
+        _ = try await service.notices(for: user)
+      }
+    }
+    let calls = await transport.calls
+    #expect(calls.query.count == (acknowledging ? 0 : 1))
+    #expect(calls.receipt.count == (acknowledging ? 1 : 0))
+    #expect(invalidations.withLock { $0 } == (status == 401 ? [true] : []))
+  }
+
   @Test("the status service queries and acknowledges notices only for its authorised peer")
   func companionPeerCanReadAndAcknowledge() async throws {
     let vectors = try Self.vectors()
@@ -112,7 +139,10 @@ private actor NoticeTransportFixture: AgentHTTPTransport {
   private let receipt: Data
   private(set) var calls: (query: [Data], receipt: [Data]) = ([], [])
 
-  init(query: Data, receipt: Data) {
+  private let status: Int
+
+  init(query: Data, receipt: Data, status: Int = 200) {
+    self.status = status
     self.query = query
     self.receipt = receipt
   }
@@ -121,19 +151,19 @@ private actor NoticeTransportFixture: AgentHTTPTransport {
     -> AgentHTTPResponse
   {
     calls.query.append(body)
-    return Self.success(query)
+    return response(query)
   }
 
   func companionNoticeReceipt(body: Data, credential _: DeviceSessionCredential) async throws
     -> AgentHTTPResponse
   {
     calls.receipt.append(body)
-    return Self.success(receipt)
+    return response(receipt)
   }
 
-  private static func success(_ data: Data) -> AgentHTTPResponse {
+  private func response(_ data: Data) -> AgentHTTPResponse {
     .init(
-      statusCode: 200, retryAfter: nil, body: data, contentType: "application/json",
+      statusCode: status, retryAfter: nil, body: data, contentType: "application/json",
       cacheControl: "no-store")
   }
 

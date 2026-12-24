@@ -134,11 +134,11 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
                 try JSONEncoder().encode(Record(manifestTransport: manifestTransport)),
                 in: directoryDescriptor, named: Self.recordTemporaryName
             )
-            defer { _ = unlinkat(directoryDescriptor, Self.recordTemporaryName, 0) }
-            guard renameat(directoryDescriptor, Self.packageTemporaryName, directoryDescriptor, Self.packageName) == 0,
-                  renameat(directoryDescriptor, Self.recordTemporaryName, directoryDescriptor, Self.recordName) == 0
-            else { throw EndpointUpdateStoreError.persistence }
-            _ = fsync(directoryDescriptor)
+            guard renameat(directoryDescriptor, Self.packageTemporaryName, directoryDescriptor, Self.packageName) == 0 else {
+                _ = unlinkat(directoryDescriptor, Self.recordTemporaryName, 0)
+                throw EndpointUpdateStoreError.persistence
+            }
+            try publishManifest(in: directoryDescriptor)
         }
     }
 
@@ -150,36 +150,55 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
         }
     }
 
+    private func publishManifest(in directory: Int32) throws {
+        guard renameat(directory, Self.recordTemporaryName, directory, Self.recordName) == 0 else {
+            throw EndpointUpdateStoreError.persistence
+        }
+        _ = fsync(directory)
+    }
+
     private func readLocked() throws -> EndpointUpdateStagedPackage? {
-        try withExclusiveDirectoryLock { directoryDescriptor in
-            guard let recordData = try readFile(
-                directoryDescriptor: directoryDescriptor,
-                named: Self.recordName,
+        try withExclusiveDirectoryLock { directory in
+            let published = try readFile(
+                directoryDescriptor: directory, named: Self.recordName,
                 maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes
-            ) else {
-                return nil
+            )
+            // The package rename consumes its temporary. Before that point even
+            // a matching digest can belong to the previous release.
+            var status = stat()
+            var pending: Data?
+            if !readsExistingLockOnly,
+               fstatat(directory, Self.packageTemporaryName, &status, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT {
+                pending = try? readFile(
+                    directoryDescriptor: directory, named: Self.recordTemporaryName,
+                    maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes
+                )
             }
-            guard let packageData = try readFile(
-                directoryDescriptor: directoryDescriptor,
-                named: Self.packageName,
+            guard published != nil || pending != nil else { return nil }
+            guard let package = try readFile(
+                directoryDescriptor: directory, named: Self.packageName,
                 maximumBytes: EndpointUpdateLimitsV1.maximumPackageSizeBytes
-            ),
-                  let record = try? JSONDecoder().decode(Record.self, from: recordData),
-                  let manifest = try? EndpointUpdateProtocolV1.decodeManifest(record.manifestTransport),
-                  packageData.count == manifest.packageSizeBytes,
-                  DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
-                      Data(SHA256.hash(data: packageData))
-                  ) == manifest.packageSha256
-            else {
-                throw EndpointUpdateStoreError.persistence
+            ) else { throw EndpointUpdateStoreError.persistence }
+            let digest = DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(Data(SHA256.hash(data: package)))
+            func matchingManifest(_ data: Data?) -> EndpointUpdateManifestV1? {
+                guard let data, let record = try? JSONDecoder().decode(Record.self, from: data),
+                      let manifest = try? EndpointUpdateProtocolV1.decodeManifest(record.manifestTransport),
+                      package.count == manifest.packageSizeBytes, digest == manifest.packageSha256
+                else { return nil }
+                return manifest
             }
-            return EndpointUpdateStagedPackage(manifest: manifest, packageData: packageData)
+            if let manifest = matchingManifest(pending) {
+                try publishManifest(in: directory)
+                return EndpointUpdateStagedPackage(manifest: manifest, packageData: package)
+            }
+            guard let manifest = matchingManifest(published) else { throw EndpointUpdateStoreError.persistence }
+            return EndpointUpdateStagedPackage(manifest: manifest, packageData: package)
         }
     }
 
     package func clear() throws {
         try withExclusiveDirectoryLock { directoryDescriptor in
-            for name in [Self.recordName, Self.packageName] {
+            for name in [Self.recordTemporaryName, Self.recordName, Self.packageName] {
                 guard unlinkat(directoryDescriptor, name, 0) == 0 || errno == ENOENT else {
                     throw EndpointUpdateStoreError.persistence
                 }
