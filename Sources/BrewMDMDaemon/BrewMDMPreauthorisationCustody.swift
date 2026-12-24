@@ -34,6 +34,13 @@ extension BrewMDMPreauthorisationConsuming {
     package func hold(_: Data) throws -> BrewMDMPreauthorisationHold? { nil }
 }
 
+// A child between fork and exec can still share this open file description.
+// End the lock when the token operation ends, even if another copy is open.
+private func closeLockedToken(_ descriptor: Int32) {
+    _ = flock(descriptor, LOCK_UN)
+    _ = close(descriptor)
+}
+
 /// The lock on a staged token. It ends when it is released or the process stops.
 package final class BrewMDMPreauthorisationHold: Sendable {
     private let descriptor: Mutex<Int32?>
@@ -43,7 +50,7 @@ package final class BrewMDMPreauthorisationHold: Sendable {
 
     package func release() {
         descriptor.withLock { held in
-            if let descriptor = held { _ = close(descriptor) }
+            if let descriptor = held { closeLockedToken(descriptor) }
             held = nil
         }
     }
@@ -111,7 +118,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         defer { _ = close(parent) }
 
         guard let descriptor = try openLockedToken(parent, name) else { return nil }
-        defer { _ = close(descriptor) }
+        defer { closeLockedToken(descriptor) }
 
         try validateDirectory(
             parent,
@@ -174,7 +181,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         try validateDirectory(parent, owner: parentOwner, group: parentGroup, mode: parentMode)
 
         guard let descriptor = try openLockedToken(parent, name) else { return }
-        defer { _ = close(descriptor) }
+        defer { closeLockedToken(descriptor) }
 
         var opened = stat()
         guard fstat(descriptor, &opened) == 0,
@@ -478,10 +485,13 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
             if errno == ENOENT { return .nothingStaged }
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
-        defer { _ = close(source) }
+        guard flock(source, LOCK_EX | LOCK_NB) == 0 else {
+            _ = close(source)
+            throw BrewMDMPreauthorisationCustodyError.unsafeRecord
+        }
+        defer { closeLockedToken(source) }
         var sourceStatus = stat()
-        guard flock(source, LOCK_EX | LOCK_NB) == 0,
-              fstat(source, &sourceStatus) == 0,
+        guard fstat(source, &sourceStatus) == 0,
               (sourceStatus.st_mode & S_IFMT) == S_IFREG,
               sourceStatus.st_uid == sourceOwner,
               sourceStatus.st_gid == sourceGroup,
@@ -520,7 +530,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
         } catch is TokenLockHeld {
             return .claimHeld
         }
-        defer { if let retained { _ = close(retained) } }
+        defer { if let retained { closeLockedToken(retained) } }
         // Prepare an unpublished file while holding the staging inode lock. Retire
         // the source durably before publishing the target, so an interrupted install
         // cannot offer a second copy on retry. If interrupted here, restage a new grant.
@@ -565,7 +575,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
               (status.st_mode & 0o7777) == DarwinBrewMDMPreauthorisationCustodyContract.fileMode,
               status.st_nlink == 1
         else {
-            _ = close(descriptor)
+            closeLockedToken(descriptor)
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         return descriptor
@@ -618,6 +628,8 @@ private func lockNamedFile(_ descriptor: Int32, _ parent: Int32, _ name: String)
         if errno == EWOULDBLOCK { throw TokenLockHeld() }
         throw BrewMDMPreauthorisationCustodyError.unsafeRecord
     }
+    var matches = false
+    defer { if !matches { _ = flock(descriptor, LOCK_UN) } }
     var opened = stat()
     var named = stat()
     guard fstat(descriptor, &opened) == 0 else { throw BrewMDMPreauthorisationCustodyError.unsafeRecord }
@@ -625,7 +637,8 @@ private func lockNamedFile(_ descriptor: Int32, _ parent: Int32, _ name: String)
         if errno == ENOENT { return false }
         throw BrewMDMPreauthorisationCustodyError.unsafeRecord
     }
-    return named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
+    matches = named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
+    return matches
 }
 
 private func splitCustodyPath(_ path: String) -> (String, String) {
