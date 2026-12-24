@@ -97,6 +97,15 @@ struct TapOperationExecutionTests {
         }
     }
 
+    @Test("tap repository paths count every slash before a combining mark")
+    func tapPathSeparators() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let configuration = TapRepositoryConfiguration(tapsRoot: root.path)
+        #expect(throws: MacOSHomebrewProcessError.launchFailed) {
+            try configuration.validate(tapName: "example/tools/\u{301}extra")
+        }
+    }
+
     @Test("the frozen K2 public-remote corpus retains its digest and endpoint verdicts")
     func frozenPublicRemoteCorpusMatchesEndpointValidator() throws {
         let url = URL(filePath: #filePath).deletingLastPathComponent()

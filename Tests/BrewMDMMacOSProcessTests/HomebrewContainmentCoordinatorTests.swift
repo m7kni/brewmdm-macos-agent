@@ -2210,6 +2210,24 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(Observer.safeGreedyCaskArtifactName("\u{301}tool"))
     }
 
+    @Test("the manifest retains separate records for distinct directory entry bytes")
+    func manifestRecordSpellings() throws {
+        typealias Observer = DarwinHomebrewGreedyCaskArtifactObserver
+        var state = Observer.ManifestState()
+        let paths = ["Contents/K", "Contents/\u{212A}"]
+        for (offset, path) in paths.enumerated() {
+            let identity = Observer.FileIdentity(
+                device: 1, inode: UInt64(offset + 1), mode: S_IFREG, size: 1,
+                modifiedAt: timespec(), changedAt: timespec()
+            )
+            try state.append(.init(path: path, kind: .file, identity: identity, payload: Data([UInt8(offset)])))
+        }
+        #expect(state.records.count == 2)
+        for (offset, path) in paths.enumerated() {
+            #expect(state.records[Data(path.utf8)]?.payload == Data([UInt8(offset)]))
+        }
+    }
+
     @Test("a combining mark begins a new component in a contained relative link")
     func greedyCaskArtifactLeadingMark() throws {
         let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
