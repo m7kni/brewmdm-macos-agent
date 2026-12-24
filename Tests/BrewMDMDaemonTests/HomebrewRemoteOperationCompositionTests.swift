@@ -1009,6 +1009,56 @@ struct HomebrewRemoteOperationCompositionTests {
         ))
     }
 
+    @Test("repeated scan and upload disagreement backs off without acknowledging the scan")
+    func persistentScanMismatch() async throws {
+        let probe = PublicationProbe()
+        let scanned = Data([1])
+        let uploaded = Data([2])
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { _ in
+                try await probe.report()
+                return uploaded
+            },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+        let monitor = HomebrewInventoryChangeMonitor(scan: { scanned }, publisher: publisher)
+        for expected in [1, 2, 2, 3, 3, 3, 3, 4] {
+            await monitor.scanForChanges()
+            #expect(await eventually { await probe.completedReportCount >= expected })
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(await probe.reportCount == expected)
+        }
+        await publisher.publish(signature: Data([3]))
+        #expect(await eventually { await probe.reportCount == 5 })
+    }
+
+    @Test("a failing custom attribute retries alone and backs off until it succeeds")
+    func retryOnlyCustomAttribute() async throws {
+        let inventory = PublicationProbe()
+        let edges = PublicationProbe()
+        let attributes = PublicationProbe(failures: [true, true, false])
+        let publisher = HomebrewInventoryPublicationPublisher(
+            report: { signature in
+                try await inventory.report()
+                return signature
+            },
+            dependencyEdgesReport: { try await edges.report() },
+            customAttributeReport: { try await attributes.report() },
+            statusStore: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            now: { 123 }
+        )
+        let monitor = HomebrewInventoryChangeMonitor(scan: { Data([1]) }, publisher: publisher)
+        for expected in [1, 2, 2, 3, 3] {
+            await monitor.scanForChanges()
+            #expect(await eventually { await attributes.completedReportCount >= expected })
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(await attributes.reportCount == expected)
+            #expect(await inventory.reportCount == 1)
+            #expect(await edges.reportCount == 1)
+        }
+    }
+
     @Test("a secondary artefact failure does not relabel a successful inventory snapshot")
     func secondaryFailureDoesNotRelabelSnapshotSuccess() async {
         let inventoryProbe = PublicationProbe()
@@ -1035,8 +1085,8 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(await eventually { await customAttributeProbe.reportCount == 1 })
         await publisher.publish(signature: signature)
         #expect(await eventually { await dependencyProbe.reportCount == 2 })
-        #expect(await inventoryProbe.reportCount == 2)
-        #expect(await customAttributeProbe.reportCount == 2)
+        #expect(await inventoryProbe.reportCount == 1)
+        #expect(await customAttributeProbe.reportCount == 1)
         let snapshot = statusStore.daemonStatus()
         #expect(snapshot.state == .enrolled)
         #expect(snapshot.blockingReason == nil)
