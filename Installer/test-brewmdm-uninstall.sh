@@ -532,6 +532,25 @@ unset BREWMDM_TEST_BOOTOUT_STICKY BREWMDM_TEST_FAST_SLEEP
 [ "$sticky_scripts_status" -eq 75 ] || { echo "a script job that never ended exited $sticky_scripts_status" >&2; exit 1; }
 [ "$(cat "$events")" = "bootout system/$identifier_prefix.scripts" ] || { echo 'the uninstall went on while a script still ran' >&2; exit 1; }
 
+# A successful bootout can leave an update or a package operation winding down.
+for writer in apply containment; do
+  : > "$events"
+  reset_services
+  make_assets
+  set +e
+  BREWMDM_TEST_BOOTOUT_STICKY="system/$identifier_prefix.$writer" BREWMDM_TEST_FAST_SLEEP=1 \
+    run_uninstaller "$uninstaller" 0
+  writer_status=$?
+  set -e
+  unset BREWMDM_TEST_BOOTOUT_STICKY BREWMDM_TEST_FAST_SLEEP
+  [ "$writer_status" -eq 75 ] || { echo "a live $writer job exited $writer_status" >&2; exit 1; }
+  [ "$(tail -n 1 "$events")" = "bootout system/$identifier_prefix.$writer" ] || {
+    echo "uninstall continued while $writer was running" >&2
+    exit 1
+  }
+  test -e "$temporary_root/launchdaemons/$identifier_prefix.$writer.plist"
+done
+
 # A script that the runner started would end itself by stopping the runner.
 : > "$events"
 reset_services
