@@ -246,6 +246,35 @@ struct OfflinePolicyEvaluatorTests {
         #expect(evaluation.coverageComplete == false)
     }
 
+    @Test("a null licence leaves other findings intact")
+    func partialLicenceEvidence() throws {
+        let evaluator = try makeEvaluator(
+            formulae: rules(admission: .open),
+            casks: rules(admission: .open),
+            forbiddenLicences: ["GPL-3.0-only"]
+        )
+        let dependency = "homebrew/core/zlib"
+        var evidence = candidateEvidence(expression: "GPL-3.0-only")
+        evidence.packages.append(.init(
+            package: .init(kind: .formula, identity: dependency),
+            direct: false, closureDepth: 1, licenceExpression: nil
+        ))
+
+        let direct = evaluator.evaluateCandidate(evidence)
+        #expect(direct.directFinding == .forbiddenLicence)
+        #expect(direct.closureFindings == [.init(identity: dependency, finding: .unknown)])
+        #expect(!direct.coverageComplete)
+        #expect(direct.blocksAdmission)
+
+        evidence.packages[0].licenceExpression = nil
+        evidence.packages[1].licenceExpression = "GPL-3.0-only"
+        let transitive = evaluator.evaluateCandidate(evidence)
+        #expect(transitive.directFinding == .unknown)
+        #expect(transitive.closureFindings == [.init(identity: dependency, finding: .forbiddenLicence)])
+        #expect(!transitive.coverageComplete)
+        #expect(!transitive.blocksAdmission)
+    }
+
     @Test("dependency licence violations are reported but do not block the direct candidate")
     func dependencyViolationDoesNotBlock() throws {
         let evaluator = try makeEvaluator(
