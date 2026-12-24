@@ -78,7 +78,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     /// The journal for one apply or restore pass, and the shared inodes it has
     /// already changed.
     private struct MutationPass {
-        let journal: [String: HomebrewOwnershipEntry]
+        let journal: [Data: HomebrewOwnershipEntry]
         /// Every snapshot path naming each regular-file inode, in snapshot order.
         let linkGroups: [HomebrewOwnershipStableIdentity: [String]]
         var changedInodes = Set<HomebrewOwnershipStableIdentity>()
@@ -102,7 +102,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private struct LinkGroupCheck {
         let identity: HomebrewOwnershipStableIdentity
         let paths: [String]
-        let journal: [String: HomebrewOwnershipEntry]
+        let journal: [Data: HomebrewOwnershipEntry]
         let failure: HomebrewOwnershipMigrationError
     }
 
@@ -437,9 +437,9 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         rootDescriptor: Int32
     ) throws {
         guard !traversal.hardLinks.isEmpty else { return }
-        var directories: [String: HomebrewOwnershipEntry] = [:]
+        var directories: [Data: HomebrewOwnershipEntry] = [:]
         for entry in traversal.entries where entry.kind == .directory {
-            directories[entry.path] = entry
+            directories[entry.pathBytes] = entry
         }
         for (identity, sightings) in traversal.hardLinks {
             guard let first = sightings.first,
@@ -585,18 +585,18 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private func journalIndex(
         _ snapshot: HomebrewOwnershipSnapshot,
         rootStatus: stat
-    ) throws -> [String: HomebrewOwnershipEntry] {
+    ) throws -> [Data: HomebrewOwnershipEntry] {
         guard !snapshot.entries.isEmpty else { throw HomebrewOwnershipMigrationError.preflightFailed }
-        var journal: [String: HomebrewOwnershipEntry] = [:]
+        var journal: [Data: HomebrewOwnershipEntry] = [:]
         for entry in snapshot.entries {
             guard entry.path == prefixPath || entry.path.hasPrefix(prefixPath + "/"),
                   entry.stableIdentity != nil,
-                  journal.updateValue(entry, forKey: entry.path) == nil
+                  journal.updateValue(entry, forKey: entry.pathBytes) == nil
             else {
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
         }
-        guard let root = journal[prefixPath], root.stableIdentity == stableIdentity(rootStatus) else {
+        guard let root = journal[Data(prefixPath.utf8)], root.stableIdentity == stableIdentity(rootStatus) else {
             throw HomebrewOwnershipMigrationError.preflightFailed
         }
         return journal
@@ -750,7 +750,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     private func withParentDescriptor<Result>(
         rootDescriptor: Int32,
         components: [String],
-        journal: [String: HomebrewOwnershipEntry],
+        journal: [Data: HomebrewOwnershipEntry],
         failure: HomebrewOwnershipMigrationError,
         _ body: (Int32, String) throws -> Result
     ) throws -> Result {
@@ -762,7 +762,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
 
         for component in components.dropLast() {
             displayPath += "/" + component
-            guard let expected = journal[displayPath], expected.kind == .directory else {
+            guard let expected = journal[Data(displayPath.utf8)], expected.kind == .directory else {
                 throw failure
             }
             var before = stat()

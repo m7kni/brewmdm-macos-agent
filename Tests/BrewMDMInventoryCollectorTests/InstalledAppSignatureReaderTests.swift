@@ -31,6 +31,16 @@ struct InstalledAppSignatureReaderTests {
         return try body(root.path)
     }
 
+    @Test("mixed-case bundle extensions count at both search depths")
+    func mixedCaseBundleExtensions() throws {
+        let second = "example.invalid.Nested"
+        let answers = try withApplications(["Editor.APP": Self.app, "Vendor/Viewer.App": second]) { root in
+            DarwinInstalledAppSignatureReader(applicationsPath: root) { _ in Self.signed("ABCDE12345") }
+                .installedSignatures(bundleIdentifiers: [Self.app, second])
+        }
+        #expect(answers == [Self.app: Self.signed("ABCDE12345"), second: Self.signed("ABCDE12345")])
+    }
+
     @Test("reads the signature of a named app only, in the folder and one level below")
     func readsNamedAppsOnly() throws {
         let read = Mutex<Set<String>>([])

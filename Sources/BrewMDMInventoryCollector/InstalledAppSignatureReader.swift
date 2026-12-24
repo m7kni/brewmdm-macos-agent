@@ -62,7 +62,7 @@ public struct DarwinInstalledAppSignatureReader: InstalledAppSignatureReading {
         for name in names.sorted() {
             guard entries <= maximumEntries else { return nil }
             let path = "\(applicationsPath)/\(name)"
-            if name.hasSuffix(".app") {
+            if name.lowercased().hasSuffix(".app") {
                 bundles.append(path)
                 continue
             }
@@ -70,7 +70,7 @@ public struct DarwinInstalledAppSignatureReader: InstalledAppSignatureReading {
             guard type == .typeDirectory else { continue }
             guard let nested = try? files.contentsOfDirectory(atPath: path) else { return nil }
             entries += nested.count
-            bundles += nested.sorted().filter { $0.hasSuffix(".app") }.map { "\(path)/\($0)" }
+            bundles += nested.sorted().filter { $0.lowercased().hasSuffix(".app") }.map { "\(path)/\($0)" }
         }
         return entries <= maximumEntries ? bundles : nil
     }

@@ -384,7 +384,7 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         guard components.count >= 2 else { return [] }
         var paths: [String] = []
         for index in 0 ..< (components.count - 1)
-            where components[index].hasSuffix(".app") && components[index + 1] == "Contents"
+            where components[index].lowercased().hasSuffix(".app") && components[index + 1].lowercased() == "contents"
         {
             paths.append("/" + components[0 ... index].joined(separator: "/"))
         }
@@ -395,7 +395,8 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
         fromProcessOutput output: String,
         limit: Int
     ) -> (paths: [String], incomplete: Bool)? {
-        var seen: Set<String> = []
+        // A volume can distinguish spellings that Swift strings compare equal.
+        var seen: Set<Data> = []
         var bundles: [String] = []
         let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
         var incomplete = lines.isEmpty
@@ -407,7 +408,7 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
                 continue
             }
             for bundlePath in Self.enclosingAppBundlePaths(forCommandPath: path) {
-                guard seen.insert(bundlePath).inserted else { continue }
+                guard seen.insert(Data(bundlePath.utf8)).inserted else { continue }
                 guard bundles.count < limit else { return nil }
                 bundles.append(bundlePath)
             }
@@ -447,7 +448,7 @@ private final class PendingAppPassReads: AppObservationProcessRunning {
     private struct Reads {
         var sample: AppObservationProcessResult??
         var executablePaths: [Int32: String?] = [:]
-        var identifiers: [String: AppBundleIdentifierLookup] = [:]
+        var identifiers: [Data: AppBundleIdentifierLookup] = [:]
     }
 
     private let source: any AppObservationProcessRunning
@@ -491,10 +492,11 @@ private final class PendingAppPassReads: AppObservationProcessRunning {
     }
 
     func bundleIdentifier(atPath path: String, maximumBytes: Int) -> AppBundleIdentifierLookup {
-        reads.withLock { reads in
-            if let known = reads.identifiers[path] { return known }
+        let key = Data(path.utf8)
+        return reads.withLock { reads in
+            if let known = reads.identifiers[key] { return known }
             let lookup = reader(path, maximumBytes)
-            reads.identifiers[path] = lookup
+            reads.identifiers[key] = lookup
             return lookup
         }
     }

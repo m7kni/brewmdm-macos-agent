@@ -248,32 +248,21 @@ struct DaemonLaunchGateTests {
     @Test("a lifecycle waits for the fixed installer lock before inspecting or mutating")
     func lifecycleSerializesAcrossStoreInstances() throws {
         let directory = try LockedStateDirectoryFixture()
-        let holderStore = directory.store()
-        let lifecycleStore = directory.store()
         let events = LifecycleEvents()
-        let lifecycle = BrewMDMInstallLifecycle(
-            serviceSystem: ServiceSystemFixture(events: events),
-            ownershipSystem: OwnershipSystemFixture(events: events),
-            stateStore: lifecycleStore
-        )
-        let gate = LifecycleOperationGate()
-
-        DispatchQueue.global().async {
-            try? holderStore.withExclusiveOperation {
-                gate.lockHeld.signal()
-                _ = gate.releaseLock.wait(timeout: .distantFuture)
+        let stages = BrewMDMInstallLifecycleStageRecorder()
+        try checkInstallerContention(
+            holder: directory.store(), directory: directory.directory,
+            whileBlocked: {
+                #expect(stages.stage == .operationLock)
+                #expect(events.values.isEmpty)
             }
+        ) { store in
+            try BrewMDMInstallLifecycle(
+                serviceSystem: ServiceSystemFixture(events: events),
+                ownershipSystem: OwnershipSystemFixture(events: events),
+                stateStore: store, stageRecorder: stages
+            ).install()
         }
-        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
-        DispatchQueue.global().async {
-            try? lifecycle.install()
-            gate.completed.signal()
-        }
-        #expect(gate.completed.wait(timeout: .now()) == .timedOut)
-        #expect(events.values.isEmpty)
-
-        gate.releaseLock.signal()
-        #expect(gate.completed.wait(timeout: .now() + 1) == .success)
         #expect(events.values == ["create-account", "migrate-homebrew"])
     }
 }
@@ -471,14 +460,8 @@ private final class InstallStateFixture: BrewMDMInstallStateStoring, @unchecked 
     var isAbsent: Bool { state == nil }
 }
 
-private final class LifecycleOperationGate: @unchecked Sendable {
-    let lockHeld = DispatchSemaphore(value: 0)
-    let releaseLock = DispatchSemaphore(value: 0)
-    let completed = DispatchSemaphore(value: 0)
-}
-
 private final class LockedStateDirectoryFixture {
-    private let directory: URL
+    let directory: URL
 
     init() throws {
         directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)

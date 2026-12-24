@@ -29,6 +29,18 @@ package struct HomebrewOwnershipPrefixIdentity: Equatable, Sendable {
 
 package struct HomebrewOwnershipEntry: Equatable, Sendable {
     package let path: String
+
+    // The directory supplied these bytes. Swift String equality can merge
+    // two different directory entries before the descriptor checks run.
+    package var pathBytes: Data { Data(path.utf8) }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path.utf8.elementsEqual(rhs.path.utf8) && lhs.kind == rhs.kind
+            && lhs.owner == rhs.owner && lhs.group == rhs.group
+            && lhs.ownerID == rhs.ownerID && lhs.groupID == rhs.groupID
+            && lhs.stableIdentity == rhs.stableIdentity
+    }
+
     package let kind: HomebrewOwnershipEntryKind
     package let owner: String
     package let group: String
@@ -246,12 +258,12 @@ package struct HomebrewOwnershipMigration: Sendable {
         let expectedStableEntries = expected.entries.filter { $0.stableIdentity != nil }
         guard !expectedStableEntries.isEmpty else { return true }
         guard expected.entries.count == observed.entries.count else { return false }
-        var observedByPath: [String: HomebrewOwnershipEntry] = [:]
+        var observedByPath: [Data: HomebrewOwnershipEntry] = [:]
         for entry in observed.entries {
-            guard observedByPath.updateValue(entry, forKey: entry.path) == nil else { return false }
+            guard observedByPath.updateValue(entry, forKey: entry.pathBytes) == nil else { return false }
         }
         return expected.entries.allSatisfy { expectedEntry in
-            guard let observedEntry = observedByPath[expectedEntry.path] else { return false }
+            guard let observedEntry = observedByPath[expectedEntry.pathBytes] else { return false }
             return expectedEntry.kind == observedEntry.kind
                 && expectedEntry.stableIdentity == observedEntry.stableIdentity
         }
