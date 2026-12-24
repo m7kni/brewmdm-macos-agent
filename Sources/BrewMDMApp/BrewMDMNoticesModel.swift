@@ -26,12 +26,23 @@ final class BrewMDMNoticesModel: ObservableObject {
     self.notifications = notifications
   }
 
-  func run() async {
+  func run(
+    random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+    sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0, tolerance: .seconds(3)) }
+  ) async {
     guard client != nil else { return }
     // This is a network poll, separate from the faster local status reads.
+    var retry = BackgroundPollBackoff(floor: 60, random: random)
     while !Task.isCancelled {
       await refresh()
-      do { try await Task.sleep(for: .seconds(60)) } catch { return }
+      let delay: Duration
+      if packet == nil && !isRefreshing {
+        delay = retry.failure()
+      } else {
+        retry.reset()
+        delay = .seconds(60)
+      }
+      do { try await sleep(delay) } catch { return }
     }
   }
 

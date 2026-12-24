@@ -17,29 +17,57 @@ import os
 
 /// One on-demand read for the Companion. Do not queue overlapping window reads
 /// or publish a result from a previous local enrollment binding.
-private actor BrewMDMDaemonSetupProgressReader {
-  private let custodian: BrewMDMEnrollmentCustodian
+actor BrewMDMDaemonSetupProgressReader {
+  private let now: @Sendable () -> SuspendingClock.Instant
+  private let fetch: @Sendable () async throws -> AgentHTTPResponse?
+  private var retry: BackgroundPollBackoff
+  private var nextRead: SuspendingClock.Instant?
   private var reading = false
 
   init(custodian: BrewMDMEnrollmentCustodian) {
-    self.custodian = custodian
-  }
-
-  func read() async -> BrewMDMSetupProgress? {
-    guard !reading else { return nil }
-    reading = true
-    defer { reading = false }
-
-    do {
+    self.init {
       let context = try await custodian.verifiedReportingContext()
       let transport = try URLSessionAgentHTTPTransport(baseOrigin: context.origin)
       let credential = try await custodian.acquireSession()
       let result = try await transport.setupProgress(credential: credential)
-      guard result.statusCode == 200,
-        try await custodian.verifiedReportingContext().binding == context.binding
-      else { return nil }
+      if result.statusCode == 200 {
+        guard try await custodian.verifiedReportingContext().binding == context.binding else { return nil }
+      }
+      return result
+    }
+  }
+
+  init(
+    now: @escaping @Sendable () -> SuspendingClock.Instant = { .now },
+    random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+    fetch: @escaping @Sendable () async throws -> AgentHTTPResponse?
+  ) {
+    self.now = now
+    self.fetch = fetch
+    retry = BackgroundPollBackoff(floor: Double(CompanionAppRuntimeLimitsV1.statusRefreshIntervalSeconds), random: random)
+  }
+
+  func read() async -> BrewMDMSetupProgress? {
+    guard !reading else { return nil }
+    if let nextRead, now() < nextRead { return nil }
+    reading = true
+    defer { reading = false }
+
+    do {
+      guard let result = try await fetch() else { return nil }
+      if result.statusCode == 429 || (500...599).contains(result.statusCode) {
+        let minimum = ReportingRetryPolicy(random: { 0 }).delay(forRetryOrdinal: 1, retryAfter: result.retryAfter)
+        nextRead = now() + max(retry.failure(), .seconds(minimum))
+        return nil
+      }
+      retry.reset()
+      nextRead = nil
+      guard result.statusCode == 200 else { return nil }
       return try BrewMDMSetupProgress.decodeServerResponse(result.body)
+    } catch is CancellationError {
+      return nil
     } catch {
+      nextRead = now() + retry.failure()
       return nil
     }
   }
@@ -632,7 +660,7 @@ let daemonRuntime = Task {
   }
   await inventoryChangeMonitor.publishStartupInventory()
   let inventoryChangeTask = Task { await inventoryChangeMonitor.run() }
-  let deviceFactsTask = Task { await publishDeviceFacts(deviceFactsReporter) }
+  let deviceFactsTask = Task { await publishDeviceFacts(report: { try await deviceFactsReporter.report() }) }
   let appObservationTask = Task { await runAppObservationReporting(custodian: custodian) }
   // Endpoint-log setup has its own optional task. Descriptor/key/outbox work
   // cannot delay policy convergence, startup inventory, or operation handling.
@@ -807,19 +835,27 @@ private func endpointLogReportingOrigin(
   throw CancellationError()
 }
 
-private func publishDeviceFacts(_ reporter: DeviceFactsReportClient) async {
+func publishDeviceFacts(
+  report: @Sendable () async throws -> Void,
+  random: @escaping @Sendable () -> Double = { Double.random(in: 0..<1) },
+  sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0, tolerance: .seconds(10)) }
+) async {
+  var retry = BackgroundPollBackoff(floor: 300, random: random)
   while !Task.isCancelled {
     let delay: Duration
     do {
-      try await reporter.report()
+      try await report()
+      retry.reset()
       delay = .seconds(6 * 60 * 60)
     } catch is CancellationError {
       return
+    } catch DeviceFactsReportError.cancelled {
+      return
     } catch {
-      delay = .seconds(5 * 60)
+      delay = retry.failure()
     }
     do {
-      try await Task.sleep(for: delay)
+      try await sleep(delay)
     } catch {
       return
     }
