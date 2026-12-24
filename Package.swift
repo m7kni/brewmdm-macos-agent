@@ -60,7 +60,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "db0edf4ce2a4a0cc7a4f5ea46a66a41143f68b54"
+            revision: "v0.1.40"
         ),
     ] as [Package.Dependency],
     targets: [
