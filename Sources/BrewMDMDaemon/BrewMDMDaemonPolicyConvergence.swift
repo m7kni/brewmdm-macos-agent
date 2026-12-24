@@ -24,17 +24,20 @@ package enum BrewMDMDaemonPolicyConvergenceOutcome: Equatable, Sendable {
 package struct BrewMDMDaemonPolicyConvergence: Sendable {
     private let statusUpdater: any BrewMDMDaemonStatusUpdating
     private let logger: any BrewMDMEndpointLogging
+    private let jitter: @Sendable (UInt64) -> UInt64
     private let sleep: @Sendable (UInt64) async throws -> Void
 
     package init(
         statusUpdater: any BrewMDMDaemonStatusUpdating,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger(),
+        jitter: @escaping @Sendable (UInt64) -> UInt64 = { UInt64.random(in: 0 ... $0) },
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
         }
     ) {
         self.statusUpdater = statusUpdater
         self.logger = logger
+        self.jitter = jitter
         self.sleep = sleep
     }
 
@@ -73,7 +76,7 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
                     return .notConverging
                 }
                 do {
-                    try await sleep(retryDelay)
+                    try await sleep(DaemonRetryDelay.seconds(retryDelay, maximum: maximumRetryDelay, draw: jitter))
                 } catch {
                     return .cancelled
                 }
@@ -133,5 +136,23 @@ package struct BrewMDMDaemonPolicyConvergence: Sendable {
         case .inventoryPublicationUnavailable: .inventoryUnavailable
         case .reportDeliveryWaiting: .unclassified
         }
+    }
+}
+
+/// Draw anew on each failure. Spread above the nominal delay until the
+/// ceiling is reached, then use its upper fifth. A server floor always wins.
+package enum DaemonRetryDelay {
+    package static func seconds(
+        _ base: UInt64,
+        maximum: UInt64 = .max,
+        minimum: UInt64 = 0,
+        draw: @Sendable (UInt64) -> UInt64 = { UInt64.random(in: 0 ... $0) }
+    ) -> UInt64 {
+        if base >= maximum {
+            let width = maximum / 5
+            return max(minimum, maximum - min(draw(width), width))
+        }
+        let width = min(maximum - base, base / 4)
+        return max(minimum, base + min(draw(width), width))
     }
 }

@@ -1558,13 +1558,10 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         }
     }
 
-    /// The fixed interval for waits that are not server errors (a local binding
-    /// persistence retry). Every server error path backs off through
-    /// `errorRetryDelay` instead.
+    /// Only local binding persistence retries use this interval.
     private func pollDelay() async throws {
-        try await sleep(UInt64(
-            DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds
-        ))
+        let base = UInt64(DeviceAuthenticationV2Limits.interactiveClaimApprovalPollIntervalSeconds)
+        try await sleep(DaemonRetryDelay.seconds(base, draw: jitter))
     }
 
     /// Waits `min(cap, base * 2^(ordinal - 1))` with full jitter, never less than a
@@ -1587,7 +1584,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
     private func blockedEnrollmentRetryDelay(_ failureOrdinal: Int) async throws {
         let delays: [UInt64] = [30, 60, 120, 240, 480, 600]
         let index = min(max(failureOrdinal - 1, 0), delays.count - 1)
-        try await sleep(delays[index])
+        try await sleep(DaemonRetryDelay.seconds(delays[index], maximum: 600, draw: jitter))
     }
 
     private func mintSession(

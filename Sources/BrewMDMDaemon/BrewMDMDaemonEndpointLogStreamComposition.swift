@@ -494,7 +494,7 @@ package struct BrewMDMDaemonEndpointLogStreamComposition: Sendable {
             let delay: UInt64
             switch result {
             case .retrying:
-                delay = retrySeconds
+                delay = DaemonRetryDelay.seconds(retrySeconds, maximum: UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds))
                 let doubled = retrySeconds.multipliedReportingOverflow(by: 2)
                 retrySeconds = min(
                     doubled.overflow ? .max : doubled.partialValue,
