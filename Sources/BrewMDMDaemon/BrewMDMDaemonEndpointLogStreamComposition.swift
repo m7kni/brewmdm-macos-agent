@@ -6,6 +6,7 @@ import BrewMDMXPC
 import CoreFoundation
 import Foundation
 import Synchronization
+import os
 
 package enum BrewMDMEndpointLogStreamStore {
     package static let location = URL(
@@ -312,7 +313,24 @@ package final class BrewMDMEndpointLogStreamRecorderCell: Sendable {
     private let buffer: EndpointLogAdmissionBuffer
     private let state = Mutex(State())
 
-    package init(admissionCapacity: Int = EndpointLogStreamLimitsV1.outboxRecords) {
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let healthChanged: @Sendable (Bool) -> Void
+
+    package init(
+        admissionCapacity: Int = EndpointLogStreamLimitsV1.outboxRecords,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        healthChanged: @escaping @Sendable (Bool) -> Void = { blocked in
+            // Never enqueue diagnostics into the recorder that just failed.
+            let logger = Logger(subsystem: BrewMDMSystemEndpointLogger.subsystem, category: BrewMDMEndpointLogComponent.daemon.rawValue)
+            if blocked {
+                logger.error("event=endpoint-log-recorder-blocked")
+            } else {
+                logger.info("event=endpoint-log-recorder-recovered")
+            }
+        }
+    ) {
+        self.sleep = sleep
+        self.healthChanged = healthChanged
         buffer = EndpointLogAdmissionBuffer(capacity: admissionCapacity)
     }
 
@@ -347,6 +365,7 @@ package final class BrewMDMEndpointLogStreamRecorderCell: Sendable {
     }
 
     private func drain() async {
+        var delay = Duration.zero
         for await _ in buffer.stream {
             while let work = buffer.take() {
                 guard let recorder = state.withLock({ $0.recorder }) else {
@@ -360,11 +379,19 @@ package final class BrewMDMEndpointLogStreamRecorderCell: Sendable {
                         try Task.checkCancellation()
                         try await recorder.record(record)
                         remainingRecords.removeFirst()
+                        if delay > .zero {
+                            delay = .zero
+                            healthChanged(false)
+                        }
                     }
                     for loss in work.losses {
                         try Task.checkCancellation()
                         try await recorder.recordLoss(loss.record, count: UInt64(loss.count))
                         remainingLosses.removeFirst()
+                        if delay > .zero {
+                            delay = .zero
+                            healthChanged(false)
+                        }
                     }
                     buffer.complete(work)
                 } catch {
@@ -379,7 +406,9 @@ package final class BrewMDMEndpointLogStreamRecorderCell: Sendable {
                     )
                     if Task.isCancelled { return }
                     do {
-                        try await Task.sleep(for: .milliseconds(50))
+                        if delay == .zero { healthChanged(true) }
+                        delay = delay == .zero ? .milliseconds(50) : min(.seconds(30), delay + delay)
+                        try await sleep(delay)
                     } catch {
                         return
                     }
