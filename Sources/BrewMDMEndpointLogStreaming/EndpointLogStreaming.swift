@@ -467,8 +467,8 @@ package actor EndpointLogStreamOutbox {
         atUnixNanoseconds time: UInt64,
         now: UInt64
     ) throws {
-        try mutate { state in
-            guard active(state.configuration, now: now), source.component != .rootHelper else { return }
+        guard source.component != .rootHelper else { return }
+        try recordIfActive(now: now) { state in
             guard state.nextSequence < UInt64.max else { throw EndpointLogStreamError.persistence }
             guard let wire = EndpointLogWireRecord(source) else {
                 appendLoss(
@@ -511,8 +511,7 @@ package actor EndpointLogStreamOutbox {
         now: UInt64
     ) throws {
         guard count > 0 else { return }
-        try mutate { state in
-            guard active(state.configuration, now: now) else { return }
+        try recordIfActive(now: now) { state in
             let next = state.nextSequence.addingReportingOverflow(count)
             guard !next.overflow else { throw EndpointLogStreamError.persistence }
             let firstSequence = state.nextSequence
@@ -945,6 +944,21 @@ package actor EndpointLogStreamOutbox {
     private struct SignedBatch: Sendable {
         let batchID: String
         let requestBytes: Data
+    }
+
+    /// Decide under the same lock as admission. Returning normally from the
+    /// mutation would persist unchanged state and send a write failure back
+    /// to the daemon for retry, possibly after streaming has been enabled.
+    private func recordIfActive(now: UInt64, _ record: (inout State) throws -> Void) throws {
+        struct Inactive: Error {}
+        do {
+            try mutate { state in
+                guard active(state.configuration, now: now) else { throw Inactive() }
+                try record(&state)
+            }
+        } catch is Inactive {
+            return
+        }
     }
 
     private func mutate<T>(_ body: (inout State) throws -> T) throws -> T {
