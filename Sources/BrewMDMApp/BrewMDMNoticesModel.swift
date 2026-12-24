@@ -13,6 +13,8 @@ final class BrewMDMNoticesModel: ObservableObject {
 
   private let client: (any BrewMDMCompanionNoticesRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
+  private let now: @Sendable () -> Date
+  private var expiries: [String: Date] = [:]
   private var presentedIDs: Set<String> = []
   private var postedIDs: Set<String> = []
   private var displayedIDs: Set<String> = []
@@ -20,8 +22,10 @@ final class BrewMDMNoticesModel: ObservableObject {
 
   init(
     client: (any BrewMDMCompanionNoticesRequesting)?,
-    notifications: any BrewMDMNotificationDelivering
+    notifications: any BrewMDMNotificationDelivering,
+    now: @escaping @Sendable () -> Date = Date.init
   ) {
+    self.now = now
     self.client = client
     self.notifications = notifications
   }
@@ -56,8 +60,19 @@ final class BrewMDMNoticesModel: ObservableObject {
     isRefreshing = true
     defer { isRefreshing = false }
     do {
-      let response = try await client.companionNotices()
+      let received = try await client.companionNotices()
       try Task.checkCancellation()
+      let instant = now()
+      let messages = received.messages.filter { message in
+        let expiry = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(message.expiresAt))
+          ?? (try? Date.ISO8601FormatStyle().parse(message.expiresAt))
+        expiries[message.id] = expiry ?? .distantPast
+        return (expiry ?? .distantPast) > instant
+      }
+      let response = CompanionNoticesQueryResponseV1(
+        schemaVersion: received.schemaVersion, messages: messages,
+        messagesTruncated: received.messagesTruncated, pendingChanges: received.pendingChanges
+      )
       let ids = Set(response.messages.map(\.id))
       presentedIDs.formIntersection(ids)
       postedIDs.formIntersection(ids)
@@ -66,11 +81,27 @@ final class BrewMDMNoticesModel: ObservableObject {
       acknowledgementFailures.formIntersection(ids)
       displayedIDs.formUnion(response.messages.filter(\.displayed).map(\.id))
       packet = response
+      // A partial list cannot establish that an omitted message was withdrawn.
+      let acknowledged = acknowledgedIDs.union(response.messages.filter(\.acknowledged).map(\.id))
+      if response.messagesTruncated {
+        await withdrawExpired()
+        await notifications.withdraw(Set(acknowledged.map(Self.bannerID)))
+      } else {
+        expiries = expiries.filter { ids.contains($0.key) }
+        await notifications.retainDelivered(
+          prefix: "administrator-message.", keeping: Set(ids.subtracting(acknowledged).map(Self.bannerID))
+        )
+      }
       // A slow receipt must not delay the other banners in this response.
       for message in response.messages
-      where !displayedIDs.contains(message.id) && !postedIDs.contains(message.id) {
+      where !message.acknowledged && !acknowledgedIDs.contains(message.id)
+        && !displayedIDs.contains(message.id) && !postedIDs.contains(message.id) {
         try Task.checkCancellation()
         if await notifications.post(Self.notification(message)) {
+          if acknowledgedIDs.contains(message.id) {
+            await notifications.withdraw([Self.bannerID(message.id)])
+            continue
+          }
           postedIDs.insert(message.id)
           presentedIDs.insert(message.id)
         }
@@ -81,8 +112,18 @@ final class BrewMDMNoticesModel: ObservableObject {
       }
     } catch {
       // Do not present old messages or pending-change deadlines as current.
-      if !Task.isCancelled { packet = nil }
+      if !Task.isCancelled {
+        packet = nil
+        await withdrawExpired()
+      }
     }
+  }
+
+  private func withdrawExpired() async {
+    let instant = now()
+    let expired = expiries.filter { $0.value <= instant }.keys
+    for id in expired { expiries.removeValue(forKey: id) }
+    await notifications.withdraw(Set(expired.map(Self.bannerID)))
   }
 
   /// The headline in the scroll viewport is display evidence even when macOS denies banners.
@@ -103,6 +144,7 @@ final class BrewMDMNoticesModel: ObservableObject {
       try await client.reportCompanionNotice(id, event: .acknowledged)
       acknowledgedIDs.insert(id)
       displayedIDs.insert(id)
+      await notifications.withdraw([Self.bannerID(id)])
     } catch {
       acknowledgementFailures.insert(id)
     }
@@ -121,12 +163,14 @@ final class BrewMDMNoticesModel: ObservableObject {
     }
   }
 
+  nonisolated private static func bannerID(_ id: String) -> String { "administrator-message.\(id)" }
+
   private static func notification(_ message: CompanionNoticesMessageV1)
     -> BrewMDMCompanionNotification
   {
     let body = [message.body, message.deadlineText].compactMap { $0 }.joined(separator: "\n")
     return .init(
       category: .administratorMessages, title: message.title, body: body,
-      identifier: "administrator-message.\(message.id)")
+      identifier: bannerID(message.id))
   }
 }

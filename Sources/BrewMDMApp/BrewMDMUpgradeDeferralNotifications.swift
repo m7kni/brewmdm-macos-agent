@@ -27,6 +27,12 @@ enum BrewMDMUpgradeDeferralEscalationLevel: Int, Comparable, CaseIterable, Senda
 /// Tracks deadline escalation and notice periods independently so quiet-hours
 /// notifications cannot suppress the notice when a grace period begins.
 struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
+  static let bannerPrefix = "upgrade-deferral."
+
+  static func bannerID(_ deferral: BrewMDMDaemonUpgradeDeferralSummary) -> String {
+    "\(bannerPrefix)\(deferral.presentationID.uuidString).\(deferral.state.rawValue)"
+  }
+
   private static let oneDaySeconds: UInt64 = 24 * 60 * 60
   private static let fourHoursSeconds: UInt64 = 4 * 60 * 60
   private static let oneHourSeconds: UInt64 = 60 * 60
@@ -120,7 +126,8 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
       category: .operations,
       title: title,
       body: body,
-      urgency: level.urgency
+      urgency: level.urgency,
+      identifier: bannerID(deferral)
     )
   }
 
@@ -138,7 +145,9 @@ struct BrewMDMUpgradeDeferralNotificationTracker: Sendable {
       let countdown = BrewMDMNativePresentation.upgradeDeferralCountdown(deadlineAt: deadlineAt, now: now)
       body += " Deadline in \(countdown)."
     }
-    return BrewMDMCompanionNotification(category: .operations, title: title, body: body, urgency: urgency)
+    return BrewMDMCompanionNotification(
+      category: .operations, title: title, body: body, urgency: urgency, identifier: bannerID(deferral)
+    )
   }
 
   private static func guidance(for deferral: BrewMDMDaemonUpgradeDeferralSummary) -> String {

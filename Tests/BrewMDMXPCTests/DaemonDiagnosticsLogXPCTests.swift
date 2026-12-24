@@ -37,8 +37,8 @@ struct DaemonDiagnosticsLogXPCTests {
         #expect(
             BrewMDMDiagnosticsLogRedaction.redacted(raw) == [
                 "event=policy-converged",
-                "event=daemon-started protocol-revision=abc stage=a/b",
-                "event=operation-started cause=ok",
+                "event=daemon-started protocol-revision=abc",
+                "event=operation-started",
             ].joined(separator: "\n")
         )
     }
@@ -47,7 +47,7 @@ struct DaemonDiagnosticsLogXPCTests {
     func excerptByteBound() throws {
         let line = "event=daemon-started"
         let head = Array(repeating: line, count: 3_119).joined(separator: "\n")
-        let atBound = head + "\n" + line + " cause=" + String(repeating: "a", count: 10)
+        let atBound = head + "\n" + line + " stage=assessment"
         #expect(atBound.utf8.count == Self.limit)
         let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(level: .debug, text: atBound)
         #expect(excerpt.text == atBound)
@@ -91,6 +91,17 @@ struct DaemonDiagnosticsLogXPCTests {
         #expect(try decodeRawRequest(flag: NSNumber(value: false)) == nil)
         #expect(try decodeRawRequest(flag: NSNumber(value: 7)) == nil)
         #expect(try decodeRawRequest(flag: NSNumber(value: true))?.includeDiagnosticsLog == true)
+    }
+
+    @Test("Script activity and the running daemon version survive a status round trip")
+    func activityRoundTrip() throws {
+        var snapshot = BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        snapshot.scriptRunning = true
+        snapshot.daemonVersion = "0.3.64-wave.37"
+        let wire = BrewMDMDaemonStatusXPCReply(requestIdentifier: UUID(), snapshot: snapshot)
+        let decoded = try roundTrip(wire)
+        #expect(decoded?.reply.snapshot.scriptRunning == true)
+        #expect(decoded?.reply.snapshot.daemonVersion == snapshot.daemonVersion)
     }
 
     @Test("the reply carries the excerpt with its level through secure coding")
@@ -183,7 +194,8 @@ struct DaemonDiagnosticsLogXPCTests {
         let revision = RevisionSourceFixture()
         let service = BrewMDMDaemonStatusService(
             provider: FixedStatusProvider(),
-            diagnosticsPolicyRevision: { revision.read() }
+            diagnosticsPolicyRevision: { revision.read() },
+            readPolicyState: { .notAssigned }
         )
 
         let poll = await statusReply(from: service, request: .init(requestIdentifier: UUID()))
@@ -195,6 +207,7 @@ struct DaemonDiagnosticsLogXPCTests {
             request: .init(requestIdentifier: UUID(), includeDiagnosticsLog: true)
         )
         #expect(diagnostics.appliedPolicyRevision == 42)
+        #expect(diagnostics.policyState == .notAssigned)
         #expect(diagnostics.diagnosticsLog == nil)
         #expect(revision.calls == 1)
     }

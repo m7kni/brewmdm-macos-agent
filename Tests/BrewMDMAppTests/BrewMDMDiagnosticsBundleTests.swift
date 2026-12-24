@@ -1,3 +1,4 @@
+import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
 import Testing
@@ -22,15 +23,20 @@ struct BrewMDMDiagnosticsBundleTests {
       targetVersion: "2.1.0", state: .deferredQuietHours, deadlineDisposition: .notReached,
       deadlineAt: 1_800_000_000, observedAt: 1_799_999_999
     )
-    let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
-      lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil, recentOperation: nil,
+    var snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil, compliance: .nonCompliant, complianceOutcome: .targetDenied,
+      activeOperation: nil, recentOperation: nil,
       upgradeDeferrals: [item]
     )
+    snapshot.daemonVersion = "0.3.64-wave.37"
     let text = BrewMDMAppDiagnosticsBundle.make(.init(
       status: .enrolled, snapshot: snapshot, connection: .connected, isSnapshotStale: false,
       diagnosticsLevel: .info, recentAgentLogs: "", appliedPolicyRevisionID: nil,
-      generatedAt: 1_800_000_000, versions: Self.versions
+      generatedAt: 1_800_000_000, versions: Self.versions, policyState: .active
     ))
+    #expect(text.contains("daemon-version: 0.3.64-wave.37"))
+    #expect(text.contains("policy-state: active"))
+    #expect(text.contains("compliance-outcome: target-denied"))
     #expect(text.contains("upgrade-state: deferred-quiet-hours"))
     #expect(!text.contains(item.targetIdentity))
     #expect(!text.contains(item.presentationID.uuidString))

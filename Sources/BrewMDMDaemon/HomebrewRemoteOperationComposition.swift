@@ -196,7 +196,8 @@ package struct HomebrewRemoteOperationComposition: Sendable {
                 policyProvider: policyProvider,
                 scripts: ScriptPolicyConvergence(
                     custodian: custodian, bindingStore: bindingStore, keyProvider: keyProvider,
-                    gate: invocationGate, coordinator: coordinator, now: Self.unixSeconds
+                    gate: invocationGate, coordinator: coordinator, now: Self.unixSeconds,
+                    activityChanged: { statusStore.policyScriptActivityChanged($0) }
                 ),
                 upgradeSafetyDrainer: upgradeSafetyCoordinator,
                 logger: logger,

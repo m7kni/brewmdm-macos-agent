@@ -42,7 +42,7 @@ public enum BrewMDMDiagnosticsLogRedaction {
         guard parts.count == 2 else { continue }
         let key = String(parts[0])
         let value = String(parts[1])
-        guard allowedKeys.contains(key), validValue(key: key, value: value) else { continue }
+        guard validValue(key: key, value: value) else { continue }
         if key == "local-command", fields.first != "event=containment-terminal" { continue }
         fields.append("\(key)=\(value)")
       }
@@ -52,13 +52,6 @@ public enum BrewMDMDiagnosticsLogRedaction {
     return lines.joined(separator: "\n")
   }
 
-  private static let allowedKeys: Set<String> = [
-    "event", "stage", "cause", "disposition", "local-command", "digest", "lineage",
-    "protocol-revision", "enrollment-origin", "key-provider", "policy-trust-roots",
-    "gatekeeper", "metadata-reader", "package-identifier", "developer-team-identifier",
-    "agent-version", "macos-version",
-  ]
-
   private static let allowedEvents: Set<String> = [
     "daemon-started", "enrollment-attempt", "enrollment-challenge-presented", "session-established",
     "session-retry-scheduled", "enrollment-refused", "policy-reconciliation-attempt", "policy-converged",
@@ -66,7 +59,7 @@ public enum BrewMDMDiagnosticsLogRedaction {
     "inventory-collection-failed", "inventory-published", "inventory-publication-failed",
     "dependency-edges-publication-failed", "custom-attribute-publication-failed",
     "operation-offer-websocket-received", "operation-offer-long-poll-received", "operation-offer-long-poll-fallback",
-    "operation-started", "operation-terminal", "catalogue-query-succeeded", "catalogue-query-failed",
+    "operation-started", "operation-terminal", "operation-recovery-refused", "catalogue-query-succeeded", "catalogue-query-failed",
     "catalogue-request-succeeded", "catalogue-request-failed", "self-install-request-succeeded",
     "self-install-request-failed", "containment-started", "containment-terminal", "root-helper-started",
     "root-helper-request-completed", "root-helper-request-refused", "device-identity-key-recovered",
@@ -74,19 +67,111 @@ public enum BrewMDMDiagnosticsLogRedaction {
     "enrollment-identity-provider", "policy-trust-roots", "endpoint-update-assessor", "endpoint-update-target",
   ]
 
+  // Export only reviewed logger values. In particular a sanitised free-form
+  // inventory diagnostic is still free text and does not belong in a bundle.
+  private static let stages: Set<String> = [
+    "receipt-drain", "terminal-reconcile", "session", "resolve", "staging", "staged-read",
+    "receipt-read", "admission", "download", "assessment", "stage-write", "acknowledgement",
+    "rollback-authorization", "device-identity", "device-sign",
+  ]
+
+  private static let causes: Set<String> = [
+    "concurrent-run", "unsupported-recovery-version", "binding-conflict", "key-unavailable",
+    "enrollment-failed", "enrollment-invalid-input", "enrollment-terminal",
+    "enrollment-split-origin-claim-not-found", "enrollment-retryable-preapproval",
+    "enrollment-retryable-completion", "enrollment-name-conflict-retire-existing-endpoint",
+    "enrollment-preapproval-outcome-unknown", "enrollment-concurrent-action", "session-unavailable",
+    "session-transient", "session-persistent", "session-terminal", "unavailable", "cancelled",
+    "policy-trust-unavailable", "policy-authority-changed", "no-policy-assigned", "state-unavailable",
+    "response-rejected", "invalid-report", "invalid-dependency-report",
+    "dependency-package-limit-exceeded", "dependency-command-failed", "invalid-dependency-output",
+    "dependency-collection-failed", "terminal",
+    "invalid-catalogue-formula-identities", "inventory-command-failed",
+    "formula-metadata-command-failed", "outdated-command-failed", "version-command-failed",
+    "invalid-inventory-source", "invalid-version-output", "invalid-snapshot", "denied", "conflict",
+    "rate-limited", "transport-failure", "invalid-response", "resolve-content-type",
+    "resolve-content-encoding", "resolve-cache-control", "resolve-wire-contract", "invalid-request",
+    "invalid-origin", "request-too-large", "response-too-large", "custody-unavailable",
+    "signing-failed", "device-identity-acl-refused", "persistence", "manifest-rejected",
+    "manifest-expired", "rollback-floor", "package-rejected", "assessment-rejected",
+    "staged-package-conflict", "receipt-conflict", "rollback-source-absent",
+    "invalid-manifest-identifier", "manifest-undecodable", "trust-root-unknown", "signature-mismatch",
+    "package-identifier-mismatch", "developer-team-mismatch", "agent-version-out-of-range",
+    "macos-version-out-of-range", "rollback-directive-mismatch", "unclassified",
+  ]
+
+  private static let dispositions: Set<String> = [
+    "succeeded", "failed", "cancelled", "expired", "denied", "completed", "prelaunch-failed",
+    "post-start-failed", "report-pending", "result-pending", "target-denied", "predicted-member-denied",
+    "executed-contained", "executed-with-admitted-divergence", "policy-unavailable-or-corrupt",
+    "prediction-unavailable-or-ambiguous", "pre-state-changed", "execution-failed-contained",
+    "containment-breach", "containment-unknown", "available", "state-unavailable",
+    "required-cask-install-unavailable", "operation-failed-closed",
+  ]
+
   private static func validValue(key: String, value: String) -> Bool {
     guard !value.isEmpty, value.utf8.count <= 256 else { return false }
     return switch key {
     case "event": allowedEvents.contains(value)
     case "local-command": BrewMDMLocalHomebrewAction(rawValue: value) != nil
-    default:
-      value.unicodeScalars.allSatisfy {
-        (0x30...0x39).contains($0.value)
-          || (0x41...0x5A).contains($0.value)
-          || (0x61...0x7A).contains($0.value)
-          || "-._/".unicodeScalars.contains($0)
-      }
+    case "stage": stages.contains(value)
+    case "cause": causes.contains(value) || value.wholeMatch(of: #/http-[1-5][0-9]{2}/#) != nil
+    case "disposition": dispositions.contains(value)
+    case "lineage": value == "test-only" || value == "production"
+    case "protocol-revision": BrewMDMDiagnosticMetadata.isRevision(value)
+    case "enrollment-origin": value == "managed-configuration"
+    case "key-provider": value == "root-helper"
+    case "policy-trust-roots": value == "pinned-policy-root"
+    case "gatekeeper": value == "darwin-security-assessment"
+    case "metadata-reader": value == "xar"
+    case "agent-version": BrewMDMDiagnosticMetadata.isVersion(value)
+    case "macos-version": value.wholeMatch(of: #/[0-9]+(\.[0-9]+){1,2}/#) != nil
+    default: false
     }
+  }
+}
+
+package enum BrewMDMDiagnosticMetadata {
+  static func isRevision(_ value: String) -> Bool {
+    value.wholeMatch(of: #/[a-fA-F0-9]{3,40}/#) != nil
+  }
+
+  static func isVersion(_ value: String) -> Bool {
+    value.utf8.count <= 128
+      && value.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+(-wave\.?[0-9]+(\.([a-f0-9]{7,40}|test))?)?(-test)?/#) != nil
+  }
+
+  package static func version(_ value: String) -> String {
+    value == "not-supplied" || isVersion(value) ? value : "unavailable"
+  }
+
+  package static func revision(_ value: String) -> String {
+    isRevision(value) ? value : "unavailable"
+  }
+
+  package static func operatingSystem(_ value: String) -> String {
+    guard value.utf8.count <= 128,
+      value.wholeMatch(of: #/(macOS|Version) [0-9]+(\.[0-9]+){1,2}( \(Build [0-9]+[A-Z][0-9]+[a-z]?\))?/#) != nil
+    else { return "unavailable" }
+    return value
+  }
+
+  package static func statusLines(_ snapshot: BrewMDMDaemonStatusSnapshot?) -> [String] {
+    guard let snapshot else { return [] }
+    var lines: [String] = []
+    if let outcome = snapshot.complianceOutcome {
+      lines.append("compliance-outcome: \(outcome.rawValue)")
+    }
+    if let active = snapshot.activeOperation {
+      lines.append("active-operation-kind: \(active.operation.rawValue)")
+    }
+    if let recent = snapshot.recentOperation {
+      lines.append("recent-operation-kind: \(recent.operation.rawValue)")
+    }
+    for state in Set(snapshot.upgradeDeferrals.map({ $0.state.rawValue })).sorted() {
+      lines.append("upgrade-state: \(state)")
+    }
+    return lines
   }
 }
 
@@ -124,13 +209,16 @@ public struct BrewMDMDaemonDiagnostics: Equatable, Sendable {
   public let log: BrewMDMDaemonDiagnosticsLogExcerpt?
   /// The persisted effective revision, if available, independent of log availability.
   public let appliedPolicyRevision: UInt64?
+  public let policyState: BrewMDMDaemonPolicyState?
 
   public init(
     log: BrewMDMDaemonDiagnosticsLogExcerpt? = nil,
-    appliedPolicyRevision: UInt64? = nil
+    appliedPolicyRevision: UInt64? = nil,
+    policyState: BrewMDMDaemonPolicyState? = nil
   ) {
     self.log = log
     self.appliedPolicyRevision = appliedPolicyRevision
+    self.policyState = policyState
   }
 }
 

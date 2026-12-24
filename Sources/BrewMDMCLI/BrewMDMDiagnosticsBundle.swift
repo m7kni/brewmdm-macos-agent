@@ -77,6 +77,8 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
     public let versions: BrewMDMDiagnosticsBundleVersions
 
     private let statusLines: [String]
+    private let reportedDaemonVersion: String?
+    private let policyState: BrewMDMDaemonPolicyState?
     private let enrollmentGuidance: String?
 
     public init(
@@ -85,7 +87,8 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
         recentAgentLogs: String,
         appliedPolicyRevisionID: String?,
         generatedAt: UInt64,
-        versions: BrewMDMDiagnosticsBundleVersions
+        versions: BrewMDMDiagnosticsBundleVersions,
+        policyState: BrewMDMDaemonPolicyState? = nil
     ) {
         self.generatedAt = generatedAt
         self.diagnosticsLevel = diagnosticsLevel
@@ -93,7 +96,9 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
         self.recentAgentLogs = sanitizedLog
         self.appliedPolicyRevisionID = Self.sanitizedRevision(appliedPolicyRevisionID)
         self.versions = versions
-        self.statusLines = Self.statusLines(for: snapshot)
+        self.statusLines = Self.statusLines(for: snapshot) + BrewMDMDiagnosticMetadata.statusLines(snapshot)
+        self.reportedDaemonVersion = snapshot?.daemonVersion
+        self.policyState = policyState
         self.enrollmentGuidance = Self.enrollmentGuidance(state: snapshot?.state, log: sanitizedLog)
     }
 
@@ -110,14 +115,16 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
             "",
             "[applied policy]",
             "revision-id: \(appliedPolicyRevisionID)",
+            "policy-state: \(policyState?.rawValue ?? "not-supplied")",
             "",
             "[versions]",
-            "agent-version: \(Self.safeValue(versions.agentVersion))",
-            "cli-version: \(Self.safeValue(versions.cliVersion))",
-            "app-version: \(Self.safeValue(versions.appVersion))",
-            "daemon-version: \(Self.safeValue(versions.daemonVersion))",
-            "protocol-revision: \(Self.safeValue(versions.protocolRevision))",
-            "operating-system: \(Self.safeValue(versions.operatingSystem))",
+            "export-source: cli",
+            "agent-version: \(BrewMDMDiagnosticMetadata.version(versions.agentVersion))",
+            "cli-version: \(BrewMDMDiagnosticMetadata.version(versions.cliVersion))",
+            "app-version: \(BrewMDMDiagnosticMetadata.version(versions.appVersion))",
+            "daemon-version: \(BrewMDMDiagnosticMetadata.version(reportedDaemonVersion ?? versions.daemonVersion))",
+            "protocol-revision: \(BrewMDMDiagnosticMetadata.revision(versions.protocolRevision))",
+            "operating-system: \(BrewMDMDiagnosticMetadata.operatingSystem(versions.operatingSystem))",
             "",
             "[recent agent logs]",
             recentAgentLogs.isEmpty ? "unavailable" : recentAgentLogs,
@@ -150,6 +157,7 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
         [
             "connection: \(snapshot == nil ? "disconnected" : "connected")",
             "state: \(snapshot?.state.rawValue ?? "unavailable")",
+            "server-reachability: not-tested",
             "snapshot-stale: not-supplied",
             "build-variant: \(snapshot?.buildVariant.rawValue ?? BrewMDMAgentBuild.variant.rawValue)",
             "compliance: \(snapshot?.compliance.rawValue ?? "not-supplied")",
@@ -166,15 +174,6 @@ public struct BrewMDMDiagnosticsBundle: Equatable, Sendable {
     private static func sanitizedRevision(_ value: String?) -> String {
         guard let value, !value.isEmpty, value.utf8.count <= 128,
               value.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) })
-        else { return "unavailable" }
-        return value
-    }
-
-    private static func safeValue(_ value: String) -> String {
-        guard !value.isEmpty, value.utf8.count <= 256,
-              value.unicodeScalars.allSatisfy({
-                  (0x20...0x7E).contains($0.value) && $0 != "\n" && $0 != "\r"
-              })
         else { return "unavailable" }
         return value
     }
@@ -218,7 +217,8 @@ public struct BrewMDMDiagnosticsBundleCLI: Sendable {
             recentAgentLogs: logs.text,
             appliedPolicyRevisionID: diagnostics?.appliedPolicyRevision.map(String.init),
             generatedAt: now(),
-            versions: versions
+            versions: versions,
+            policyState: diagnostics?.policyState
         )
         return BrewMDMEnrollmentStatusCLIResult(
             standardOutput: bundle.artifact,

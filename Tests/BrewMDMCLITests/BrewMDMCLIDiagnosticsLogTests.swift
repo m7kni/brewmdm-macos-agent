@@ -38,7 +38,7 @@ struct BrewMDMCLIDiagnosticsLogTests {
             level: .debug,
             text: "event=policy-converged\nevent=daemon-started protocol-revision=abc"
         )
-        let client = DaemonClientFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42)))
+        let client = DaemonClientFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42, policyState: .active)))
         let result = await BrewMDMDiagnosticsBundleCLI(
             client: client,
             now: { 1_785_751_801 },
@@ -47,6 +47,8 @@ struct BrewMDMCLIDiagnosticsLogTests {
 
         #expect(result.exitStatus == 0)
         #expect(result.standardOutput.contains("diagnostics-level: debug"))
+        #expect(result.standardOutput.contains("policy-state: active"))
+        #expect(result.standardOutput.contains("server-reachability: not-tested"))
         #expect(result.standardOutput.contains("[applied policy]\nrevision-id: 42\n"))
         #expect(
             result.standardOutput.contains(

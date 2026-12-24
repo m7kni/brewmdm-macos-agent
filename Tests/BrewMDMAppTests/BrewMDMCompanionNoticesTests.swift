@@ -23,6 +23,43 @@ struct BrewMDMCompanionNoticesTests {
     #expect(await center.withdrawn == ["administrator-message.\(message.id)"])
   }
 
+  @Test("A fresh process removes obsolete reminders without clearing unrelated history")
+  func withdrawObsolete() async {
+    let center = NoticeCenterFixture(status: .authorized)
+    let delivery = BrewMDMUserNotificationDelivery(center: center)
+    await center.seed(["upgrade-deferral.old", "upgrade-deferral.live", "history"])
+    await delivery.retainDelivered(prefix: "upgrade-deferral.", keeping: ["upgrade-deferral.live"])
+    #expect(await center.withdrawn == ["upgrade-deferral.old"])
+  }
+
+  @Test("Only a complete query can retire a missing message after relaunch")
+  func withdrawnAfterRelaunch() async throws {
+    let center = NoticeCenterFixture(status: .authorized)
+    await center.seed(["administrator-message.old", "history"])
+    let client = try NoticeClientFixture()
+    let model = try Self.model(client: client, center: center)
+    await client.failQueries(1)
+    await model.refresh()
+    #expect(await center.withdrawn.isEmpty)
+    await client.truncate(true)
+    await model.refresh()
+    #expect(await center.withdrawn.isEmpty)
+    await client.truncate(false)
+    await model.refresh()
+    #expect(await center.withdrawn == ["administrator-message.old"])
+  }
+
+  @Test("An expired message in a delayed reply is never presented or receipted")
+  func expiredReply() async throws {
+    let center = NoticeCenterFixture(status: .authorized)
+    let client = try NoticeClientFixture(expired: true)
+    let model = try Self.model(client: client, center: center)
+    await model.refresh()
+    #expect(model.packet?.messages.isEmpty == true)
+    #expect(await center.delivered.isEmpty)
+    #expect(await client.events.isEmpty)
+  }
+
   @Test("notice failures spread retries and a successful query restores the normal cadence")
   func noticeRecovery() async throws {
     let client = try NoticeClientFixture()
@@ -190,7 +227,9 @@ struct BrewMDMCompanionNoticesTests {
       UserDefaults(suiteName: "BrewMDMCompanionNoticesTests.\(UUID().uuidString)"))
     let notifications = BrewMDMUserNotificationDelivery(
       center: center, preferences: BrewMDMNotificationPreferences(defaults: defaults))
-    return BrewMDMStatusViewModel(client: client, notifications: notifications).notices
+    return BrewMDMStatusViewModel(
+      client: client, notifications: notifications, now: { Date(timeIntervalSince1970: 1_961_625_600) }
+    ).notices
   }
 }
 
@@ -265,12 +304,15 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
   private(set) var displayedMessage: String?
   private(set) var acknowledgedMessage: String?
 
-  init() throws {
-    response = try CompanionNoticesProtocolV1.decodeQueryResponse(Data(Self.packet.utf8))
+  init(expired: Bool = false) throws {
+    let json = expired ? Self.packet.replacingOccurrences(of: "2032-", with: "2020-") : Self.packet
+    response = try CompanionNoticesProtocolV1.decodeQueryResponse(Data(json.utf8))
   }
 
   func status() async throws -> BrewMDMDaemonStatusSnapshot { .init(state: .starting) }
   private var failures = 0
+  private var truncated = false
+  func truncate(_ value: Bool) { truncated = value }
 
   func failQueries(_ count: Int) { failures = count }
 
@@ -278,6 +320,10 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
     if failures > 0 {
       failures -= 1
       throw URLError(.notConnectedToInternet)
+    }
+    if truncated {
+      let partial = Self.packet.replacingOccurrences(of: #""messagesTruncated":false"#, with: #""messagesTruncated":true"#)
+      return try CompanionNoticesProtocolV1.decodeQueryResponse(Data(partial.utf8))
     }
     return response
   }
@@ -313,6 +359,9 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
 
 private actor NoticeCenterFixture: BrewMDMNotificationCenterProviding {
   let status: BrewMDMNotificationAuthorization
+  private var existing: Set<String> = []
+  func seed(_ ids: Set<String>) { existing = ids }
+  func deliveredIdentifiers() async -> Set<String> { existing }
   private(set) var withdrawn: Set<String> = []
   func withdraw(_ identifiers: Set<String>) async { withdrawn.formUnion(identifiers) }
   private(set) var delivered: [BrewMDMCompanionNotification] = []

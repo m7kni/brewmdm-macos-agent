@@ -40,6 +40,7 @@ struct BrewMDMAppDiagnosticsBundleInput: Sendable {
   let appliedPolicyRevisionID: String?
   let generatedAt: UInt64
   let versions: BrewMDMDiagnosticsBundleVersions
+  var policyState: BrewMDMDaemonPolicyState?
 }
 
 /// Builds the one text artifact offered by the app. Only fixed, reviewed
@@ -75,6 +76,7 @@ enum BrewMDMAppDiagnosticsBundle {
       "[status snapshot]",
       "connection: \(input.connection == .connected ? "connected" : "disconnected")",
       "state: \(state)",
+      "server-reachability: not-tested",
       "snapshot-stale: \(input.isSnapshotStale)",
       "build-variant: \(input.snapshot?.buildVariant.rawValue ?? BrewMDMAgentBuild.variant.rawValue)",
       "compliance: \(input.snapshot?.compliance.rawValue ?? "not-supplied")",
@@ -85,17 +87,20 @@ enum BrewMDMAppDiagnosticsBundle {
       "endpoint-log-stream-state: \(input.snapshot?.endpointLogStream.state.rawValue ?? "not-supplied")",
       "endpoint-log-stream-health: \(input.snapshot?.endpointLogStream.deliveryHealth.rawValue ?? "not-supplied")",
       "endpoint-log-stream-last-acknowledged-sequence: \(input.snapshot?.endpointLogStream.lastAcknowledgedSequenceString ?? "not-supplied")",
+    ] + BrewMDMDiagnosticMetadata.statusLines(input.snapshot) + [
       "",
       "[applied policy]",
       "revision-id: \(revision)",
+      "policy-state: \(input.policyState?.rawValue ?? "not-supplied")",
       "",
       "[versions]",
-      "agent-version: \(safeValue(input.versions.agentVersion))",
-      "cli-version: \(safeValue(input.versions.cliVersion))",
-      "app-version: \(safeValue(input.versions.appVersion))",
-      "daemon-version: \(safeValue(input.versions.daemonVersion))",
-      "protocol-revision: \(safeValue(input.versions.protocolRevision))",
-      "operating-system: \(safeValue(input.versions.operatingSystem))",
+      "export-source: companion",
+      "agent-version: \(BrewMDMDiagnosticMetadata.version(input.versions.agentVersion))",
+      "cli-version: \(BrewMDMDiagnosticMetadata.version(input.versions.cliVersion))",
+      "app-version: \(BrewMDMDiagnosticMetadata.version(input.versions.appVersion))",
+      "daemon-version: \(BrewMDMDiagnosticMetadata.version(input.snapshot?.daemonVersion ?? input.versions.daemonVersion))",
+      "protocol-revision: \(BrewMDMDiagnosticMetadata.revision(input.versions.protocolRevision))",
+      "operating-system: \(BrewMDMDiagnosticMetadata.operatingSystem(input.versions.operatingSystem))",
       "",
       "[recent agent logs]",
       logText.isEmpty ? "unavailable" : logText,
@@ -129,7 +134,8 @@ enum BrewMDMAppDiagnosticsBundle {
       recentAgentLogs: capture.log?.text ?? "",
       appliedPolicyRevisionID: capture.appliedPolicyRevision.map(String.init),
       generatedAt: now(),
-      versions: versions
+      versions: versions,
+      policyState: capture.policyState
     ))
   }
 
@@ -142,15 +148,6 @@ enum BrewMDMAppDiagnosticsBundle {
   private static func sanitizedRevision(_ value: String?) -> String {
     guard let value, !value.isEmpty, value.utf8.count <= 128,
       value.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) })
-    else { return "unavailable" }
-    return value
-  }
-
-  private static func safeValue(_ value: String) -> String {
-    guard !value.isEmpty, value.utf8.count <= 256,
-      value.unicodeScalars.allSatisfy({
-        (0x20...0x7E).contains($0.value) && $0 != "\n" && $0 != "\r"
-      })
     else { return "unavailable" }
     return value
   }

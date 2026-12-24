@@ -25,8 +25,12 @@ struct ManagedScriptRunnerTests {
         let root = try WorkspaceRoot()
         let script = makeScript("echo out; echo err >&2; exit 7", interpreter: interpreter)
 
-        let result = try await root.run(script)
+        let transitions = Mutex<[Bool]>([])
+        let result = try await root.run(script, activityChanged: { active in
+            transitions.withLock { $0.append(active) }
+        })
 
+        #expect(transitions.withLock { $0 } == [true, false])
         #expect(result.outcome == .exited(status: 7))
         #expect(result.standardOutput == ManagedScriptOutput(text: "out\n", truncated: false))
         #expect(result.standardError == ManagedScriptOutput(text: "err\n", truncated: false))
@@ -498,12 +502,16 @@ private final class WorkspaceRoot: Sendable {
     }
 
     /// The fixture outlives the run, so its directory does too.
-    func run(_ script: ManagedScript, limits bounds: ManagedScriptLimits? = nil) async throws -> ManagedScriptResult {
-        let runner = MacOSManagedScriptRunner(
+    func run(
+        _ script: ManagedScript, limits bounds: ManagedScriptLimits? = nil,
+        activityChanged: @escaping @Sendable (Bool) -> Void = { _ in }
+    ) async throws -> ManagedScriptResult {
+        var runner = MacOSManagedScriptRunner(
             workspaceRoot: path, limits: try bounds ?? limits(), serviceAccount: { fixtureServiceAccount() },
             // Exercise the process mechanics independently of production admission.
             executablePaths: { _, interpreter in interpreter.executablePaths }
         )
+        runner.activityChanged = activityChanged
         let result = await runner.run(script)
         withExtendedLifetime(self) {}
         return result
