@@ -1,6 +1,7 @@
 import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -313,6 +314,31 @@ struct UpgradeSafetyIntegrationTests {
             .deadlineForced,
             .started,
         ])
+    }
+
+    @Test("upgrade detection checks both Unicode spellings when they name different apps")
+    func blockingAppPathSpellings() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: directory) }
+        let first = directory.path + "/K.app/Contents"
+        let second = directory.path + "/\u{212A}.app/Contents"
+        func createApp(_ contents: String, identifier: String) throws {
+            try files.createDirectory(atPath: contents, withIntermediateDirectories: true)
+            let plist = try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier], format: .xml, options: 0
+            )
+            try plist.write(to: URL(fileURLWithPath: contents + "/Info.plist"))
+        }
+        try createApp(first, identifier: "example.invalid.first")
+        var info = stat()
+        let same = lstat(second, &info) == 0
+        if !same { try createApp(second, identifier: "example.invalid.second") }
+        let detector = DarwinUpgradeSafetyBlockingProcessDetector(executablePaths: {
+            [first + "/MacOS/Tool", second + "/MacOS/Tool"]
+        })
+        let identifiers = ["example.invalid.first", "example.invalid.second"]
+        #expect(try detector.runningBundleIdentifiers(identifiers) == (same ? [identifiers[0]] : identifiers))
     }
 
     @Test("losing the running app's bundle metadata blocks a deadline start until observation recovers")
