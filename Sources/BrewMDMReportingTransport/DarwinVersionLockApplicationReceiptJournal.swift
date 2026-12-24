@@ -109,6 +109,7 @@ package final class DarwinVersionLockApplicationReceiptJournal:
         (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
         flock(descriptor, LOCK_EX) == 0
       else { throw AgentHTTPTransportError.transportFailed }
+      defer { _ = flock(descriptor, LOCK_UN) }
       onLock?(descriptor)
       return try body()
     }

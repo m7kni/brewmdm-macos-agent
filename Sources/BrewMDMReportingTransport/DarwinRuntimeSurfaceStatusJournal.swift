@@ -175,6 +175,7 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
       fchmod(lock, S_IRUSR | S_IWUSR) == 0,
       flock(lock, LOCK_EX) == 0
     else { throw RuntimeSurfaceStatusReporterError.unavailable }
+    defer { _ = flock(lock, LOCK_UN) }
     onLock?(lock)
     return try body(directoryDescriptor)
   }

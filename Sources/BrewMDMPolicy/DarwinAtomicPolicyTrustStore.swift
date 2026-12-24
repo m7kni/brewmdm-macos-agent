@@ -248,6 +248,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
             else {
                 throw PolicyTrustStoreError.persistenceFailure
             }
+            defer { _ = flock(descriptor, LOCK_UN) }
             onLock?(descriptor)
             return try body()
         }
