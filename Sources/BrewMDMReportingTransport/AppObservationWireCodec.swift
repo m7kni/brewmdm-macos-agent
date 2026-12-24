@@ -311,48 +311,46 @@ public enum AppObservationReceiptEncoder {
     }
 
     public static func encodePatcherProgress(_ receipt: PatcherProgressReceiptV1) throws -> Data {
-        var evidenceObject: [String: Any] = ["result": receipt.evidence.result.rawValue]
-        switch receipt.evidence.result {
-        case .observed:
-            guard let observedAt = receipt.evidence.observedAt,
-                  let stage = receipt.evidence.stage
-            else {
-                throw AppObservationReportError.invalidReceipt
-            }
-            evidenceObject["observedAt"] = observedAt
-            evidenceObject["stage"] = stage.rawValue
-        case .stale:
-            guard let observedAt = receipt.evidence.observedAt,
-                  receipt.evidence.stage == nil
-            else {
-                throw AppObservationReportError.invalidReceipt
-            }
-            evidenceObject["observedAt"] = observedAt
-        case .unknown:
-            guard receipt.evidence.observedAt == nil,
-                  receipt.evidence.stage == nil
-            else {
-                throw AppObservationReportError.invalidReceipt
-            }
-        }
-        let root: [String: Any] = [
+        let data = try serializeCanonicalObject([
             "schemaId": receipt.schemaId,
             "protocolVersion": receipt.protocolVersion,
             "scopeId": receipt.scopeId,
             "bundleIdentifier": receipt.bundleIdentifier,
             "expectedPatcherRelease": receipt.expectedPatcherRelease,
             "sampledAt": receipt.sampledAt,
-            "evidence": evidenceObject,
-        ]
-        let data = try serializeCanonicalObject(root)
-        let decoded: PatcherProgressReceiptV1
-        do {
-            decoded = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(data)
-        } catch {
+            "evidence": patcherEvidenceObject(receipt.evidence),
+        ])
+        guard (try? AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(data)) == receipt else {
             throw AppObservationReportError.invalidReceipt
         }
-        guard decoded == receipt else { throw AppObservationReportError.invalidReceipt }
         return data
+    }
+
+    public static func encodePatcherProgress(_ receipt: PatcherProgressReceiptV2) throws -> Data {
+        var signature: [String: Any] = ["result": receipt.installedSignature.result.rawValue]
+        signature["teamIdentifier"] = receipt.installedSignature.teamIdentifier
+        let data = try serializeCanonicalObject([
+            "schemaId": receipt.schemaId,
+            "protocolVersion": receipt.protocolVersion,
+            "scopeId": receipt.scopeId,
+            "bundleIdentifier": receipt.bundleIdentifier,
+            "expectedPatcherRelease": receipt.expectedPatcherRelease,
+            "sampledAt": receipt.sampledAt,
+            "evidence": patcherEvidenceObject(receipt.evidence),
+            "installedSignature": signature,
+        ])
+        guard (try? AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(data)) == receipt else {
+            throw AppObservationReportError.invalidReceipt
+        }
+        return data
+    }
+
+    /// The strict decoders above refuse a member that does not belong to the result.
+    private static func patcherEvidenceObject(_ evidence: PatcherProgressEvidenceV1) -> [String: Any] {
+        var object: [String: Any] = ["result": evidence.result.rawValue]
+        object["observedAt"] = evidence.observedAt
+        object["stage"] = evidence.stage?.rawValue
+        return object
     }
 
     private static func serializeCanonicalObject(_ root: [String: Any]) throws -> Data {

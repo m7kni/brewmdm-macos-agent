@@ -19,6 +19,7 @@ struct AppObservationReportClientTests {
     private static let itemTwoID = "20000000-0000-4000-8000-000000000002"
     private static let issuedAt: UInt64 = 1_797_140_000
     private static let sampledAt: UInt64 = 1_797_140_120
+    private static let signed = InstalledSignatureV2(result: .signed, teamIdentifier: "ABCDE12345")
 
     @Test("active paginated scope fetches through nextAfter and uploads strict receipts over URLSession")
     func activePaginatedScopeUploadsStrictReceipts() async throws {
@@ -58,7 +59,7 @@ struct AppObservationReportClientTests {
             patcherProgressObserver: FixturePatcherObserver { _, _ in
                 PatcherProgressEvidenceV1(result: .observed, observedAt: observedPatcherAt, stage: .deferred)
             },
-            now: { Self.sampledAt }
+            signatureReader: FixtureSignatureReader(signature: Self.signed), now: { Self.sampledAt }
         )
 
         let summary = try await client.reportOnce()
@@ -391,7 +392,7 @@ struct AppObservationReportClientTests {
             patcherProgressObserver: FixturePatcherObserver { _, _ in
                 PatcherProgressEvidenceV1(result: .stale, observedAt: Self.issuedAt + 10, stage: .attempted)
             },
-            now: { Self.sampledAt }
+            signatureReader: FixtureSignatureReader(signature: nil), now: { Self.sampledAt }
         )
 
         let summary = try await client.reportOnce()
@@ -402,9 +403,10 @@ struct AppObservationReportClientTests {
             try AppObservationReceiptsProtocolV1.decodePendingAppReceipt(pendingBody).evidence
                 == PendingAppEvidenceV1(result: .unknown)
         )
-        let decodedPatcher = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(patcherBody)
+        let decodedPatcher = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(patcherBody)
         #expect(decodedPatcher.expectedPatcherRelease == "4.0.0-301")
         #expect(decodedPatcher.evidence == PatcherProgressEvidenceV1(result: .unknown))
+        #expect(decodedPatcher.installedSignature == InstalledSignatureV2(result: .unreadable))
 
         let behindClockClient = AppObservationReportClient(
             currentGeneration: { Self.generation(version: 1) },
@@ -480,7 +482,7 @@ struct AppObservationReportClientTests {
                     : PendingAppEvidenceV1(result: .unknown)
             },
             patcherProgressObserver: collector,
-            now: { clock.current() }
+            signatureReader: FixtureSignatureReader(signature: InstalledSignatureV2(result: .unsigned)), now: { clock.current() }
         )
 
         _ = try await client.reportOnce()
@@ -509,16 +511,17 @@ struct AppObservationReportClientTests {
         let patcherJSON = try #require(try JSONSerialization.jsonObject(with: patcherPosts[0]) as? [String: Any])
         #expect(Set(patcherJSON.keys) == [
             "schemaId", "protocolVersion", "scopeId", "bundleIdentifier",
-            "expectedPatcherRelease", "sampledAt", "evidence",
+            "expectedPatcherRelease", "sampledAt", "evidence", "installedSignature",
         ])
+        #expect(patcherJSON["installedSignature"] as? [String: String] == ["result": "unsigned"])
         #expect(patcherJSON["installedVersion"] == nil)
         #expect(patcherJSON["patcherLabel"] == nil)
         #expect(
-            try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(patcherPosts[0]).evidence
+            try AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(patcherPosts[0]).evidence
                 == PatcherProgressEvidenceV1(result: .observed, observedAt: Self.issuedAt + 80, stage: .attempted)
         )
         #expect(
-            try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(patcherPosts[1]).evidence
+            try AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(patcherPosts[1]).evidence
                 == PatcherProgressEvidenceV1(result: .stale, observedAt: Self.issuedAt + 80, stage: nil)
         )
     }
@@ -561,7 +564,7 @@ struct AppObservationReportClientTests {
             )
         ))
         #expect(throws: (any Error).self) {
-            _ = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(request.body)
+            _ = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(request.body)
         }
     }
 
@@ -577,19 +580,16 @@ struct AppObservationReportClientTests {
         #expect(request.contentType == "application/json")
         #expect(request.contentEncoding == nil)
         #expect(request.idempotencyKey == nil)
-        let decoded = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceipt(request.body)
-        #expect(decoded == PatcherProgressReceiptV1(
-            schemaId: patcherProgressReceiptSchemaIdV1,
-            protocolVersion: 1,
+        let decoded = try AppObservationReceiptsProtocolV1.decodePatcherProgressReceiptV2(request.body)
+        #expect(decoded == PatcherProgressReceiptV2(
+            schemaId: patcherProgressReceiptSchemaIdV2,
+            protocolVersion: 2,
             scopeId: Self.patcherScopeID,
             bundleIdentifier: expectedBundle,
             expectedPatcherRelease: "4.0.0-301",
             sampledAt: Self.sampledAt,
-            evidence: PatcherProgressEvidenceV1(
-                result: .observed,
-                observedAt: observedAt,
-                stage: stage
-            )
+            evidence: PatcherProgressEvidenceV1(result: .observed, observedAt: observedAt, stage: stage),
+            installedSignature: Self.signed
         ))
         #expect(throws: (any Error).self) {
             _ = try AppObservationReceiptsProtocolV1.decodePendingAppReceipt(request.body)

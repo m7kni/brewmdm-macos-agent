@@ -85,7 +85,7 @@ public struct DefinitionFileReportSummary: Equatable, Sendable {
 }
 
 /// Fetches current-enrolment app reporting scopes, observes local read-only state,
-/// and submits bounded v1 receipts for the exact current generation. Stops and
+/// and submits bounded receipts for the exact current generation. Stops and
 /// clears retained scope state cleanly on withdrawal or re-enrolment.
 public actor AppObservationReportClient {
     private let currentGeneration: @Sendable () async throws -> AppReportingEnrolmentGeneration?
@@ -93,6 +93,7 @@ public actor AppObservationReportClient {
     private let transport: any AgentHTTPTransport
     private let pendingAppObserver: any PendingAppRunningStateObserving
     private let patcherProgressObserver: any AppAutoPatchProgressObserving
+    private let signatureReader: any InstalledAppSignatureReading
     private let definitionFileReader: any DefinitionFileReading
     private let now: @Sendable () -> UInt64
     private let maximumPages: Int
@@ -107,6 +108,7 @@ public actor AppObservationReportClient {
         transport: any AgentHTTPTransport,
         pendingAppObserver: any PendingAppRunningStateObserving = DarwinPendingAppRunningStateObserver(),
         patcherProgressObserver: any AppAutoPatchProgressObserving = AppAutoPatchProgressCollector(),
+        signatureReader: any InstalledAppSignatureReading = DarwinInstalledAppSignatureReader(),
         definitionFileReader: any DefinitionFileReading = DarwinDefinitionFileReader(),
         now: @escaping @Sendable () -> UInt64 = {
             let seconds = Date().timeIntervalSince1970
@@ -122,6 +124,7 @@ public actor AppObservationReportClient {
         self.transport = transport
         self.pendingAppObserver = pendingAppObserver
         self.patcherProgressObserver = patcherProgressObserver
+        self.signatureReader = signatureReader
         self.definitionFileReader = definitionFileReader
         self.now = now
         self.maximumPages = maximumPages
@@ -254,7 +257,9 @@ public actor AppObservationReportClient {
         var skippedClockSkew = 0
         var rejected = 0
         let transport = self.transport
-        var pass = ObservationPass(pending: pendingAppObserver, patcher: patcherProgressObserver)
+        var pass = ObservationPass(
+            pending: pendingAppObserver, patcher: patcherProgressObserver, signatures: signatureReader
+        )
 
         for scope in scopes {
             try Task.checkCancellation()
@@ -266,15 +271,15 @@ public actor AppObservationReportClient {
                 continue
             }
 
-            pass.recordSample(of: scope.kind, at: sampledAt)
             // Reading the host can wait on a child process.
-            let body = try await BlockingWaitExecutor.run { [pass] in
-                try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass)
+            let (receipt, sampled) = try await BlockingWaitExecutor.run { [pass] in
+                var pass = pass
+                pass.recordSample(of: scope.kind, at: sampledAt, scopes: scopes)
+                return (try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass), pass)
             }
+            pass = sampled
             let scopeKind = scope.kind
-            let responseOutcome = try await performAuthenticated(
-                expectedGeneration: generation
-            ) { credential in
+            let send: @Sendable (Data, DeviceSessionCredential) async throws -> AgentHTTPResponse = { body, credential in
                 switch scopeKind {
                 case .pendingApp:
                     return try await transport.pendingAppObservationReceipt(
@@ -286,6 +291,16 @@ public actor AppObservationReportClient {
                         body: body,
                         credential: credential
                     )
+                }
+            }
+            var responseOutcome = try await performAuthenticated(expectedGeneration: generation) { credential in
+                try await send(receipt.body, credential)
+            }
+            // A server that does not know the newer form answers 400. It takes the same sample in the older one.
+            if case .response(let response) = responseOutcome, response.statusCode == 400,
+               let olderBody = receipt.olderBody {
+                responseOutcome = try await performAuthenticated(expectedGeneration: generation) { credential in
+                    try await send(olderBody, credential)
                 }
             }
             guard case .response(let response) = responseOutcome else {
@@ -347,12 +362,24 @@ public actor AppObservationReportClient {
     private struct ObservationPass {
         let pending: any PendingAppRunningStateObserving
         let patcher: any AppAutoPatchProgressObserving
+        let signatureReader: any InstalledAppSignatureReading
         private var pendingSampledAt: UInt64?
         private var patcherSampledAt: [String: UInt64] = [:]
+        /// By expected release, then by bundle identifier.
+        private var signatures: [String: [String: InstalledSignatureV2]] = [:]
 
-        init(pending: any PendingAppRunningStateObserving, patcher: any AppAutoPatchProgressObserving) {
+        init(
+            pending: any PendingAppRunningStateObserving,
+            patcher: any AppAutoPatchProgressObserving,
+            signatures: any InstalledAppSignatureReading
+        ) {
             self.pending = pending.observationPass()
             self.patcher = patcher.observationPass()
+            signatureReader = signatures
+        }
+
+        func signature(of bundleIdentifier: String, expectedRelease: String) -> InstalledSignatureV2 {
+            signatures[expectedRelease]?[bundleIdentifier] ?? InstalledSignatureV2(result: .unreadable)
         }
 
         func sampleTime(for kind: AppReportingScopeKindV1) -> UInt64? {
@@ -362,19 +389,37 @@ public actor AppObservationReportClient {
             }
         }
 
-        mutating func recordSample(of kind: AppReportingScopeKindV1, at sampledAt: UInt64) {
+        /// Reads the signatures of every scope that shares this sample, so that its time is theirs too.
+        mutating func recordSample(
+            of kind: AppReportingScopeKindV1, at sampledAt: UInt64, scopes: [AppReportingScopeV1]
+        ) {
             switch kind {
             case .pendingApp: pendingSampledAt = sampledAt
-            case .patcherProgress(let expectedRelease, _): patcherSampledAt[expectedRelease] = sampledAt
+            case .patcherProgress(let expectedRelease, _):
+                patcherSampledAt[expectedRelease] = sampledAt
+                guard signatures[expectedRelease] == nil else { return }
+                let sharing = scopes.filter {
+                    guard case .patcherProgress(expectedRelease, _) = $0.kind else { return false }
+                    return true
+                }
+                signatures[expectedRelease] = signatureReader.installedSignatures(
+                    bundleIdentifiers: Set(sharing.map(\.bundleIdentifier))
+                )
             }
         }
+    }
+
+    private struct ReceiptBody: Sendable {
+        let body: Data
+        /// The same sample for a server that does not know the form of `body`.
+        var olderBody: Data?
     }
 
     private static func buildReceiptBody(
         for scope: AppReportingScopeV1,
         sampledAt: UInt64,
         pass: ObservationPass
-    ) throws -> Data {
+    ) throws -> ReceiptBody {
         switch scope.kind {
         case .pendingApp:
             let rawEvidence = pass.pending.observeRunningState(
@@ -394,7 +439,7 @@ public actor AppObservationReportClient {
                 sampledAt: sampledAt,
                 evidence: evidence
             )
-            return try AppObservationReceiptEncoder.encodePendingApp(receipt)
+            return ReceiptBody(body: try AppObservationReceiptEncoder.encodePendingApp(receipt))
         case .patcherProgress(let expectedRelease, let patcherLabel):
             let target = PatcherProgressScopeTarget(
                 bundleIdentifier: scope.bundleIdentifier,
@@ -412,7 +457,17 @@ public actor AppObservationReportClient {
                 issuedAt: scope.issuedAt,
                 sampledAt: sampledAt
             )
-            let receipt = PatcherProgressReceiptV1(
+            let receipt = PatcherProgressReceiptV2(
+                schemaId: patcherProgressReceiptSchemaIdV2,
+                protocolVersion: patcherProgressReceiptV2ProtocolVersion,
+                scopeId: scope.scopeId,
+                bundleIdentifier: scope.bundleIdentifier,
+                expectedPatcherRelease: expectedRelease,
+                sampledAt: sampledAt,
+                evidence: evidence,
+                installedSignature: pass.signature(of: scope.bundleIdentifier, expectedRelease: expectedRelease)
+            )
+            let older = PatcherProgressReceiptV1(
                 schemaId: patcherProgressReceiptSchemaIdV1,
                 protocolVersion: AppObservationReceiptsLimitsV1.formatVersion,
                 scopeId: scope.scopeId,
@@ -421,7 +476,10 @@ public actor AppObservationReportClient {
                 sampledAt: sampledAt,
                 evidence: evidence
             )
-            return try AppObservationReceiptEncoder.encodePatcherProgress(receipt)
+            return ReceiptBody(
+                body: try AppObservationReceiptEncoder.encodePatcherProgress(receipt),
+                olderBody: try AppObservationReceiptEncoder.encodePatcherProgress(older)
+            )
         }
     }
 
