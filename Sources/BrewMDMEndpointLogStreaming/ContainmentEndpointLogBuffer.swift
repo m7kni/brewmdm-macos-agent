@@ -412,6 +412,12 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         return result
     }
 
+    // A first-attempt policy refusal reserves no sequence. Keep its diagnostic
+    // count, but only raise an error when records could actually be missing.
+    static func markerLevel(reason: String) -> OSLogType {
+        reason == "stream-inactive" ? .debug : .error
+    }
+
     private static func recordFallbackLossMarker(
         _ marker: ContainmentEndpointLogDiscardMarker,
         reason: String = "buffer-discard"
@@ -419,7 +425,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         // Logger is the in-process Unified Logging emission API. The
         // /usr/bin/log executable only queries or configures that store, so it
         // cannot replace this synchronous marker attempt.
-        lossLogger.error(
+        let level = markerLevel(reason: reason)
+        lossLogger.log(level: level,
             """
             event=containment-endpoint-log-loss \
             operation_id=\(marker.operationID.uuidString, privacy: .public) \

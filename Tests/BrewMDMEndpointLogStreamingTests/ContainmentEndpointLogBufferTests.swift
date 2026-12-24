@@ -1,11 +1,12 @@
 import BrewMDMDeviceIdentity
-import BrewMDMEndpointLogStreaming
+@testable import BrewMDMEndpointLogStreaming
 import BrewMDMLogging
 import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Dispatch
 import Foundation
+import OSLog
 import Testing
 
 @Test("containment admission stays bounded and preserves overflow cardinality")
@@ -319,6 +320,13 @@ func containmentPermanentLockContentionAttemptsFallbackMarker() async throws {
     #expect(marker.recordCount == 2)
     #expect(marker.firstObservedAtUnixNanoseconds == 88)
     #expect(marker.lastObservedAtUnixNanoseconds == 88)
+}
+
+@Test("only confirmed inactive streaming is diagnostic rather than a loss error")
+func containmentMarkerSeverity() {
+    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "stream-inactive") == .debug)
+    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "unconfirmed") == .error)
+    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "buffer-discard") == .error)
 }
 
 @Test("an enabled containment stream commits both observation windows before exit")
