@@ -356,7 +356,6 @@ let package = Package(
                 "BrewMDMPolicy",
                 "BrewMDMReportingTransport",
                 "BrewMDMXPC",
-                .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
         .executableTarget(

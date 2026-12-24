@@ -6,7 +6,6 @@ import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
-import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
@@ -112,7 +111,7 @@ enum BrewMDMContainmentExecutorMain {
             )
             return (content, greedyOutdated)
         })
-        let reportSink = HomebrewContainmentOneShotReportSink { try await submitReport($0) }
+        let reportSink = makeReportSink()
         // Scheduled and local runs have no operation the control plane could
         // admit, so a selected customer mirror refuses their formula installs
         // and upgrades (macos-agent #284). The guard reads stored state only.
@@ -379,26 +378,28 @@ enum BrewMDMContainmentExecutorMain {
         )
     }
 
-    private static func submitReport(_ report: HomebrewContainmentReportV1) async throws {
-        let identity = try await validatedIdentity()
-        let origin = try canonicalOrigin(identity.binding.origin)
-        let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
-            binding: identity.binding,
-            signingKey: identity.signingKey
-        )
-        let response = try await URLSessionAgentHTTPTransport(
-            baseOrigin: origin
-        ).containment(
-            body: try encodeHomebrewContainmentReportTransportV1(report),
-            credential: credential
-        )
-        guard response.statusCode == 200 else {
-            throw ContainmentCompositionError.unavailable
+    private static func makeReportSink() -> HomebrewContainmentOneShotReportSink {
+        HomebrewContainmentOneShotReportSink { report in
+            let identity = try await validatedIdentity()
+            let origin = try canonicalOrigin(identity.binding.origin)
+            let credential = try await ProductionBrewMDMDeviceSessionMinter().mint(
+                binding: identity.binding,
+                signingKey: identity.signingKey
+            )
+            let response = try await URLSessionAgentHTTPTransport(
+                baseOrigin: origin
+            ).containment(
+                body: try encodeHomebrewContainmentReportTransportV1(report),
+                credential: credential
+            )
+            guard response.statusCode == 200 else {
+                throw ContainmentCompositionError.unavailable
+            }
+            try validateHomebrewContainmentReportReceiptV1(
+                response.body,
+                executionID: report.executionId
+            )
         }
-        try validateHomebrewContainmentReportReceiptV1(
-            response.body,
-            executionID: report.executionId
-        )
     }
 
     private static func validatedIdentity() async throws -> ContainmentIdentity {
