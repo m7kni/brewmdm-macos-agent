@@ -386,7 +386,7 @@ package actor HomebrewInventoryChangeMonitor {
         do {
             let signature = try await scan()
             guard !Task.isCancelled else { return }
-            await publisher.publish(signature: signature)
+            await publisher.publishPeriodic(signature: signature)
         } catch {
             guard !Task.isCancelled else { return }
             recordScanFailure()

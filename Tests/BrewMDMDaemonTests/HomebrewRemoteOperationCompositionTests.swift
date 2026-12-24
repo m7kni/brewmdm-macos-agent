@@ -1033,10 +1033,11 @@ struct HomebrewRemoteOperationCompositionTests {
         await publisher.publish(signature: signature)
 
         #expect(await eventually { await customAttributeProbe.reportCount == 1 })
+        #expect(await eventually { await !publisher.isPublishing })
         await publisher.publish(signature: signature)
         #expect(await eventually { await dependencyProbe.reportCount == 2 })
-        #expect(await inventoryProbe.reportCount == 2)
-        #expect(await customAttributeProbe.reportCount == 2)
+        #expect(await inventoryProbe.reportCount == 1)
+        #expect(await customAttributeProbe.reportCount == 1)
         let snapshot = statusStore.daemonStatus()
         #expect(snapshot.state == .enrolled)
         #expect(snapshot.blockingReason == nil)
@@ -1332,7 +1333,7 @@ struct HomebrewRemoteOperationCompositionTests {
         )
     }
 
-    private func eventually(
+    func eventually(
         _ condition: @escaping @Sendable () async -> Bool
     ) async -> Bool {
         for _ in 0 ..< 1_000 {
@@ -1428,7 +1429,7 @@ private actor SessionRepairOfferProbe {
     }
 }
 
-private actor PublicationProbe {
+actor PublicationProbe {
     private var failures: [Bool]
     private let delay: Duration
     private(set) var reportCount = 0

@@ -70,7 +70,10 @@ The pre-admission paths are separate from that admitted-operation contract:
 
 Every discard path makes one best-effort structured marker attempt through the
 `containment-endpoint-log-loss` unified-log category before it releases that discard's buffer
-ownership. Test-only marker observers run afterward and outside the buffer lock; an observer can
+ownership. A first-attempt inactive response records its count at debug level.
+An inactive response after an uncertain attempt still emits an error because that
+attempt may have admitted the records. Test-only marker observers run afterward
+and outside the buffer lock; an observer can
 block a test but cannot defer the production attempt or tail sealing. The attempt is deliberately
 not a durability acknowledgement and never extends the named containment deadline. The
 nil-recorder and inactive stream cases do not need a sequence gap; the exhausted lock-refused

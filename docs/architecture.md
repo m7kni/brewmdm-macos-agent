@@ -70,8 +70,11 @@ the scan budget but are not installed state. Startup, accepted managed-operation
 results and periodic scans share one signature-aware publisher: one report may
 be active and only the latest distinct state may remain pending. Only the
 signature derived from the exact collected snapshot is acknowledged after its
-upload succeeds, so an unchanged failed state is retried by a later scan. The
-signature also covers the policy's package catalogue, so a policy that arrives
+upload succeeds. A failed secondary report retries independently while the
+snapshot still matches. If the same scan and upload keep disagreeing, the
+daemon spaces out collections without acknowledging the scan. A change to
+the scanned state bypasses that delay. The signature also covers the policy's
+package catalogue, so a policy that arrives
 after the first report, or changes the catalogue later, causes one new report.
 This is eventual stable-state reconciliation, not an audit stream: a complete
 change between scans and same-version metadata-only changes are not observed.
