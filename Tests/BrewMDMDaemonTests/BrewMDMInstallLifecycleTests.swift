@@ -1599,9 +1599,27 @@ struct BrewMDMInstallLifecycleTests {
             process.environment = ["PATH": path, "HOME": fixture.root.path]
             process.standardInput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            let bytes = try DarwinBrewCommandPathShimProbe.boundedOutput(
-                from: process, maximumBytes: 4096, timeout: .seconds(5)
-            )
+            // This test needs the shell's exit and output. A separate pipe reader
+            // on the global queue can still be waiting to start after the exit.
+            let name = "launcher-output-" + UUID().uuidString
+            try fixture.write(name, Data(), mode: 0o600)
+            let output = try FileHandle(forUpdating: fixture.root.appendingPathComponent(name))
+            defer { try? output.close() }
+            process.standardOutput = output
+            let exited = DispatchSemaphore(value: 0)
+            try process.run()
+            Thread.detachNewThread {
+                process.waitUntilExit()
+                exited.signal()
+            }
+            guard exited.wait(timeout: .now() + .seconds(5)) == .success else {
+                process.terminate()
+                throw POSIXError(.ETIMEDOUT)
+            }
+            try #require(process.terminationReason == .exit && process.terminationStatus == 0)
+            try output.seek(toOffset: 0)
+            let bytes = try #require(try output.read(upToCount: 4097))
+            try #require(bytes.count <= 4096)
             return try #require(String(data: bytes, encoding: .utf8))
         }
         #expect(try invoke(["update"]) == "<brew><update>:0")

@@ -73,19 +73,29 @@ struct BrewCommandObservationRuntimeTests {
       _ = unlink(path)
       _ = unlink(pathLock)
     }
-    let replacement = SocketReplacementAfterIdentityCheck(path: path, pathLock: pathLock)
+    let contender = open(pathLock, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+    try #require(contender >= 0)
+    defer { Darwin.close(contender) }
+    let blocked = DispatchSemaphore(value: 0)
     let owner = try BrewCommandObservationSocket(
       path: path,
       pathLock: pathLock,
-      afterCloseIdentityCheck: { replacement.beginAndObserveBlockedReplacement() }
+      unlinkOnClose: { socketPath in
+        // Attempt the replacement on a separate open file description at
+        // the exact point where close has checked the old socket's identity.
+        if flock(contender, LOCK_EX | LOCK_NB) == -1, errno == EWOULDBLOCK {
+          blocked.signal()
+        }
+        return Darwin.unlink(socketPath)
+      }
     )
-
-    replacement.start()
     owner.close()
-    replacement.waitForCompletion()
-
-    #expect(replacement.wasBlockedByOwner)
-    #expect(replacement.errorCode == nil)
+    try #require(blocked.wait(timeout: .now()) == .success)
+    try #require(flock(contender, LOCK_EX | LOCK_NB) == 0)
+    defer { _ = flock(contender, LOCK_UN) }
+    #expect(!socketFileExists(at: path))
+    let replacement = try bindRawDatagramSocket(at: path)
+    defer { Darwin.close(replacement) }
     #expect(socketFileExists(at: path))
   }
 
@@ -130,90 +140,6 @@ private final class ExistingLockRemoval: @unchecked Sendable {
     lock.lock(); defer { lock.unlock() }
     guard count == 0 else { return }
     if unlink(path) == 0 { count += 1 }
-  }
-}
-
-private final class SocketReplacementAfterIdentityCheck: @unchecked Sendable {
-  private let path: String
-  private let pathLock: String
-  private let begin = DispatchSemaphore(value: 0)
-  private let attempting = DispatchSemaphore(value: 0)
-  private let acquired = DispatchSemaphore(value: 0)
-  private let completed = DispatchSemaphore(value: 0)
-  private let stateLock = NSLock()
-  private var replacementDescriptor: Int32 = -1
-  private(set) var wasBlockedByOwner = false
-  private(set) var errorCode: POSIXErrorCode?
-
-  init(path: String, pathLock: String) {
-    self.path = path
-    self.pathLock = pathLock
-  }
-
-  deinit {
-    if replacementDescriptor >= 0 { Darwin.close(replacementDescriptor) }
-  }
-
-  func start() {
-    DispatchQueue.global().async { [self] in
-      begin.wait()
-      let descriptor = open(pathLock, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
-      guard descriptor >= 0 else {
-        record(error: POSIXErrorCode(rawValue: errno) ?? .EIO)
-        completed.signal()
-        return
-      }
-      attempting.signal()
-      guard flock(descriptor, LOCK_EX) == 0 else {
-        record(error: POSIXErrorCode(rawValue: errno) ?? .EIO)
-        Darwin.close(descriptor)
-        completed.signal()
-        return
-      }
-      acquired.signal()
-      defer {
-        _ = flock(descriptor, LOCK_UN)
-        Darwin.close(descriptor)
-        completed.signal()
-      }
-      do {
-        if unlink(path) != 0, errno != ENOENT {
-          throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        let replacement = try bindRawDatagramSocket(at: path)
-        stateLock.lock()
-        replacementDescriptor = replacement
-        stateLock.unlock()
-      } catch let error as POSIXError {
-        record(error: error.code)
-      } catch {
-        record(error: .EIO)
-      }
-    }
-  }
-
-  func beginAndObserveBlockedReplacement() {
-    begin.signal()
-    guard attempting.wait(timeout: .now() + .seconds(5)) == .success else {
-      record(error: .ETIMEDOUT)
-      return
-    }
-    let blocked = acquired.wait(timeout: .now()) == .timedOut
-    stateLock.lock()
-    wasBlockedByOwner = blocked
-    stateLock.unlock()
-  }
-
-  func waitForCompletion() {
-    if completed.wait(timeout: .now() + .seconds(5)) == .timedOut {
-      record(error: .ETIMEDOUT)
-    }
-  }
-
-  private func record(error: POSIXErrorCode) {
-    stateLock.lock()
-    errorCode = error
-    stateLock.unlock()
   }
 }
 

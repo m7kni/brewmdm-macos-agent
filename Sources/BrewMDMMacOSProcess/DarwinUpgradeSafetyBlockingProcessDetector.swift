@@ -1,6 +1,7 @@
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Darwin
+import Foundation
 
 /// Reads apps in all user sessions from Darwin's process table, not the daemon's
 /// Launch Services session. PIDs and paths stay local to the probe. It cannot
@@ -28,25 +29,33 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
         guard let paths = executablePaths(), !paths.isEmpty else {
             throw UpgradeSafetyDeferralError.detectionUnavailable
         }
-        var bundles: Set<String> = []
         var running: Set<String> = []
+        for bundle in try Self.bundlePaths(in: paths) {
+            if let match = try Self.matchingIdentifier(at: bundle, among: identifiers) {
+                running.insert(match)
+            }
+        }
+        return running.sorted()
+    }
+
+    static func bundlePaths(in paths: [String]) throws -> [String] {
+        var bundles: Set<Data> = []
+        var candidates: [String] = []
         for path in paths {
-            let components = path.split(separator: "/")
-            guard path.hasPrefix("/"), !components.isEmpty else {
+            let components = path.unicodeScalars.split(separator: "/").map(String.init)
+            guard path.utf8.first == 0x2F, !components.isEmpty else {
                 throw UpgradeSafetyDeferralError.detectionUnavailable
             }
             for index in components.indices.dropLast() where components[index].lowercased().hasSuffix(".app") {
                 let bundle = "/" + components[...index].joined(separator: "/")
-                guard bundles.insert(bundle).inserted else { continue }
+                guard bundles.insert(Data(bundle.utf8)).inserted else { continue }
                 guard bundles.count <= DarwinPendingAppRunningStateObserver.defaultMaximumCandidateBundles else {
                     throw UpgradeSafetyDeferralError.detectionUnavailable
                 }
-                if let match = try Self.matchingIdentifier(at: bundle, among: identifiers) {
-                    running.insert(match)
-                }
+                candidates.append(bundle)
             }
         }
-        return running.sorted()
+        return candidates
     }
 
     /// Matches bundles as the detector does without replacing the reporting probe

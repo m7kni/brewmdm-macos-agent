@@ -8,6 +8,30 @@ import Testing
 struct PendingAppRunningStateObserverTests {
     private let sampledAt: UInt64 = 1_797_150_000
 
+    @Test("a pending app pass distinguishes path bytes and recognises mixed-case bundles")
+    func pendingAppPathSpellings() {
+        let first = "/Applications/K.app"
+        let second = "/Applications/\u{212A}.app"
+        let mixed = "/Applications/Editor.APP"
+        let marked = "/\u{301}Tools/App.app"
+        let sample = [first, second, mixed, marked].map { $0 + "/Contents/MacOS/Tool" }.joined(separator: "\n")
+        let runner = FixtureProcessRunner(result: .init(exitStatus: 0, stdout: Data(sample.utf8)))
+        let observer = DarwinPendingAppRunningStateObserver(
+            processRunner: runner,
+            bundleIdentifierReader: { path, _ in
+                if path.utf8.elementsEqual(second.utf8) { return .identifier("example.invalid.second") }
+                if path == marked { return .identifier("example.invalid.marked") }
+                if path == mixed { return .identifier("example.invalid.editor") }
+                return .identifier("example.invalid.first")
+            }
+        ).observationPass()
+        for identifier in ["example.invalid.second", "example.invalid.editor", "example.invalid.marked"] {
+            #expect(observer.observeRunningState(bundleIdentifier: identifier, sampledAt: sampledAt) == .init(
+                result: .observed, observedAt: sampledAt, runningState: .running
+            ))
+        }
+    }
+
     @Test("detects direct and helper-backed running apps and reopen transitions")
     func detectsRunningAndReopenTransitions() {
         let bundles: [String: AppBundleIdentifierLookup] = [

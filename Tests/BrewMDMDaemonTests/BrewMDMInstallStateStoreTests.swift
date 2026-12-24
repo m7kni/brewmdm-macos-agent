@@ -47,6 +47,74 @@ struct BrewMDMInstallStateStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
     }
 
+    @Test("installer readback and restoration distinguish the exact names returned by the volume")
+    func exactOwnershipNames() throws {
+        let fixture = try InstallStateFixture()
+        let store = fixture.store()
+        let first = fixture.state(suffix: "K")
+        let second = fixture.state(suffix: "\u{212A}")
+        #expect(first != second)
+        #expect(first.ownership != second.ownership)
+        #expect(!BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: first.ownership, observed: second.ownership
+        ))
+
+        let other = try #require(second.ownership.entries.last)
+        let state = first.replacingOwnership(entries: first.ownership.entries + [other])
+        try store.write(state)
+        let decoded = try store.read()
+        #expect(decoded.ownership.entries.map { Data($0.path.utf8) } == state.ownership.entries.map { Data($0.path.utf8) })
+        let volume = try #require(decoded.prefixVolumeUUID)
+        let restored = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+            original: decoded.ownership, current: state.ownership,
+            recordedPrefixVolumeUUID: volume, currentPrefixVolumeUUID: volume
+        )
+        #expect(BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: state.ownership, observed: restored
+        ))
+        let duplicate = first.replacingOwnership(entries: state.ownership.entries + [other])
+        #expect(throws: BrewMDMInstallStateError.corrupt) { try store.write(duplicate) }
+        #expect(try store.read() == state)
+    }
+
+    @Test("an ownership component may begin with a combining mark")
+    func leadingMarkOwnership() throws {
+        let fixture = try InstallStateFixture()
+        let store = fixture.store()
+        let state = fixture.state(suffix: "\u{301}tool")
+        try HomebrewOwnershipMigration.requireExactTarget(state.ownership)
+        try store.write(state)
+        #expect(try store.read() == state)
+        #expect(BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: state.ownership, observed: state.ownership
+        ))
+    }
+
+    @Test("a spelling change keeps the recorded owner only for the same inode")
+    func renamedOwnership() throws {
+        let fixture = try InstallStateFixture()
+        let base = fixture.state(suffix: "K")
+        let volume = try #require(base.prefixVolumeUUID)
+        let recorded = HomebrewOwnershipEntry(
+            path: "/opt/homebrew/K", kind: .regularFile, owner: "original", group: "original",
+            ownerID: 812, groupID: 813, stableIdentity: .init(deviceID: 1, inode: 3)
+        )
+        let original = HomebrewOwnershipSnapshot(entries: Array(base.ownership.entries.dropLast()) + [recorded])
+        for inode: UInt64 in [3, 4] {
+            let current = HomebrewOwnershipEntry(
+                path: "/opt/homebrew/\u{212A}", kind: .regularFile, owner: "brewmdm", group: "brewmdm",
+                ownerID: 814, groupID: 815, stableIdentity: .init(deviceID: 2, inode: inode)
+            )
+            let restored = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+                original: original, current: .init(entries: Array(base.ownership.entries.dropLast()) + [current]),
+                recordedPrefixVolumeUUID: volume, currentPrefixVolumeUUID: volume
+            )
+            let last = try #require(restored.entries.last)
+            #expect(last.ownerID == (inode == 3 ? 812 : UInt32(geteuid())))
+            #expect(last.groupID == (inode == 3 ? 813 : UInt32(getegid())))
+        }
+    }
+
     @Test("round-trips two paths that share one inode")
     func roundTripsSharedInodePaths() throws {
         let fixture = try InstallStateFixture()
@@ -278,40 +346,16 @@ struct BrewMDMInstallStateStoreTests {
     @Test("write and remove wait for the fixed exclusive installer lock")
     func writesAndRemovesSerializeAcrossStoreInstances() throws {
         let fixture = try InstallStateFixture()
-        let first = fixture.store()
-        let second = fixture.store()
-        let gate = InstallStateOperationGate()
-
-        DispatchQueue.global().async {
-            try? first.withExclusiveOperation {
-                gate.lockHeld.signal()
-                _ = gate.releaseLock.wait(timeout: .distantFuture)
-            }
+        let holder = fixture.store()
+        let state = fixture.state(suffix: "serialized")
+        try checkInstallerContention(holder: holder, directory: fixture.directory) { store in
+            try store.write(state)
         }
-        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
-
-        DispatchQueue.global().async {
-            try? second.write(fixture.state(suffix: "serialized"))
-            gate.operationCompleted.signal()
+        #expect(try holder.read() == state)
+        try checkInstallerContention(holder: holder, directory: fixture.directory) { store in
+            try store.remove()
         }
-        #expect(gate.operationCompleted.wait(timeout: .now()) == .timedOut)
-        gate.releaseLock.signal()
-        #expect(gate.operationCompleted.wait(timeout: .now() + 1) == .success)
-
-        DispatchQueue.global().async {
-            try? first.withExclusiveOperation {
-                gate.lockHeld.signal()
-                _ = gate.releaseLock.wait(timeout: .distantFuture)
-            }
-        }
-        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
-        DispatchQueue.global().async {
-            try? second.remove()
-            gate.operationCompleted.signal()
-        }
-        #expect(gate.operationCompleted.wait(timeout: .now()) == .timedOut)
-        gate.releaseLock.signal()
-        #expect(gate.operationCompleted.wait(timeout: .now() + 1) == .success)
+        #expect(throws: BrewMDMInstallStateError.absent) { try holder.read() }
     }
 }
 
@@ -357,10 +401,38 @@ private final class InstallStateCallCounter: @unchecked Sendable {
     var value = 0
 }
 
-private final class InstallStateOperationGate: @unchecked Sendable {
-    let lockHeld = DispatchSemaphore(value: 0)
-    let releaseLock = DispatchSemaphore(value: 0)
-    let operationCompleted = DispatchSemaphore(value: 0)
+// A separate thread can reach flock even when the cooperative pool is full.
+// Probe the contender's actual descriptor while the holder still owns the lock.
+func checkInstallerContention(
+    holder: DarwinBrewMDMInstallStateStore,
+    directory: URL,
+    whileBlocked: () -> Void = {},
+    operation: @escaping @Sendable (DarwinBrewMDMInstallStateStore) throws -> Void
+) throws {
+    let contended = DispatchSemaphore(value: 0)
+    let completed = DispatchSemaphore(value: 0)
+    let succeeded = DispatchSemaphore(value: 0)
+    let contender = DarwinBrewMDMInstallStateStore(testDirectory: directory.path, beforeOperationLock: { descriptor in
+        if flock(descriptor, LOCK_EX | LOCK_NB) == -1, errno == EWOULDBLOCK {
+            contended.signal()
+        }
+    })
+    try holder.withExclusiveOperation {
+        Thread.detachNewThread {
+            defer { completed.signal() }
+            do {
+                try operation(contender)
+                succeeded.signal()
+            } catch {
+                Issue.record(error)
+            }
+        }
+        try #require(contended.wait(timeout: .now() + 1) == .success)
+        #expect(completed.wait(timeout: .now() + .milliseconds(200)) == .timedOut)
+        whileBlocked()
+    }
+    try #require(completed.wait(timeout: .now() + 1) == .success)
+    #expect(succeeded.wait(timeout: .now()) == .success)
 }
 
 private final class InstallStateFixture: @unchecked Sendable {
