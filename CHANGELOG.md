@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.64](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.63...v0.3.64) (2026-12-24)
+
+
+### Features
+
+* **agent:** name a missing bottle and settle ten reporting faults ([#800](https://github.com/m7kni/brewmdm-macos-agent/issues/800)) ([e2a0b5a](https://github.com/m7kni/brewmdm-macos-agent/commit/e2a0b5a050c8277d074ee97e5774c1d813b2404d))
+* **reporting:** report which team signed an app that App Auto-Patch updates ([#807](https://github.com/m7kni/brewmdm-macos-agent/issues/807)) ([bf63dae](https://github.com/m7kni/brewmdm-macos-agent/commit/bf63dae7348d812f901b8442a60a8600317a62c9))
+
+
+### Bug Fixes
+
+* **agent:** compare cask, app and ownership paths as the filesystem does ([#812](https://github.com/m7kni/brewmdm-macos-agent/issues/812)) ([e2ed7d6](https://github.com/m7kni/brewmdm-macos-agent/commit/e2ed7d66b357118119d45c8dd5f76704167074bd))
+* **agent:** distinguish inactive streaming and space out inventory retries ([#802](https://github.com/m7kni/brewmdm-macos-agent/issues/802)) ([2d19b0f](https://github.com/m7kni/brewmdm-macos-agent/commit/2d19b0f596b1f3603e1151c5111ecc9e75de4cb0))
+* **agent:** preserve staged updates and handle interrupted writes and clock changes ([#801](https://github.com/m7kni/brewmdm-macos-agent/issues/801)) ([b9b57d9](https://github.com/m7kni/brewmdm-macos-agent/commit/b9b57d90ee9d8f95ca5e606f33485b053d3fdafc))
+* **agent:** recover command reporting and update staging after interruptions ([#808](https://github.com/m7kni/brewmdm-macos-agent/issues/808)) ([946dd45](https://github.com/m7kni/brewmdm-macos-agent/commit/946dd45a3d7b91465e8a5c7d96f21500ad6919c1))
+* **agent:** resume log and readiness reporting after storage and clock failures ([#820](https://github.com/m7kni/brewmdm-macos-agent/issues/820)) ([427aeed](https://github.com/m7kni/brewmdm-macos-agent/commit/427aeedbad57437a88cb2801e93b2a4bec2ada87))
+* **agent:** show local check-in times and preserve exact path components ([#818](https://github.com/m7kni/brewmdm-macos-agent/issues/818)) ([40eb515](https://github.com/m7kni/brewmdm-macos-agent/commit/40eb515537245dbf85b55e6500a6ca4538b05431))
+* **agent:** show script activity, withdraw stale notifications and observe casks by their physical path ([#811](https://github.com/m7kni/brewmdm-macos-agent/issues/811)) ([0dff15e](https://github.com/m7kni/brewmdm-macos-agent/commit/0dff15ef2025d108b682b920b044e80dfa35d60f))
+* **installer:** clear bounded legacy caches in the command probe home ([#805](https://github.com/m7kni/brewmdm-macos-agent/issues/805)) ([022e262](https://github.com/m7kni/brewmdm-macos-agent/commit/022e2623a2ae7d4e3af786f9cb71d32574bb1ad0))
+* **inventory:** reconcile restored package state after a lost reply ([#792](https://github.com/m7kni/brewmdm-macos-agent/issues/792)) ([244ee92](https://github.com/m7kni/brewmdm-macos-agent/commit/244ee92b0e4ccb38ec55eb3522f17d9b5355e108))
+* **reporting:** retry readiness while the daemon runs ([#794](https://github.com/m7kni/brewmdm-macos-agent/issues/794)) ([db44fdf](https://github.com/m7kni/brewmdm-macos-agent/commit/db44fdf86d492cb0f129c68b1f87f85a34269071))
+
+
+### Performance Improvements
+
+* **agent:** spread retries, recover interrupted work and clarify what people see ([#809](https://github.com/m7kni/brewmdm-macos-agent/issues/809)) ([dfb76d4](https://github.com/m7kni/brewmdm-macos-agent/commit/dfb76d49e76f73738d767a24325b504af8c5907d))
+* **agent:** wake on command datagrams and spread retries after outages ([#806](https://github.com/m7kni/brewmdm-macos-agent/issues/806)) ([3b3b8ec](https://github.com/m7kni/brewmdm-macos-agent/commit/3b3b8ec7e1302295c74e2e2e919135376250215b))
+* **reporting:** reuse HTTP sessions by origin and timeout profile ([#819](https://github.com/m7kni/brewmdm-macos-agent/issues/819)) ([e0d6993](https://github.com/m7kni/brewmdm-macos-agent/commit/e0d6993969cc978409b10e549b8030a7af37e8b1))
+
 ## [0.3.63](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.62...v0.3.63) (2026-12-23)
 
 
