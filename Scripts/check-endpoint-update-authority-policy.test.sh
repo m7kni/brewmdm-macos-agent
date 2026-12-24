@@ -35,13 +35,15 @@ expect_success() {
 
 fixture_root="$temporary_root/fixture"
 fixture_source="$fixture_root/Sources/BrewMDMEndpointUpdate"
+fixture_version="$fixture_root/Sources/BrewMDMReleaseVersion"
 fixture_checker="$fixture_root/Scripts/check-endpoint-update-authority-policy.sh"
-mkdir -p "$fixture_root/Scripts" "$fixture_source"
+mkdir -p "$fixture_root/Scripts" "$fixture_source" "$fixture_version"
 cp "$checker" "$fixture_checker"
 
 reset_fixture() {
   cp "$repo_root/Package.swift" "$fixture_root/Package.swift"
   cp "$repo_root"/Sources/BrewMDMEndpointUpdate/*.swift "$fixture_source/"
+  cp "$repo_root"/Sources/BrewMDMReleaseVersion/*.swift "$fixture_version/"
 }
 
 "$checker"
@@ -51,8 +53,16 @@ perl -0pi -e 's/(let endpointUpdateDependencies: \[Target\.Dependency\] = \[)/$1
 expect_failure xpc-dependency "$fixture_checker"
 
 reset_fixture
-perl -0pi -e 's/(name: "BrewMDMEndpointUpdate",\n            dependencies: endpointUpdateDependencies,)/$1\n            path: "Sources\/UnscannedEndpointUpdate",/' "$fixture_root/Package.swift"
+perl -0pi -e 's/(name: "BrewMDMEndpointUpdate",\n            dependencies: [^\n]+,)/$1\n            path: "Sources\/UnscannedEndpointUpdate",/' "$fixture_root/Package.swift"
 expect_failure target-path-rewire "$fixture_checker"
+
+reset_fixture
+perl -0pi -e 's/\.target\(name: "BrewMDMReleaseVersion"\)/.target(name: "BrewMDMReleaseVersion", dependencies: ["BrewMDMXPC"])/' "$fixture_root/Package.swift"
+expect_failure version-target-dependency "$fixture_checker"
+
+reset_fixture
+printf '%s\n' 'import BrewMDMXPC' >>"$fixture_version/BrewMDMReleaseVersionOrdering.swift"
+expect_failure version-source-import "$fixture_checker"
 
 mkdir "$temporary_root/unscanned"
 expect_failure source-root-rewire "$checker" "$repo_root/Package.swift" "$temporary_root/unscanned"
