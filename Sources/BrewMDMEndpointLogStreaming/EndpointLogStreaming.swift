@@ -217,7 +217,22 @@ package struct EndpointLogStreamRecorder: EndpointLogStreamRecording, Sendable {
 
 }
 
+// A durable transaction may block in a synchronous write or fsync. Keep
+// each outbox serial without occupying the cooperative pool that also runs
+// the caller's timeout and the other outboxes.
+private final class EndpointLogStoreExecutor: SerialExecutor {
+    private let queue = DispatchQueue(label: "app.brewmdm.endpoint-log-store")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let scheduled = UnownedJob(job)
+        queue.async { scheduled.runSynchronously(on: self.asUnownedSerialExecutor()) }
+    }
+}
+
 package actor EndpointLogStreamOutbox {
+    private nonisolated let executor = EndpointLogStoreExecutor()
+    package nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
     private struct StoredRecord: Codable, Sendable, Equatable {
         var sequence: UInt64
         var severity: EndpointLogSeverityV1

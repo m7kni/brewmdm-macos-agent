@@ -436,7 +436,7 @@ package struct DarwinHomebrewGreedyCaskArtifactDiagnosticEmitter:
 
 // swiftlint:disable:next type_body_length
 package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtifactObserving {
-    private struct FileIdentity: Equatable {
+    struct FileIdentity: Equatable {
         let device: UInt64
         let inode: UInt64
         let mode: mode_t
@@ -581,7 +581,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
 
     static func manifestKey(_ path: String) -> Data { Data(path.utf8) }
 
-    private struct ManifestRecord {
+    struct ManifestRecord {
         enum Kind: String {
             case directory
             case file
@@ -612,7 +612,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         let locations: [EntryLocation: ManifestRecord]
     }
 
-    private struct ManifestState {
+    struct ManifestState {
         var records: [Data: ManifestRecord] = [:]
         var entries = 0
         var bytes = 0

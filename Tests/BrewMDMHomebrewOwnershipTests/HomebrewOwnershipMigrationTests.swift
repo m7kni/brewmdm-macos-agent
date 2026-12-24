@@ -344,6 +344,27 @@ struct HomebrewOwnershipFileSafetyTests {
         try fixture.expectLink(at: mover.currentLink, links: 2)
     }
 
+    @Test("ownership migration opens and restores a file beginning with a combining mark")
+    func migrateLeadingMark() throws {
+        let fixture = try OwnershipPrefixFixture()
+        let file = fixture.prefix.appending(path: "\u{301}tool")
+        let bytes = Data("marked".utf8)
+        try bytes.write(to: file)
+        try #require(chown(file.path, geteuid(), getegid()) == 0)
+        let system = fixture.system()
+        let inspection = try system.inspectBoundHomebrewOwnership()
+        let entry = try #require(inspection.snapshot.entries.first { $0.pathBytes == Data(file.path.utf8) })
+        try system.applyBrewMDMHomebrewOwnership(
+            from: inspection.snapshot, expectedPrefixIdentity: inspection.prefixIdentity
+        )
+        try system.restoreHomebrewOwnership(
+            inspection.snapshot, expectedPrefixIdentity: inspection.prefixIdentity
+        )
+        let restored = try system.inspectHomebrewOwnership()
+        #expect(restored.entries.contains(entry))
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
     @Test("apply and restore change a shared inode once and read back the same snapshot")
     func applyAndRestoreChangeSharedInodeOnce() throws {
         let fixture = try OwnershipPrefixFixture()

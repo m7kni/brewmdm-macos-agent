@@ -51,8 +51,8 @@ enum HomebrewDependencyOutput {
     }
 
     private static func qualifiedName(_ printed: Substring) throws -> String {
-        if printed.contains("/") {
-            let parts = printed.split(separator: "/", omittingEmptySubsequences: false)
+        if printed.utf8.contains(0x2F) {
+            let parts = printed.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
             guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) else {
                 throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput
             }

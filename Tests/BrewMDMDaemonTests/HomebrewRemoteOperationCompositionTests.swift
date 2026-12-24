@@ -940,7 +940,7 @@ struct HomebrewRemoteOperationCompositionTests {
         #expect(await publicationProbe.reportCount == 0)
     }
 
-    @Test("cancelling during a periodic scan prevents a late publication")
+    @Test("cancelling during a periodic scan prevents a late publication", .timeLimit(.minutes(1)))
     func periodicMonitorCancellationDuringScanPreventsPublication() async {
         let publicationProbe = PublicationProbe()
         let logger = EndpointLogRecorder()
@@ -957,16 +957,16 @@ struct HomebrewRemoteOperationCompositionTests {
             signature: Data(repeating: 0x58, count: 32)
         )
         let monitor = HomebrewInventoryChangeMonitor(
-            scan: { scanProbe.scan() },
+            scan: { await scanProbe.scan() },
             publisher: publisher,
             scanInterval: .zero,
             sleep: { _ in }
         )
 
         let task = Task { await monitor.run() }
-        #expect(await eventually { scanProbe.hasStarted })
+        #expect(await scanProbe.started.received())
         task.cancel()
-        scanProbe.release()
+        await scanProbe.release()
         await task.value
 
         #expect(!logger.records.contains { $0.event == .inventoryCollectionTriggered })
@@ -1516,26 +1516,25 @@ private final class StableStateScanProbe: @unchecked Sendable {
     }
 }
 
-private final class BlockingStableStateScanProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private let gate = DispatchSemaphore(value: 0)
+private actor BlockingStableStateScanProbe {
+    nonisolated let started = DaemonTestSignal()
     private let signature: Data
-    private var started = false
+    private var waiting: CheckedContinuation<Data, Never>?
 
     init(signature: Data) {
         self.signature = signature
     }
 
-    var hasStarted: Bool { lock.withLock { started } }
-
-    func scan() -> Data {
-        lock.withLock { started = true }
-        gate.wait()
-        return signature
+    func scan() async -> Data {
+        await withCheckedContinuation { continuation in
+            waiting = continuation
+            started.send()
+        }
     }
 
     func release() {
-        gate.signal()
+        waiting?.resume(returning: signature)
+        waiting = nil
     }
 }
 

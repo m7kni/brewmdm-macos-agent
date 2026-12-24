@@ -13,6 +13,7 @@ struct LocalHomebrewReadTests {
         #expect(outdated.arguments == ["outdated", "--json=v2", "fixture-tool"])
         #expect(BrewMDMLocalHomebrewRead(verb: .info, operands: ["fixture-org/tools/fixture-tool@3"]) != nil)
         #expect(BrewMDMLocalHomebrewRead(verb: .search, operands: ["/^fixture.*/"]) != nil)
+        #expect(BrewMDMLocalHomebrewRead(verb: .search, operands: ["/\u{301}tool/"]) != nil)
         #expect(BrewMDMLocalHomebrewRead(verb: .search, operands: ["two words"]) != nil)
         #expect(BrewMDMLocalHomebrewRead(verb: .desc, operands: ["-s", "two words"]) != nil)
         #expect(BrewMDMLocalHomebrewRead(verb: .tapInfo, operands: ["fixture-org/tools"])?.arguments.first == "tap-info")
@@ -33,7 +34,7 @@ struct LocalHomebrewReadTests {
     }
 
     @Test("a search term shaped like a path is refused, because Homebrew would load it", arguments: [
-        "tmp/evil/tool.rb", "/tmp/evil.rb", "https://example.invalid/evil.rb", "--fedora",
+        "tmp/evil/tool.rb", "/tmp/evil.rb", "https://example.invalid/evil.rb", "--fedora", "folder/\u{301}tool",
     ])
     func refusedSearchTerms(_ term: String) {
         #expect(BrewMDMLocalHomebrewRead(verb: .search, operands: [term]) == nil)

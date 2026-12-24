@@ -8,11 +8,13 @@ import Dispatch
 package final class BlockingWaitExecutor: TaskExecutor {
     package static let shared = BlockingWaitExecutor()
 
-    private let queue = DispatchQueue(label: "app.brewmdm.blocking-wait", attributes: .concurrent)
-
     package func enqueue(_ job: consuming ExecutorJob) {
         let scheduled = UnownedJob(job)
-        queue.async { scheduled.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        // A shared concurrent queue can run out of workers while its children
+        // wait for the caller to cancel. Give each blocking job its own queue.
+        DispatchQueue(label: "app.brewmdm.blocking-wait").async {
+            scheduled.runSynchronously(on: self.asUnownedTaskExecutor())
+        }
     }
 
     package func asUnownedTaskExecutor() -> UnownedTaskExecutor {

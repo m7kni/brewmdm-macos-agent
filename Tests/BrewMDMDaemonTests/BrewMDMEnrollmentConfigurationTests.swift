@@ -1009,7 +1009,7 @@ private final class PreauthorisationHandoffFixture {
     ) -> DarwinBrewMDMPreauthorisationConsumer {
         DarwinBrewMDMPreauthorisationConsumer(
             testPath: target.path, parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
-            fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
+            fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: { _ in try beforeTokenLock() }
         )
     }
 }

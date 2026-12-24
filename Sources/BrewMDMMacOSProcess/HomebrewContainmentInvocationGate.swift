@@ -63,6 +63,10 @@ package struct DarwinHomebrewContainmentInvocationGate:
     }
 
     package func acquire() throws -> any HomebrewContainmentInvocationLease {
+        try acquire(onContention: {})
+    }
+
+    func acquire(onContention: () -> Void) throws -> any HomebrewContainmentInvocationLease {
         let directoryDescriptor = open(
             directory,
             O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
@@ -118,6 +122,7 @@ package struct DarwinHomebrewContainmentInvocationGate:
             guard ContinuousClock.now < deadline else {
                 throw HomebrewContainmentCoordinatorError.operationInProgress
             }
+            onContention()
             usleep(Self.pollMicroseconds)
         }
         retained = true

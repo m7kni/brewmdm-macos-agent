@@ -209,7 +209,7 @@ package struct HomebrewInventoryStableStateScanner: Sendable {
                 throw HomebrewInventoryStableStateScannerError.unavailable
             }
             if name == "." || name == ".." { continue }
-            guard !name.isEmpty, !name.contains("/") else {
+            guard !name.isEmpty, !name.utf8.contains(0x2F) else {
                 throw HomebrewInventoryStableStateScannerError.unavailable
             }
             entryCount += 1

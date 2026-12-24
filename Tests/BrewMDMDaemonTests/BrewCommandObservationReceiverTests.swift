@@ -466,15 +466,21 @@ struct BrewCommandObservationReceiverTests {
     #expect(recorder.snapshot().counters.isEmpty)
   }
 
-  @Test("owner disable serializes behind a drained batch and purges it durably")
+  @Test("owner disable serializes behind a drained batch and purges it durably", .timeLimit(.minutes(1)))
   func ownerDisableSerializesDrainAndPurge() async throws {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let recorder = BrewCommandTelemetryRecorder.userOrigin(directory: directory)
-    let barrier = ReceiverBarrier()
+    let requestDisable = Mutex<(@Sendable () -> Void)?>(nil)
+    let disabled = DaemonTestSignal()
     let receiver = BrewCommandObservationReceiver(receive: { buffer in
-      guard barrier.beginOneReceive() else { return -1 }
-      barrier.waitForRelease()
+      // Queue disable while the receiver actor is still draining this batch.
+      let disable = requestDisable.withLock { action in
+        defer { action = nil }
+        return action
+      }
+      guard let disable else { return -1 }
+      disable()
       buffer.baseAddress!.storeBytes(of: 1, as: UInt8.self)
       buffer.baseAddress!.advanced(by: 1).storeBytes(of: 0, as: UInt8.self)
       buffer.baseAddress!.advanced(by: 2).storeBytes(of: 0, as: UInt8.self)
@@ -482,16 +488,16 @@ struct BrewCommandObservationReceiverTests {
     })
     let state = BrewCommandObservationReceiverState(makeReceiver: { receiver })
     #expect(await state.bindIfNeeded())
-    let drain = Task {
-      await state.drainAndRecord(maximumDatagrams: 1, recorder: recorder)
+    requestDisable.withLock { action in
+      action = {
+        Task {
+          await state.closeAndPurge(recorder: recorder)
+          disabled.send()
+        }
+      }
     }
-    barrier.waitUntilStarted()
-    let disable = Task {
-      await state.closeAndPurge(recorder: recorder)
-    }
-    barrier.release()
-    await drain.value
-    await disable.value
+    await state.drainAndRecord(maximumDatagrams: 1, recorder: recorder)
+    #expect(await disabled.received())
 
     #expect(recorder.snapshot().counters.isEmpty)
   }
@@ -785,38 +791,6 @@ private func waitForTestChild(_ processID: pid_t) -> Int32 {
   var status: Int32 = -1
   guard waitpid(processID, &status, 0) == processID else { return -1 }
   return status
-}
-
-private final class ReceiverBarrier: @unchecked Sendable {
-  private let condition = NSCondition()
-  private var started = false
-  private var released = false
-  private var used = false
-
-  func beginOneReceive() -> Bool {
-    condition.lock(); defer { condition.unlock() }
-    guard !used else { return false }
-    used = true
-    started = true
-    condition.broadcast()
-    return true
-  }
-
-  func waitUntilStarted() {
-    condition.lock(); defer { condition.unlock() }
-    while !started { condition.wait() }
-  }
-
-  func waitForRelease() {
-    condition.lock(); defer { condition.unlock() }
-    while !released { condition.wait() }
-  }
-
-  func release() {
-    condition.lock(); defer { condition.unlock() }
-    released = true
-    condition.broadcast()
-  }
 }
 
 private final class RebindState: @unchecked Sendable {

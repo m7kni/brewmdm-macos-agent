@@ -154,19 +154,23 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
     private let containmentGate: DarwinHomebrewContainmentInvocationGate
+    private let onBindingLock: (@Sendable (Int32) -> Void)?
 
     package init() {
         directory = Self.productionDirectory
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
         containmentGate = DarwinHomebrewContainmentInvocationGate()
+        onBindingLock = nil
     }
 
     package init(
         testDirectory: String,
         expectedOwnerID: uid_t,
-        expectedGroupID: gid_t
+        expectedGroupID: gid_t,
+        onBindingLock: (@Sendable (Int32) -> Void)? = nil
     ) {
+        self.onBindingLock = onBindingLock
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
@@ -342,6 +346,10 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             else {
                 throw BrewMDMEnrollmentBindingError.unsafeRecord
             }
+            // A child between fork and exec may still have a copy when the next
+            // bootstrap check tries to take the lock without waiting.
+            defer { _ = flock(descriptor, LOCK_UN) }
+            onBindingLock?(descriptor)
             return try body()
         }
     }

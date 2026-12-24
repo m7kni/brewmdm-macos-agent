@@ -5,16 +5,20 @@ import Dispatch
 import Foundation
 import Testing
 
-@Test("a rollover marker starts before a concurrent flush returns within its deadline")
-func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn() async throws {
-    let recorder = ContainmentRaceRecorder()
+@Test(
+    "a rollover marker starts before a concurrent flush returns within its deadline",
+    .timeLimit(.minutes(1)), arguments: [false, true]
+)
+func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn(failRecording: Bool) async throws {
+    let recorder = ContainmentRaceRecorder(failRecording: failRecording)
     let fallback = BlockingFallbackLossMarker()
+    let clock = ContainmentTestClock()
     let times = ContainmentRaceClock([1, 2, 3])
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: recorder,
         capacity: 1,
-        retryPolicy: .testing(maximumAttempts: 1, wallClockBudget: .milliseconds(40)),
+        retryPolicy: .controlled(maximumAttempts: 1, wallClockBudget: .milliseconds(40), clock: clock),
         maximumRepresentableLossCount: 1,
         unixNanoseconds: { times.next() },
         fallbackLossMarker: { marker in fallback.record(marker) }
@@ -22,24 +26,30 @@ func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn() async throw
     buffer.record(containmentRaceRecord("retained"))
     buffer.record(containmentRaceRecord("overflow-full"))
 
-    let recording = Task.detached {
+    let recording = AsyncStream<Void>.makeStream()
+    Thread.detachNewThread {
         buffer.record(containmentRaceRecord("overflow-next"))
+        recording.continuation.finish()
     }
-    try await fallback.waitUntilInvoked()
+    await fallback.waitUntilInvoked()
+    try Task.checkCancellation()
 
-    let clock = ContinuousClock()
     let started = clock.now
-    let flushing = Task { await buffer.flush() }
-    await flushing.value
-    #expect(started.duration(to: clock.now) < .seconds(2))
-    let operation = try #require(await recorder.operations.first)
+    await buffer.flush()
+    #expect(started.duration(to: clock.now) == .zero)
+    let operations = await recorder.operations
+    fallback.release()
+    for await _ in recording.stream {}
+    #expect(!fallback.timedOut)
+    let operation = try #require(operations.first)
     #expect(operation.records.map(\.digest) == ["retained"])
     #expect(operation.losses.map(\.count) == [1])
 
-    fallback.release()
-    await recording.value
-
-    #expect(fallback.markers.map(\.recordCount) == [1])
+    if failRecording {
+        #expect(fallback.markers.map(\.recordCount) == [1, 2])
+    } else {
+        #expect(fallback.markers.map(\.recordCount) == [1])
+    }
 }
 
 private func containmentRaceRecord(_ identifier: String) -> BrewMDMEndpointLogRecord {
@@ -49,8 +59,13 @@ private func containmentRaceRecord(_ identifier: String) -> BrewMDMEndpointLogRe
 private actor ContainmentRaceRecorder: EndpointLogStreamRecording {
     private(set) var operations: [ContainmentEndpointLogOperation] = []
 
+    private let failRecording: Bool
+
+    init(failRecording: Bool) { self.failRecording = failRecording }
+
     func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
         operations.append(operation)
+        if failRecording { throw EndpointLogStreamError.persistence }
     }
 
     func record(_: BrewMDMEndpointLogRecord) throws {}
@@ -61,28 +76,29 @@ private actor ContainmentRaceRecorder: EndpointLogStreamRecording {
 private final class BlockingFallbackLossMarker: @unchecked Sendable {
     private let lock = NSLock()
     private let released = DispatchSemaphore(value: 0)
+    private var releaseTimedOut = false
     private var captured: [ContainmentEndpointLogDiscardMarker] = []
-    private var hasInvoked = false
+    private let invoked = AsyncStream<Void>.makeStream()
 
+    var timedOut: Bool { lock.withLock { releaseTimedOut } }
     var markers: [ContainmentEndpointLogDiscardMarker] { lock.withLock { captured } }
 
     func record(_ marker: ContainmentEndpointLogDiscardMarker) {
-        lock.withLock {
+        // Only the rollover producer on its own thread waits. A flush that
+        // reports another loss must be able to return and release it.
+        let first = lock.withLock {
             captured.append(marker)
-            hasInvoked = true
+            return captured.count == 1
         }
-        released.wait()
+        guard first else { return }
+        invoked.continuation.finish()
+        if released.wait(timeout: .now() + 30) == .timedOut {
+            lock.withLock { releaseTimedOut = true }
+        }
     }
 
-    func waitUntilInvoked() async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while !lock.withLock({ hasInvoked }) {
-            guard clock.now < deadline else {
-                throw ContainmentRaceWaitError.deadlineExceeded
-            }
-            try await Task.sleep(for: .milliseconds(1))
-        }
+    func waitUntilInvoked() async {
+        for await _ in invoked.stream {}
     }
 
     func release() { released.signal() }
@@ -100,8 +116,4 @@ private final class ContainmentRaceClock: @unchecked Sendable {
             return values.removeFirst()
         }
     }
-}
-
-private enum ContainmentRaceWaitError: Error {
-    case deadlineExceeded
 }

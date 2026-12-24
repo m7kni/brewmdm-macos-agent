@@ -236,22 +236,20 @@ struct URLSessionEnrollmentHTTPTransportTests {
     #expect(EnrollmentHTTPStubURLProtocol.capturedRequests().isEmpty)
   }
 
-  @Test("in-flight cancellation returns a fixed post-dispatch error")
+  @Test("in-flight cancellation returns a fixed post-dispatch error", .timeLimit(.minutes(1)))
   func cancellation() async throws {
     EnrollmentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
     defer { EnrollmentHTTPStubURLProtocol.reset() }
     let transport = try makeTransport()
 
     let task = Task { try await transport.createClaim(body: Data("wait".utf8)) }
-    while EnrollmentHTTPStubURLProtocol.capturedRequests().isEmpty {
-      await Task.yield()
-    }
+    try #require(await EnrollmentHTTPStubURLProtocol.waitForStart())
     task.cancel()
 
     await #expect(throws: EnrollmentHTTPTransportError.cancelledPostDispatch) {
       _ = try await task.value
     }
-    #expect(EnrollmentHTTPStubURLProtocol.waitForStop())
+    #expect(await EnrollmentHTTPStubURLProtocol.waitForStop())
     #expect(EnrollmentHTTPStubURLProtocol.stopCount() == 1)
   }
 
@@ -478,11 +476,12 @@ private struct EnrollmentHTTPStubState: Sendable {
   var plansByRequestBody: [Data: EnrollmentHTTPStubPlan] = [:]
   var capturedRequests: [CapturedEnrollmentHTTPRequest] = []
   var stopCount = 0
+  let started = AsyncStream<Void>.makeStream()
+  let stopped = AsyncStream<Void>.makeStream()
 }
 
 private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
   private static let state = Mutex(EnrollmentHTTPStubState())
-  private static let stopped = DispatchSemaphore(value: 0)
 
   static func reset(
     sequence: [EnrollmentHTTPStubPlan] = [],
@@ -495,7 +494,6 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
         defaultPlan: defaultPlan,
         plansByRequestBody: plansByRequestBody)
     }
-    while stopped.wait(timeout: .now()) == .success {}
   }
 
   static func capturedRequests() -> [CapturedEnrollmentHTTPRequest] {
@@ -504,8 +502,16 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
 
   static func stopCount() -> Int { state.withLock { $0.stopCount } }
 
-  static func waitForStop() -> Bool {
-    stopped.wait(timeout: .now() + 5) == .success
+  static func waitForStart() async -> Bool {
+    let stream = state.withLock { $0.started.stream }
+    for await _ in stream {}
+    return !Task.isCancelled
+  }
+
+  static func waitForStop() async -> Bool {
+    let stream = state.withLock { $0.stopped.stream }
+    for await _ in stream {}
+    return !Task.isCancelled
   }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
@@ -518,6 +524,7 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
     )
     let plan = Self.state.withLock { state -> EnrollmentHTTPStubPlan? in
       state.capturedRequests.append(captured)
+      state.started.continuation.finish()
       if !state.sequence.isEmpty { return state.sequence.removeFirst() }
       return state.plansByRequestBody[captured.body] ?? state.defaultPlan
     }
@@ -554,7 +561,9 @@ private final class EnrollmentHTTPStubURLProtocol: URLProtocol {
   }
 
   override func stopLoading() {
-    Self.state.withLock { $0.stopCount += 1 }
-    Self.stopped.signal()
+    Self.state.withLock { state in
+      state.stopCount += 1
+      state.stopped.continuation.finish()
+    }
   }
 }

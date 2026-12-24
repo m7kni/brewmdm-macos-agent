@@ -27,6 +27,42 @@ func cleanupTerminatesClosesAndReaps() throws {
     #expect(elapsed < 10_000_000_000)
 }
 
+@Test("cleanup before pipe setup still escalates when a writer stays open", .timeLimit(.minutes(1)))
+func cleanupBeforeNonblockingSetup() throws {
+    var child = try TestProcessGroup.spawnIgnoringTermination()
+    defer { if child.stdoutRead >= 0 || child.stderrRead >= 0 { child.forceCleanupIfNeeded() } }
+    // Cancellation can arrive between spawn and the executor setting O_NONBLOCK.
+    // Keep a silent writer open independently of the child, even after SIGKILL.
+    var pipeEnds: [Int32] = [-1, -1]
+    try #require(pipe(&pipeEnds) == 0)
+    close(child.stdoutRead)
+    child.stdoutRead = pipeEnds[0]
+    let writer = pipeEnds[1]
+    let finished = DispatchSemaphore(value: 0)
+    let released = DispatchSemaphore(value: 0)
+    let expired = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        if finished.wait(timeout: .now() + 10) == .timedOut {
+            expired.signal()
+        }
+        close(writer)
+        released.signal()
+    }
+    HomebrewProcessCleanup.terminateAndReap(
+        child.processIdentifier, stdoutRead: &child.stdoutRead, stderrRead: &child.stderrRead
+    )
+    finished.signal()
+    released.wait()
+    #expect(expired.wait(timeout: .now()) == .timedOut, "cleanup blocked on a silent pipe")
+    #expect(child.stdoutRead == -1)
+    #expect(child.stderrRead == -1)
+    var status: Int32 = 0
+    let waited = waitpid(child.processIdentifier, &status, WNOHANG)
+    let code = errno
+    #expect(waited == -1)
+    #expect(code == ECHILD)
+}
+
 @Test("a child that never reports ready is killed and reaped", .timeLimit(.minutes(1)))
 func fixtureReapsAChildThatNeverReportsReady() throws {
     var processIdentifier: pid_t = 0

@@ -4,6 +4,14 @@ import Testing
 
 @Test("more brew waits than cores leave the cooperative pool answering")
 func brewWaitsLeaveTheCooperativePoolFree() async {
+    // Only these commands may occupy the pool under test. Other tests in this
+    // target wait synchronously for children to exit, including the TERM grace.
+    await #expect(processExitsWith: .success) {
+        await checkBrewWaitPlacement()
+    }
+}
+
+private func checkBrewWaitPlacement() async {
     let runs = ProcessInfo.processInfo.activeProcessorCount + 2
     let spawner = HeldSpawner()
     let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
@@ -17,19 +25,23 @@ func brewWaitsLeaveTheCooperativePoolFree() async {
 
     // Its own thread watches. A dispatch queue would not do: blocked pool threads can hold back its work too,
     // and the watch would then begin only once the waits are over.
-    let answered: Bool = await withCheckedContinuation { continuation in
+    let (entered, answered): (Int, Bool) = await withCheckedContinuation { continuation in
         Thread.detachNewThread {
             let limit = DispatchTime.now() + 3
-            for _ in 0 ..< runs where spawner.entered.wait(timeout: limit) == .timedOut { break }
+            var entered = 0
+            while entered < runs, spawner.entered.wait(timeout: limit) == .success {
+                entered += 1
+            }
             let answer = DispatchSemaphore(value: 0)
             Task.detached(priority: .medium) { answer.signal() }
             let answered = answer.wait(timeout: .now() + 10) == .success
             for _ in 0 ..< runs { spawner.release.signal() }
-            continuation.resume(returning: answered)
+            continuation.resume(returning: (entered, answered))
         }
     }
     for command in commands { await command.value }
 
+    #expect(entered == runs)
     #expect(answered)
 }
 

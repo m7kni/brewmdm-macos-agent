@@ -75,8 +75,8 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
     /// True when root owns the program and everything on the way to it, links included, and
     /// nobody else can write to any of it. A test names its own account beside root.
     static func belongsToRoot(_ path: String, kind: mode_t = S_IFREG, owner: uid_t = 0) -> Bool {
-        guard path.hasPrefix("/") else { return false }
-        var remaining = path.split(separator: "/").map(String.init)
+        guard path.utf8.first == 0x2F else { return false }
+        var remaining = path.unicodeScalars.split(separator: "/").map(String.init)
         var current = "/"
         var links = 0
         guard isClosed(current, S_IFDIR, owner) else { return false }
@@ -95,8 +95,8 @@ struct ScriptRunnerInterpreter: Equatable, Sendable {
                 guard links <= 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else {
                     return false
                 }
-                if target.hasPrefix("/") { current = "/" }
-                remaining = target.split(separator: "/").map(String.init) + remaining
+                if target.utf8.first == 0x2F { current = "/" }
+                remaining = target.unicodeScalars.split(separator: "/").map(String.init) + remaining
                 continue
             }
             guard isClosed(next, remaining.isEmpty ? kind : S_IFDIR, owner) else { return false }

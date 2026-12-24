@@ -524,7 +524,7 @@ package struct HomebrewRemoteAuthenticatedTransport: Sendable {
             response.body,
             executionID: report.executionId
         )
-        try statusStore.recordCheckIn(at: receipt.acceptedAt)
+        try statusStore.recordCheckIn(at: now())
         try statusStore.recordCompliance(
             receipt.compliance == .compliant ? .compliant : .nonCompliant,
             outcome: receipt.outcome
@@ -766,7 +766,7 @@ extension HomebrewRemoteAuthenticatedTransport: UpgradeSafetyStatusReporting {
         }
         switch result {
         case .accepted(let receipt, let replayed):
-            try statusStore.recordCheckIn(at: receipt.acceptedAt)
+            try statusStore.recordCheckIn(at: now())
             return .accepted(receipt, replayed: replayed)
         case .conflict:
             return .conflict

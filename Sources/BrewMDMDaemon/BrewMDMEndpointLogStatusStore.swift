@@ -238,7 +238,7 @@ package final class BrewMDMEndpointLogStatusStore: @unchecked Sendable {
         }
     }
 
-    private func withExclusiveLock<Result>(
+    func withExclusiveLock<Result>(
         _ body: (Int32, Int32) throws -> Result
     ) throws -> Result {
         Self.processLock.lock()
@@ -276,6 +276,9 @@ package final class BrewMDMEndpointLogStatusStore: @unchecked Sendable {
             guard flock(lockDescriptor, LOCK_EX | LOCK_NB) == 0 else {
                 throw BrewMDMEndpointLogStatusStoreError.lock
             }
+            // A child may still share this open file description until exec.
+            // Closing our copy alone would leave the next reader locked out.
+            defer { _ = flock(lockDescriptor, LOCK_UN) }
             return try body(directoryDescriptor, lockDescriptor)
         }
     }

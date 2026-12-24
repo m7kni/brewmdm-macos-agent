@@ -326,6 +326,12 @@ struct HomebrewMirrorBrewEnvironmentTests {
         }
     }
 
+    @Test("logical resolution removes just the last component before dot-dot")
+    func markedLogicalDirectory() {
+        let path = HomebrewMirrorBrewEnvironment.textuallyResolved("/prefix/\u{301}dir/../bin")
+        #expect(path == "/prefix/bin")
+    }
+
     @Test("a bash-textual dot-dot and the kernel's are both checked")
     func dotDotThroughALinkIsRefused() throws {
         try withDirectory { directory in
