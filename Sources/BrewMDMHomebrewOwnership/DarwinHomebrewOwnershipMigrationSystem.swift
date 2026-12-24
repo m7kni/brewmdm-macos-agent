@@ -333,7 +333,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
             guard let name = directoryEntryName(rawEntry) else {
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
-            guard name != ".", name != "..", !name.isEmpty, !name.contains("/") else {
+            guard name != ".", name != "..", !name.isEmpty, !name.utf8.contains(0x2F) else {
                 if name == "." || name == ".." { continue }
                 throw HomebrewOwnershipMigrationError.preflightFailed
             }
@@ -589,7 +589,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
         guard !snapshot.entries.isEmpty else { throw HomebrewOwnershipMigrationError.preflightFailed }
         var journal: [Data: HomebrewOwnershipEntry] = [:]
         for entry in snapshot.entries {
-            guard entry.path == prefixPath || entry.path.hasPrefix(prefixPath + "/"),
+            guard HomebrewOwnershipEntry.relativeComponents(of: entry.path, under: prefixPath) != nil,
                   entry.stableIdentity != nil,
                   journal.updateValue(entry, forKey: entry.pathBytes) == nil
             else {
@@ -812,15 +812,7 @@ package final class DarwinHomebrewOwnershipMigrationSystem: HomebrewOwnershipMig
     }
 
     private func relativeComponents(for path: String) throws -> [String] {
-        guard path == prefixPath || path.hasPrefix(prefixPath + "/") else {
-            throw HomebrewOwnershipMigrationError.applyFailed
-        }
-        let suffix = String(path.dropFirst(prefixPath.count))
-        guard suffix.isEmpty || suffix.first == "/" else {
-            throw HomebrewOwnershipMigrationError.applyFailed
-        }
-        let components = suffix.split(separator: "/").map(String.init)
-        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else {
+        guard let components = HomebrewOwnershipEntry.relativeComponents(of: path, under: prefixPath) else {
             throw HomebrewOwnershipMigrationError.applyFailed
         }
         return components

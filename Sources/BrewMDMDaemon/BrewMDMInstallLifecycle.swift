@@ -1338,7 +1338,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         }
         try withParentDescriptor(
             of: relative,
-            createMissingDirectories: relative.hasPrefix("opt/brewmdm/bin/")
+            createMissingDirectories: relative.utf8.starts(with: "opt/brewmdm/bin/".utf8)
         ) { parent, leaf in
             let temporary = ".brewmdm-\(UUID().uuidString)"
             var temporaryExists = true
@@ -1404,7 +1404,7 @@ package final class DarwinBrewCommandPathShimFileSystem: BrewCommandPathShimFile
         createMissingDirectories: Bool = false,
         _ body: (Int32, String) throws -> T
     ) throws -> T {
-        let components = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = relative.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard components.count >= 2,
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
         else { throw BrewCommandPathShimFileSystemError.unsafePath }
@@ -1782,6 +1782,15 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
             throw BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot
         }
 
+        // A volume may change a name's normalisation. Only use a spelling
+        // match on the verified volume when the recorded inode also matches.
+        let spellings = Dictionary(grouping: original.entries, by: \.path)
+        func recordedOwner(for entry: HomebrewOwnershipEntry) -> HomebrewOwnershipEntry? {
+            guard let inode = entry.stableIdentity?.inode else { return nil }
+            if let exact = originalByPath[entry.pathBytes], exact.stableIdentity?.inode == inode { return exact }
+            return spellings[entry.path]?.first { $0.stableIdentity?.inode == inode && $0.kind == entry.kind }
+        }
+
         // A regular file's hard links share one owner. When any current link
         // of an inode is a path the original snapshot recorded for it, every
         // link of that inode, including one added since, restores to that
@@ -1790,7 +1799,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
         for currentEntry in current.entries where currentEntry.kind == .regularFile {
             guard let identity = currentEntry.stableIdentity,
                   sharedInodeOwners[identity] == nil,
-                  let originalEntry = originalByPath[currentEntry.pathBytes],
+                  let originalEntry = recordedOwner(for: currentEntry),
                   originalEntry.kind == currentEntry.kind,
                   originalEntry.stableIdentity?.inode == identity.inode
             else {
@@ -1800,7 +1809,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
         }
 
         let entries = try current.entries.map { currentEntry in
-            let originalEntry = originalByPath[currentEntry.pathBytes]
+            let originalEntry = recordedOwner(for: currentEntry)
             let retainsOriginalIdentity = originalEntry?.kind == currentEntry.kind
                 && originalEntry?.stableIdentity?.inode == currentEntry.stableIdentity?.inode
             let sharedInodeOwner = currentEntry.kind == .regularFile
@@ -1915,12 +1924,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
     }
 
     private static func isWithinPrefix(_ path: String) -> Bool {
-        guard path == prefix || path.hasPrefix(prefix + "/") else { return false }
-        let suffix = path.dropFirst(prefix.count)
-        guard suffix.isEmpty || suffix.first == "/" else { return false }
-        guard !suffix.isEmpty else { return true }
-        return suffix.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        HomebrewOwnershipEntry.relativeComponents(of: path, under: prefix) != nil
     }
 }
 
@@ -2277,7 +2281,7 @@ package struct BrewMDMInstallLifecycle: Sendable {
         var hasBrew = false
         for entry in snapshot.entries {
             guard paths.insert(entry.pathBytes).inserted,
-                  entry.path == Self.prefix || entry.path.hasPrefix(Self.prefix + "/"),
+                  HomebrewOwnershipEntry.relativeComponents(of: entry.path, under: Self.prefix) != nil,
                   entry.stableIdentity != nil,
                   entry.owner == Self.serviceAccount,
                   entry.group == Self.serviceAccount

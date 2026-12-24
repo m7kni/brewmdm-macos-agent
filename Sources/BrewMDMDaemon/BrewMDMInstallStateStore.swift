@@ -68,11 +68,7 @@ package struct BrewMDMInstallState: Equatable, Sendable {
     }
 
     private static func isWithinFixedPrefix(_ path: String) -> Bool {
-        guard path == prefix || path.hasPrefix(prefix + "/") else { return false }
-        let suffix = path.dropFirst(prefix.count)
-        guard !suffix.isEmpty else { return true }
-        return suffix.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        HomebrewOwnershipEntry.relativeComponents(of: path, under: prefix) != nil
     }
 }
 

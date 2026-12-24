@@ -36,12 +36,12 @@ package protocol AppObservationProcessRunning: Sendable {
 extension AppObservationProcessRunning {
     func commandPath(from line: Substring) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("/") { return trimmed }
+        if trimmed.utf8.first == 0x2F { return trimmed }
         let fields = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         guard fields.count == 2, let pid = Int32(fields[0]), pid > 0 else { return nil }
         let command = fields[1].trimmingCharacters(in: .whitespaces)
-        if command.hasPrefix("/") { return command }
-        guard let path = executablePath(forPID: pid), path.hasPrefix("/") else { return nil }
+        if command.utf8.first == 0x2F { return command }
+        guard let path = executablePath(forPID: pid), path.utf8.first == 0x2F else { return nil }
         return path
     }
 }
@@ -380,7 +380,7 @@ public struct DarwinPendingAppRunningStateObserver: PendingAppRunningStateObserv
     }
 
     private static func enclosingAppBundlePaths(forCommandPath path: String) -> [String] {
-        let components = path.split(separator: "/", omittingEmptySubsequences: true)
+        let components = path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard components.count >= 2 else { return [] }
         var paths: [String] = []
         for index in 0 ..< (components.count - 1)

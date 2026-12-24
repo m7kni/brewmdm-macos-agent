@@ -17,19 +17,19 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
   private let path: String
   private let pathLock: String
   private let beforeExistingLockOpen: @Sendable () -> Void
-  private let afterCloseIdentityCheck: @Sendable () -> Void
+  private let unlinkOnClose: @Sendable (String) -> Int32
   private var boundPathIdentity: SocketPathIdentity?
 
   package init(
     path: String = defaultPath,
     pathLock: String? = nil,
     beforeExistingLockOpen: @escaping @Sendable () -> Void = {},
-    afterCloseIdentityCheck: @escaping @Sendable () -> Void = {}
+    unlinkOnClose: @escaping @Sendable (String) -> Int32 = { Darwin.unlink($0) }
   ) throws {
     self.path = path
     self.pathLock = pathLock ?? (path == Self.defaultPath ? Self.defaultLockPath : "\(path).lock")
     self.beforeExistingLockOpen = beforeExistingLockOpen
-    self.afterCloseIdentityCheck = afterCloseIdentityCheck
+    self.unlinkOnClose = unlinkOnClose
     descriptor = Darwin.socket(AF_UNIX, SOCK_DGRAM, 0)
     boundPathIdentity = nil
     guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
@@ -123,8 +123,7 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
     if current >= 0, let identity {
       try? withPathLock {
         if Self.path(path, hasIdentity: identity) {
-          afterCloseIdentityCheck()
-          if Self.path(path, hasIdentity: identity) { _ = unlink(path) }
+          _ = unlinkOnClose(path)
         }
       }
     }

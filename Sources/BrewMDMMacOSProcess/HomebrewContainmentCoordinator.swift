@@ -531,7 +531,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
 
         let explicit = config.object["explicit"] as? [String: Any]
         let appDirectoryPath = explicit?["appdir"] as? String ?? "/Applications"
-        guard appDirectoryPath.hasPrefix("/") else { throw HomebrewContainmentCoordinatorError.invalidState }
+        guard appDirectoryPath.utf8.first == 0x2F else { throw HomebrewContainmentCoordinatorError.invalidState }
         let appDirectory = try openAbsoluteDirectory(appDirectoryPath)
         let appDirectoryBaseline = try baseline(appDirectory)
         let bundle = try openDirectory(appName, from: appDirectory)
@@ -579,6 +579,8 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         return Data(SHA256.hash(data: try manifestBytes(inventory, deadline: deadline)))
     }
 
+    static func manifestKey(_ path: String) -> Data { Data(path.utf8) }
+
     private struct ManifestRecord {
         enum Kind: String {
             case directory
@@ -618,7 +620,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
 
         func validate(path: String) throws {
             let pathBytes = path.lengthOfBytes(using: .utf8)
-            let depth = path.split(separator: "/").count
+            let depth = path.unicodeScalars.split(separator: "/").count
             guard depth <= DarwinHomebrewGreedyCaskArtifactObserver.maximumPhysicalDepth,
                   pathBytes <= DarwinHomebrewGreedyCaskArtifactObserver.maximumRelativePathBytes,
                   relativePathBytes <= DarwinHomebrewGreedyCaskArtifactObserver.maximumAggregateRelativePathBytes
@@ -631,14 +633,14 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         mutating func append(_ record: ManifestRecord) throws {
             let pathBytes = record.path.lengthOfBytes(using: .utf8)
             try validate(path: record.path)
-            guard records[Data(record.path.utf8)] == nil,
+            guard records[DarwinHomebrewGreedyCaskArtifactObserver.manifestKey(record.path)] == nil,
                   relativePathBytes <= DarwinHomebrewGreedyCaskArtifactObserver.maximumAggregateRelativePathBytes
                     - pathBytes
             else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             relativePathBytes += pathBytes
-            records[Data(record.path.utf8)] = record
+            records[DarwinHomebrewGreedyCaskArtifactObserver.manifestKey(record.path)] = record
         }
     }
 
@@ -662,7 +664,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         }
         var locations: [EntryLocation: ManifestRecord] = [:]
         for record in state.records.values {
-            let parent = record.path.split(separator: "/").dropLast().joined(separator: "/")
+            let parent = record.path.unicodeScalars.split(separator: "/").map(String.init).dropLast().joined(separator: "/")
             locations[EntryLocation(parent: parent, identity: record.identity)] = record
         }
         return ManifestInventory(rootIdentity: rootIdentity, records: state.records, locations: locations)
@@ -887,7 +889,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             let path = relativePath.isEmpty ? name : relativePath + "/" + name
-            guard path.split(separator: "/").count <= Self.maximumPhysicalDepth,
+            guard path.unicodeScalars.split(separator: "/").count <= Self.maximumPhysicalDepth,
                   path.lengthOfBytes(using: .utf8) <= Self.maximumRelativePathBytes else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
@@ -1003,14 +1005,15 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
     }
 
 private static func greedyCaskPathComponents(of path: String) -> [String] {
-    path.isEmpty ? [] : path.split(separator: "/").map(String.init)
+    path.isEmpty ? [] : path.unicodeScalars.split(separator: "/").map(String.init)
 }
 
     // Swift string equality and the volume can disagree about case and Unicode.
     // Walk each spelling without following links and compare the held directory.
     private func validateStagingLink(_ target: String, bundle: DescriptorBaseline) throws {
-        let components = target.split(separator: "/", omittingEmptySubsequences: false)
-        guard target.hasPrefix("/"), components.dropFirst().allSatisfy({ !$0.isEmpty }) else {
+        let components = target.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        guard target.utf8.first == 0x2F, components.dropFirst().allSatisfy({ !$0.isEmpty }) else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
         let directory = try openAbsoluteDirectory(target)
@@ -1020,10 +1023,11 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
 
     private static func linkTargetComponents(from bytes: Data) throws -> [String] {
         guard let target = String(data: bytes, encoding: .utf8), !target.isEmpty,
-              !target.hasPrefix("/") else {
+              target.utf8.first != 0x2F else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        let components = target.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = target.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
         guard !components.isEmpty,
               components.allSatisfy({ $0 == ".." || Self.safeGreedyCaskPathComponent($0) }) else {
             throw HomebrewContainmentCoordinatorError.invalidState
@@ -1137,9 +1141,9 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
     }
 
     private func openAbsoluteDirectory(_ path: String) throws -> Descriptor {
-        guard path.hasPrefix("/") else { throw HomebrewContainmentCoordinatorError.invalidState }
+        guard path.utf8.first == 0x2F else { throw HomebrewContainmentCoordinatorError.invalidState }
         var parent = try Descriptor(open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW))
-        for component in path.split(separator: "/").map(String.init) {
+        for component in path.unicodeScalars.split(separator: "/").map(String.init) {
             let child = try openDirectory(component, from: parent)
             parent = child
         }
@@ -1162,18 +1166,18 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
 
     private func openRelativeRegular(_ target: String, from parent: Descriptor) throws -> Descriptor {
         var current = parent
-        guard let final = target.split(separator: "/").last else {
+        guard let final = target.unicodeScalars.split(separator: "/").map(String.init).last else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        for piece in target.split(separator: "/").dropLast() {
+        for piece in target.unicodeScalars.split(separator: "/").map(String.init).dropLast() {
             current = try openDirectory(String(piece), from: current)
         }
         return try openRegular(String(final), from: current)
     }
 
     private func validateWrapperExecutable(_ executable: String, bundle: DescriptorBaseline) throws {
-        guard executable.hasPrefix("/") else { throw HomebrewContainmentCoordinatorError.invalidState }
-        var relative = executable.split(separator: "/").map(String.init)[...]
+        guard executable.utf8.first == 0x2F else { throw HomebrewContainmentCoordinatorError.invalidState }
+        var relative = executable.unicodeScalars.split(separator: "/").map(String.init)[...]
         var directory = try Descriptor(open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW))
         while relative.count > 3 {
             directory = try openDirectory(relative.removeFirst(), from: directory)
@@ -1331,7 +1335,7 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
                 if values.count == 2 {
                     guard let descriptor = values[1] as? [String: Any], descriptor.count == 1,
                           let executable = descriptor["executable"] as? String,
-                          executable.hasPrefix("/") else {
+                          executable.utf8.first == 0x2F else {
                         throw HomebrewContainmentCoordinatorError.invalidState
                     }
                     wrapperExecutables.append(executable)
@@ -1360,15 +1364,15 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
     }
 
 private static func greedyCaskToken(from identity: String) -> String? {
-    let parts = identity.split(separator: "/", omittingEmptySubsequences: false)
+    let parts = identity.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
     guard parts.count == 3, parts[0] == "homebrew", parts[1] == "cask", !parts[2].isEmpty,
           parts[2].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "@" || $0 == "-" || $0 == "." || $0 == "+" })
     else { return nil }
     return String(parts[2])
 }
 
-private static func safeGreedyCaskArtifactName(_ name: String) -> Bool {
-    !name.isEmpty && !name.contains("/") && !name.contains("\\") && name != "." && name != ".."
+static func safeGreedyCaskArtifactName(_ name: String) -> Bool {
+    !name.isEmpty && !name.utf8.contains(0x2F) && !name.utf8.contains(0x5C) && !name.utf8.contains(0) && name != "." && name != ".."
 }
 
 private static func safeGreedyCaskPathComponent(_ value: String) -> Bool {
@@ -3130,7 +3134,7 @@ package actor HomebrewContainmentCoordinator:
         target: HomebrewPackageReferenceV1,
         policy: PolicyEnforcementContext
     ) async -> Bool {
-        let components = target.identity.split(separator: "/")
+        let components = target.identity.unicodeScalars.split(separator: "/").map(String.init)
         guard let tapExecutor, target.kind == .formula, operation == .install || operation == .upgrade,
               components.count == 3, components[0] != "homebrew"
         else { return false }

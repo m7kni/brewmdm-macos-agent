@@ -298,15 +298,21 @@ package struct HomebrewOwnershipMigration: Sendable {
     }
 
     private static func isWithinExactPrefix(_ entry: HomebrewOwnershipEntry) -> Bool {
-        guard entry.path == Self.prefix || entry.path.hasPrefix(Self.prefix + "/") else {
-            return false
+        HomebrewOwnershipEntry.relativeComponents(of: entry.path, under: Self.prefix) != nil
+    }
+}
+
+extension HomebrewOwnershipEntry {
+    // A slash and a following combining mark can form one Swift Character.
+    package static func relativeComponents(of path: String, under prefix: String) -> [String]? {
+        if path.utf8.elementsEqual(prefix.utf8) { return [] }
+        let start = (prefix + "/").utf8
+        guard path.utf8.starts(with: start) else { return nil }
+        let suffix = path.unicodeScalars.dropFirst(prefix.unicodeScalars.count + 1)
+        let parts = suffix.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(0) }) else {
+            return nil
         }
-        let suffix = entry.path.dropFirst(Self.prefix.count)
-        guard suffix.isEmpty || suffix.first == "/" else { return false }
-        guard !suffix.isEmpty else { return true }
-        let components = suffix.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-        return components.allSatisfy { component in
-            !component.isEmpty && component != "." && component != ".."
-        }
+        return parts
     }
 }
