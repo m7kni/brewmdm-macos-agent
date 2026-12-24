@@ -27,8 +27,8 @@ test -f "$preinstall" || fail "$LINENO"
 # as a line break, whereas the record-based checks below split only on LF.
 LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail "$LINENO"
 
-protocol_revision='c71835d229328ad11190fb59c6d3357ab421eaae'
-core_revision='4dc08aced57b0371843273b026783dac96510dbf'
+protocol_revision='6db5c3cda055ebb513e7e8233df8672ff34fd1dc'
+core_revision='d64a973ca163494e697c2ee3536a162507b94033'
 checkout_pin='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
 checkout_action=${checkout_pin% #*}
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
