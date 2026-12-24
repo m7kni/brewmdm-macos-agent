@@ -118,6 +118,32 @@ struct RuntimeSurfaceStatusReporterTests {
     #expect(await journal.current() == nil)
   }
 
+  @Test("a clock corrected two seconds after a refusal just beyond the skew limit restores readiness")
+  func correctionNearSkewLimit() async {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(
+      journal: journal, outcome: .response(200), firstOutcome: .response(400))
+    let serverTime: UInt64 = 1_000_000
+    let refused = serverTime + RuntimeSurfaceStatusProtocolV1.maximumFutureSkewMilliseconds + 1_000
+    let corrected = serverTime + 2_000
+    let wall = Mutex(refused)
+    let reporter = RuntimeSurfaceStatusReporter(
+      sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
+      journal: journal, now: { wall.withLock { $0 } }, pause: {
+        #expect(await transport.attempts.count == 1)
+        try wall.withLock { time in
+          guard time == refused else { throw CancellationError() }
+          time = corrected
+        }
+      })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    #expect(await transport.attempts.map(\.reportedAtUnixMilliseconds) == [refused, corrected])
+    #expect(await transport.observedPersistedRecord())
+    #expect(await journal.current() == nil)
+  }
+
   @Test("a report replaced during clock recovery is left to its new writer")
   func replacementDuringCorrection() async throws {
     let journal = InMemoryRuntimeSurfaceStatusJournal()
