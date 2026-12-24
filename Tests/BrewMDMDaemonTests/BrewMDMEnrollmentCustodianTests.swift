@@ -691,6 +691,40 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(pending.map(\.locatorRotated) == [false, true])
     }
 
+    @Test("the companion drops an abandoned code before waiting for a new claim", arguments: [true, false])
+    func clearsAbandonedLocatorBeforeRetry(duringProof: Bool) async throws {
+        let first = try PendingEnrollmentFixture(
+            locatorCode: "01HJKMNP",
+            preapprovalResults: duringProof ? [.failure(EnrollmentTransportError.terminal)] : [.success(())],
+            completionResults: [.failure(EnrollmentTransportError.terminal)]
+        )
+        let second = try PendingEnrollmentFixture(
+            locatorCode: "02HJKMNP",
+            completionResults: [.failure(EnrollmentTransportError.retryable(.completion)), .success(try issuedResult())]
+        )
+        let store = BrewMDMDaemonStatusStore(operationProjection: { nil }, upgradeDeferralProjection: { [] })
+        let waits = Mutex<[BrewMDMDaemonStatusSnapshot]>([])
+        let custodian = BrewMDMEnrollmentCustodian(
+            configurationReader: ConfigurationReaderFixture(try configuration()),
+            keyProvider: KeyProviderFixture(SigningKeyFixture()),
+            enrollmentStarter: EnrollmentStarterFixture([first, second]),
+            bindingStore: BindingStoreFixture(),
+            sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
+            statusUpdater: store,
+            sleep: { _ in waits.withLock { $0.append(store.daemonStatus()) } }
+        )
+
+        try await custodian.establishSession()
+
+        let snapshots = waits.withLock { $0 }
+        #expect(snapshots.map(\.state) == [.starting, .awaitingApproval])
+        #expect(snapshots.first?.locatorCode == nil)
+        #expect(snapshots.first?.verificationURI == nil)
+        #expect(snapshots.last?.locatorCode == "02HJKMNP")
+        #expect(snapshots.last?.locatorRotated == true)
+        #expect(store.daemonStatus().state == .enrolled)
+    }
+
     @Test("restart with no binding creates a fresh memory-only claim")
     func restartAbandonsPendingClaim() async throws {
         let firstStatus = StatusUpdaterFixture()
