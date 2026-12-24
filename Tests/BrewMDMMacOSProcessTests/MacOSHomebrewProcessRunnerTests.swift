@@ -399,7 +399,7 @@ private actor RecordingHomebrewProcessExecutor: HomebrewProcessExecuting {
 private func packageRunner(executor: any HomebrewProcessExecuting) -> MacOSHomebrewProcessRunner {
     return MacOSHomebrewProcessRunner(
         executor: executor,
-        makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) }
+        makePackageExecutionHome: packageHomeFactory()
     )
 }
 

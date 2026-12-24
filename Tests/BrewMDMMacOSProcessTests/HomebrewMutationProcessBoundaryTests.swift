@@ -697,9 +697,7 @@ struct HomebrewMutationProcessBoundaryTests {
     ) -> MacOSHomebrewProcessRunner {
         MacOSHomebrewProcessRunner(
             executor: executor,
-            makePackageExecutionHome: {
-                try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory())
-            }
+            makePackageExecutionHome: packageHomeFactory()
         )
     }
 }
