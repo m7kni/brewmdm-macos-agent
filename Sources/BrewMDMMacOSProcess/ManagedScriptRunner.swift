@@ -6,6 +6,7 @@ import os
 /// Runs only in the existing non-root service account. It never changes
 /// credentials, uses a helper or substitutes a different context.
 package struct MacOSManagedScriptRunner: ManagedScriptRunning {
+    package var activityChanged: @Sendable (Bool) -> Void = { _ in }
     private let workspaceRoot: String
     private let limits: ManagedScriptLimits
     private let serviceAccount: @Sendable () -> ManagedScriptServiceAccount?
@@ -56,6 +57,8 @@ package struct MacOSManagedScriptRunner: ManagedScriptRunning {
             return refused(script, .workspaceUnavailable)
         }
         defer { workspace.remove() }
+        activityChanged(true)
+        defer { activityChanged(false) }
         let execution = await ManagedScriptProcess.run(
             ManagedScriptLaunch(
                 executablePath: executable,

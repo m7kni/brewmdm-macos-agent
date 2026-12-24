@@ -46,6 +46,7 @@ package struct ScriptPolicyAdmission: Sendable {
         onlineResponse: Data,
         containment: (gate: any HomebrewContainmentInvocationGating, coordinator: HomebrewContainmentCoordinator),
         now: @escaping @Sendable () -> UInt64,
+        activityChanged: @escaping @Sendable (Bool) -> Void = { _ in },
         checkBinding: @escaping @Sendable () throws -> Void, send: @Sendable (Data) async throws -> Void
     ) async throws {
         let bounds = ManagedScriptManifestLimits.pinned.admin
@@ -56,9 +57,11 @@ package struct ScriptPolicyAdmission: Sendable {
         let authority = ManagedScriptOnlineAuthority(
             original: onlineResponse, instanceID: instanceID, deviceID: deviceID, now: now, checkBinding: checkBinding
         )
+        var runner = MacOSManagedScriptRunner(workspaceRoot: Self.workspaceRoot(in: directory), limits: limits)
+        runner.activityChanged = activityChanged
         let plan = ManagedScriptRunPlan(
             authority: authority, ledger: ledger,
-            runner: MacOSManagedScriptRunner(workspaceRoot: Self.workspaceRoot(in: directory), limits: limits),
+            runner: runner,
             now: now
         )
         try await ManagedScriptContainmentAdapter(

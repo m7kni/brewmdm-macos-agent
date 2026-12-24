@@ -7,6 +7,24 @@ import Testing
 
 @Suite("daemon companion status projection")
 struct BrewMDMDaemonStatusStoreTests {
+    @Test("Script activity ends only after the last runner finishes")
+    func scriptActivity() {
+        let store = BrewMDMDaemonStatusStore(
+            operationProjection: { nil }, upgradeDeferralProjection: { [] }, runnerActive: { false }
+        )
+        #expect(!store.daemonStatus().scriptRunning)
+        store.policyScriptActivityChanged(true)
+        store.policyScriptActivityChanged(true)
+        store.policyScriptActivityChanged(false)
+        #expect(store.daemonStatus().scriptRunning)
+        store.policyScriptActivityChanged(false)
+        #expect(!store.daemonStatus().scriptRunning)
+        let separate = BrewMDMDaemonStatusStore(
+            operationProjection: { nil }, upgradeDeferralProjection: { [] }, runnerActive: { true }
+        )
+        #expect(separate.daemonStatus().scriptRunning)
+    }
+
     @Test("merges read-only companion details without weakening enrollment state")
     func recordsDetails() throws {
         let store = BrewMDMDaemonStatusStore()

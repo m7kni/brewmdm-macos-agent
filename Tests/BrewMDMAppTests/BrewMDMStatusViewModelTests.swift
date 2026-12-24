@@ -539,15 +539,18 @@ struct BrewMDMStatusViewModelTests {
         #expect(await notifications.values == [
             BrewMDMCompanionNotification(
                 title: "Enrollment approved",
-                body: "This Mac is now enrolled with BrewMDM."
+                body: "This Mac is now enrolled with BrewMDM.",
+                identifier: "device-state.enrolled"
             ),
             BrewMDMCompanionNotification(
                 title: "Compliance changed",
-                body: "This Mac now needs attention."
+                body: "This Mac now needs attention.",
+                identifier: "device-state.non-compliant"
             ),
             BrewMDMCompanionNotification(
                 title: "Compliance changed",
-                body: "This Mac is compliant again."
+                body: "This Mac is compliant again.",
+                identifier: "device-state.compliant"
             ),
         ])
     }
@@ -756,7 +759,8 @@ struct BrewMDMStatusViewModelTests {
             BrewMDMCompanionNotification(
                 category: .requests,
                 title: "Software request approved",
-                body: "homebrew/core/tree was approved. You can install it from Catalogue."
+                body: "homebrew/core/tree was approved. You can install it from Catalogue.",
+                identifier: "software-approval.\(approved.requestId)"
             ),
         ])
 
@@ -1112,7 +1116,8 @@ struct BrewMDMStatusViewModelTests {
             BrewMDMCompanionNotification(
                 category: .requests,
                 title: "Software request approved",
-                body: "homebrew/core/tree was approved. You can install it from Catalogue."
+                body: "homebrew/core/tree was approved. You can install it from Catalogue.",
+                identifier: "software-approval.\(approved.requestId)"
             ),
         ])
 
@@ -1168,7 +1173,8 @@ struct BrewMDMStatusViewModelTests {
         #expect(BrewMDMStatusViewModel.requestNotification(for: approved) == .init(
             category: .requests,
             title: "Software request approved",
-            body: "homebrew/core/tree was approved. You can install it from Catalogue."
+            body: "homebrew/core/tree was approved. You can install it from Catalogue.",
+            identifier: "software-approval.\(approved.requestId)"
         ))
         #expect(BrewMDMStatusViewModel.requestNotification(for: rejectedWithReason) == .init(
             category: .requests,

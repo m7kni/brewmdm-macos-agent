@@ -54,11 +54,16 @@ final class BrewMDMNotificationPreferences: @unchecked Sendable {
 
 protocol BrewMDMNotificationDelivering: Sendable {
     func prepare() async
+    func withdraw(_ identifiers: Set<String>) async
+    func retainDelivered(prefix: String, keeping: Set<String>) async
     func deliver(_ notification: BrewMDMCompanionNotification) async
     func post(_ notification: BrewMDMCompanionNotification) async -> Bool
 }
 
 extension BrewMDMNotificationDelivering {
+    func withdraw(_: Set<String>) async {}
+    func retainDelivered(prefix _: String, keeping _: Set<String>) async {}
+
     func post(_: BrewMDMCompanionNotification) async -> Bool { false }
 }
 
@@ -74,9 +79,16 @@ enum BrewMDMNotificationAuthorization: Equatable, Sendable {
 }
 
 protocol BrewMDMNotificationCenterProviding: Sendable {
+    func deliveredIdentifiers() async -> Set<String>
+    func withdraw(_ identifiers: Set<String>) async
     func authorization() async -> BrewMDMNotificationAuthorization
     func requestAuthorization() async throws -> Bool
     func deliver(_ notification: BrewMDMCompanionNotification) async throws
+}
+
+extension BrewMDMNotificationCenterProviding {
+    func deliveredIdentifiers() async -> Set<String> { [] }
+    func withdraw(_: Set<String>) async {}
 }
 
 actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
@@ -89,6 +101,15 @@ actor BrewMDMUserNotificationDelivery: BrewMDMNotificationDelivering {
     ) {
         self.center = center
         self.preferences = preferences
+    }
+
+    func withdraw(_ identifiers: Set<String>) async {
+        if !identifiers.isEmpty { await center.withdraw(identifiers) }
+    }
+
+    func retainDelivered(prefix: String, keeping: Set<String>) async {
+        let delivered = await center.deliveredIdentifiers()
+        await withdraw(delivered.filter { $0.hasPrefix(prefix) && !keeping.contains($0) })
     }
 
     func prepare() async {
@@ -124,6 +145,18 @@ private final class BrewMDMSystemNotificationCenter: BrewMDMNotificationCenterPr
         self.center = center
         notificationDelegate = BrewMDMNotificationDelegate()
         center.delegate = notificationDelegate
+    }
+
+    func deliveredIdentifiers() async -> Set<String> {
+        await withCheckedContinuation { continuation in
+            center.getDeliveredNotifications { delivered in
+                continuation.resume(returning: Set(delivered.map { $0.request.identifier }))
+            }
+        }
+    }
+
+    func withdraw(_ identifiers: Set<String>) async {
+        center.removeDeliveredNotifications(withIdentifiers: Array(identifiers))
     }
 
     func authorization() async -> BrewMDMNotificationAuthorization {
@@ -182,7 +215,8 @@ enum BrewMDMNotificationTransition {
             notifications.append(BrewMDMCompanionNotification(
                 category: .status,
                 title: "Enrollment approved",
-                body: "This Mac is now enrolled with BrewMDM."
+                body: "This Mac is now enrolled with BrewMDM.",
+                identifier: "device-state.enrolled"
             ))
         }
         if previous.compliance != current.compliance,
@@ -194,7 +228,8 @@ enum BrewMDMNotificationTransition {
                 title: "Compliance changed",
                 body: current.compliance == .compliant
                     ? "This Mac is compliant again."
-                    : "This Mac now needs attention."
+                    : "This Mac now needs attention.",
+                identifier: "device-state.\(current.compliance.rawValue)"
             ))
         }
         if let operation = current.recentOperation,

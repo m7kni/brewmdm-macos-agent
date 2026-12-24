@@ -47,6 +47,7 @@ struct ScriptPolicyConvergence: Sendable {
     let gate: any HomebrewContainmentInvocationGating
     let coordinator: HomebrewContainmentCoordinator
     let now: @Sendable () -> UInt64
+    var activityChanged: @Sendable (Bool) -> Void = { _ in }
     var makeTransport: @Sendable (URL) throws -> URLSessionAgentHTTPTransport = { try URLSessionAgentHTTPTransport(baseOrigin: $0) }
 
     struct Ready: Sendable {
@@ -126,6 +127,7 @@ struct ScriptPolicyConvergence: Sendable {
         try await custodian.requireCurrentReportingSession(ready.credential, binding: ready.binding)
         try await ready.admission.apply(
             onlineResponse: original, containment: (gate, coordinator), now: now,
+            activityChanged: activityChanged,
             checkBinding: {
                 guard try bindingStore.read(verifyingWith: ready.publicKey) == ready.binding else {
                     throw ScriptReplayBootstrapError.refused

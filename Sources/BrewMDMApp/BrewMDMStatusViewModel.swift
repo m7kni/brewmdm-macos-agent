@@ -221,6 +221,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var catalogueCounts: BrewMDMCatalogueCountsPresentation?
   @Published private(set) var statusTransitions: [BrewMDMStatusTransition] = []
 
+  private var currentStatusBanners: Set<String>?
+  private var currentApprovals: Set<String>?
+  private var currentUpgradeBanners: Set<String>?
   private let client: any BrewMDMDaemonStatusRequesting
   // The app owns this status owner and its fixed client for one companion
   // process. Each XPC exchange still lets the daemon attest the caller.
@@ -281,7 +284,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
       selfInstallClient
       ?? (client as? any BrewMDMDaemonSelfInstallRequesting)
     self.notifications = notifications
-    notices = BrewMDMNoticesModel(client: client as? any BrewMDMCompanionNoticesRequesting, notifications: notifications)
+    notices = BrewMDMNoticesModel(
+      client: client as? any BrewMDMCompanionNoticesRequesting, notifications: notifications, now: now
+    )
     self.now = now
     self.installedAgentVersion = installedAgentVersion
     self.previousAgentVersion = previousAgentVersion
@@ -546,17 +551,52 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ) {
         AccessibilityNotification.Announcement(announcement).post()
       }
+      var statusBanners: Set<String> = []
+      if status.isEnrolled {
+        statusBanners.insert("device-state.enrolled")
+        statusBanners.insert("device-state.\(refreshedSnapshot.compliance.rawValue)")
+      }
+      if currentStatusBanners != statusBanners {
+        await notifications.retainDelivered(prefix: "device-state.", keeping: statusBanners)
+        guard generation == refreshGeneration else { return }
+        currentStatusBanners = statusBanners
+      }
+      if !canReadCatalogue, currentApprovals != [] {
+        await notifications.retainDelivered(prefix: "software-approval.", keeping: [])
+        guard generation == refreshGeneration else { return }
+        currentApprovals = []
+      }
       for notification in BrewMDMNotificationTransition.notifications(
         previous: previousSnapshot,
         current: refreshedSnapshot
       ) {
         await notifications.deliver(notification)
+        if generation != refreshGeneration {
+          if let id = notification.identifier, currentStatusBanners?.contains(id) == false {
+            await notifications.withdraw([id])
+          }
+          return
+        }
+      }
+      let banners = Set(refreshedSnapshot.upgradeDeferrals.map(BrewMDMUpgradeDeferralNotificationTracker.bannerID))
+      if banners != currentUpgradeBanners {
+        await notifications.retainDelivered(
+          prefix: BrewMDMUpgradeDeferralNotificationTracker.bannerPrefix, keeping: banners
+        )
+        guard generation == refreshGeneration else { return }
+        currentUpgradeBanners = banners
       }
       for notification in deferralNotificationTracker.notifications(
         for: refreshedSnapshot.upgradeDeferrals,
         now: now()
       ) {
         await notifications.deliver(notification)
+        if generation != refreshGeneration {
+          if let id = notification.identifier, currentUpgradeBanners?.contains(id) == false {
+            await notifications.withdraw([id])
+          }
+          return
+        }
       }
       if !didEvaluateInstalledVersion, let installedVersion = installedAgentVersion() {
         didEvaluateInstalledVersion = true
@@ -942,10 +982,19 @@ final class BrewMDMStatusViewModel: ObservableObject {
     case .pending:
       return nil
     }
-    return BrewMDMCompanionNotification(category: .requests, title: title, body: body)
+    return BrewMDMCompanionNotification(
+      category: .requests, title: title, body: body,
+      identifier: request.state == .approved ? "software-approval.\(request.requestId)" : nil
+    )
   }
 
   private func deliverRequestNotifications(_ current: [CatalogueRequestV1]) async {
+    let approvals = Set(current.filter { $0.state == .approved }.map { "software-approval.\($0.requestId)" })
+    if currentApprovals != approvals {
+      currentApprovals = approvals
+      await notifications.retainDelivered(prefix: "software-approval.", keeping: approvals)
+      guard currentApprovals == approvals else { return }
+    }
     let previousRequests = lastObservedRequests
     lastObservedRequests = Dictionary(
       uniqueKeysWithValues: current.map { ($0.requestId, $0) }
@@ -958,6 +1007,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
       }
       guard let notification = Self.requestNotification(for: request) else { continue }
       await notifications.deliver(notification)
+      if let id = notification.identifier, currentApprovals?.contains(id) == false {
+        await notifications.withdraw([id])
+      }
     }
   }
 }

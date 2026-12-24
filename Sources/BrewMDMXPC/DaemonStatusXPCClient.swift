@@ -35,7 +35,8 @@ public final class BrewMDMDaemonStatusClient: BrewMDMDaemonStatusRequesting,
     let reply = try await requestStatus(includeDiagnosticsLog: true)
     return .init(
       log: reply.diagnosticsLog,
-      appliedPolicyRevision: reply.appliedPolicyRevision
+      appliedPolicyRevision: reply.appliedPolicyRevision,
+      policyState: reply.policyState
     )
   }
 

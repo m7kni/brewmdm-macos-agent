@@ -139,6 +139,9 @@ struct BrewMDMMainView: View {
   private var overview: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
+        if viewModel.daemonConnection == .connected, viewModel.snapshot?.scriptRunning == true {
+          Label("A managed script is running", systemImage: "terminal")
+        }
         switch viewModel.status {
         case .unavailable:
           unavailableOverview
@@ -519,12 +522,15 @@ struct BrewMDMMainView: View {
       }
       GroupBox("Current operation") {
         VStack(alignment: .leading, spacing: 12) {
+          if viewModel.daemonConnection == .connected, viewModel.snapshot?.scriptRunning == true {
+            Label("A managed script is running", systemImage: "terminal")
+          }
           if viewModel.daemonConnection == .disconnected {
             Text("Operation history is unavailable while the daemon is disconnected.")
               .foregroundStyle(.secondary)
           } else if let active = viewModel.activeOperation {
             BrewMDMOperationCard(operation: active)
-          } else {
+          } else if viewModel.snapshot?.scriptRunning != true {
             Text("Nothing is running right now.")
               .foregroundStyle(.secondary)
           }
