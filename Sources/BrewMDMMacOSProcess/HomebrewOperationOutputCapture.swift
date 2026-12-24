@@ -1,3 +1,4 @@
+import BrewMDMPolicy
 import BrewMDMProtocol
 import Foundation
 
@@ -246,6 +247,7 @@ enum HomebrewProcessTermination: String, Sendable {
 }
 
 struct HomebrewOperationOutputGateway: Sendable {
+  private static let missingBottle = "failure-missing-bottle"
   private var stdout = HomebrewOutputCategorySet()
   private var stderr = HomebrewOutputCategorySet()
   private var rawBytes: UInt64 = 0
@@ -269,11 +271,19 @@ struct HomebrewOperationOutputGateway: Sendable {
     }
   }
 
-  func finish(termination: HomebrewProcessTermination) -> HomebrewOperationOutputCapture {
-    HomebrewOperationOutputCapture(
+  func finish(
+    termination: HomebrewProcessTermination, server: ServerOutputCategories = .shared
+  ) -> HomebrewOperationOutputCapture {
+    var errors = stderr.values
+    if stderr.sawMissingBottle, server.names(Self.missingBottle) {
+      // The named failure replaces the unclassified one its "Error:" set.
+      errors = errors.filter { $0 != "failure-generic" && $0 != Self.missingBottle }
+      errors = (errors + [Self.missingBottle]).sorted()
+    }
+    return HomebrewOperationOutputCapture(
       summary: OperationOutputSummaryV1(
         stdoutCategories: stdout.values,
-        stderrCategories: stderr.values,
+        stderrCategories: errors,
         termination: termination.rawValue
       ),
       truncated: isTruncated,
@@ -286,7 +296,15 @@ struct HomebrewOperationOutputGateway: Sendable {
 // retained child-output fragment, so matches can span reads without retaining
 // raw bytes.
 private struct HomebrewOutputCategorySet: Sendable {
+  // The two halves of Homebrew's refusal of `--force-bottle`, around the
+  // formula's name. Both are needed: nothing else is called a missing bottle.
+  private static let refusedForceBottle = "refused-force-bottle"
+  private static let hasNoBottle = "has-no-bottle"
+  private static let markers: Set<String> = [refusedForceBottle, hasNoBottle]
+
   private static let patterns: [(String, [UInt8])] = [
+    (refusedForceBottle, Array("--force-bottle` passed but".utf8)),
+    (hasNoBottle, Array("has no bottle".utf8)),
     ("failure-already-installed", Array("already installed".utf8)),
     ("failure-not-installed", Array("not installed".utf8)),
     ("failure-package-unavailable", Array("not found".utf8)),
@@ -337,9 +355,12 @@ private struct HomebrewOutputCategorySet: Sendable {
     }
   }
 
+  var sawMissingBottle: Bool { Self.markers.isSubset(of: categories) }
+
   var values: [String] {
-    if categories.isEmpty, sawBytes { return ["unrecognised"] }
-    return categories.sorted()
+    let found = categories.subtracting(Self.markers)
+    if found.isEmpty, sawBytes { return ["unrecognised"] }
+    return found.sorted()
   }
 
   private func asciiLowercase(_ byte: UInt8) -> UInt8 {

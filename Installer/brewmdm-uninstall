@@ -51,19 +51,19 @@ wait_for_daemon_exit() {
     done
 }
 
-# bootout returns before the job has gone. The script runner may first have to
-# end a script, for which launchd gives it 30 seconds.
-wait_for_scripts_exit() {
+# bootout returns before the job has gone. Give writers time to stop before
+# restoring ownership or removing state. The script runner has a 30 second grace.
+wait_for_writer_exit() {
     waited_seconds=0
     while :; do
         set +e
         /bin/launchctl print "$launchd_target" >/dev/null 2>&1
-        scripts_probe_status=$?
+        writer_probe_status=$?
         set -e
-        case "$scripts_probe_status" in
+        case "$writer_probe_status" in
             0) ;;
             113) return 0 ;;
-            *) exit "$scripts_probe_status" ;;
+            *) exit "$writer_probe_status" ;;
         esac
         if [ "$waited_seconds" -ge 40 ]; then
             exit 75
@@ -88,9 +88,9 @@ do
         113) ;;
         *) exit "$launchd_probe_status" ;;
     esac
-    if [ "$suffix" = scripts ]; then
-        wait_for_scripts_exit
-    fi
+    case "$suffix" in
+        scripts|apply|containment) wait_for_writer_exit ;;
+    esac
     if [ "$suffix" = daemon ]; then
         # bootout prevents another launchd start, then the fixed executable
         # identity closes the inspection-to-bootout race before state cleanup.

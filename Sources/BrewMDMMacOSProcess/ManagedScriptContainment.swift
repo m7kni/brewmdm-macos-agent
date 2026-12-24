@@ -50,6 +50,10 @@ extension ManagedScriptPolicyProvider: ScriptAdmissionProviding {
 
 /// What one coordinator step needs to pick and run a due script.
 package struct ManagedScriptRunPlan: Sendable {
+    /// Online passes use the policy fetched before they began. A new
+    /// convergence cycle reads it again after five minutes or a clock rollback.
+    private static let maximumPassSeconds: UInt64 = 300
+    fileprivate var passStartedAt: UInt64?
     let authority: any ManagedScriptAuthorityReading
     let ledger: any ManagedScriptRunLedger
     let runner: any ManagedScriptRunning
@@ -65,6 +69,11 @@ package struct ManagedScriptRunPlan: Sendable {
         self.ledger = ledger
         self.runner = runner
         self.now = now
+    }
+
+    fileprivate func passIsCurrent(at instant: UInt64) -> Bool {
+        guard let passStartedAt else { return true }
+        return instant >= passStartedAt && instant - passStartedAt < Self.maximumPassSeconds
     }
 
     /// The first due script of this policy, with its start already recorded.
@@ -91,14 +100,18 @@ package struct ManagedScriptRunPlan: Sendable {
             revision: candidate.revision, startedAt: startedAt,
             once: candidate.onceReservation
         )
-        try await admission.withAcceptedHead { head in
+        let reserved = try await admission.withAcceptedHead { head in
             try checkAdmission(candidate, policy: policy, head: head)
+            // Waiting for the lease or reading policy can span a sleep.
+            guard passIsCurrent(at: now()) else { return false }
             guard candidate.admits(at: startedAt) else { throw HomebrewContainmentCoordinatorError.invalidState }
             try ledger.recordStart(of: candidate.replayKey, reservation, current: Set(scripts.map(\.replayKey)))
+            return true
         }
+        guard reserved else { return nil }
         // A withdrawal can win after reservation. Mint the start only inside
         // the final transaction; execution takes place after it returns.
-        return try await admission.withAcceptedHead { head in
+        return try await admission.withAcceptedHead { head -> ManagedScriptStart? in
             try checkAdmission(candidate, policy: policy, head: head)
             guard try ledger.records()[candidate.replayKey] == reservation else {
                 throw HomebrewContainmentCoordinatorError.invalidState
@@ -111,6 +124,8 @@ package struct ManagedScriptRunPlan: Sendable {
             guard instant >= startedAt, candidate.admits(at: instant) else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
+            // After reservation the durable start stays spent, as on interruption.
+            guard passIsCurrent(at: instant) else { return nil }
             return ManagedScriptStart(script: candidate, startedAt: startedAt)
         }
     }
@@ -132,10 +147,6 @@ package struct ManagedScriptRunPlan: Sendable {
 /// coordinator. Each run takes the cross-process containment lease and reads
 /// the policy again, so a script withdrawn between two runs does not start.
 package struct ManagedScriptContainmentAdapter: Sendable {
-    /// A pass runs on the policy fetched before it began. Past this age it
-    /// starts nothing more, and the next convergence cycle reads policy again.
-    private static let maximumPassSeconds: UInt64 = 300
-
     private let invocationGate: any HomebrewContainmentInvocationGating
     private let coordinator: HomebrewContainmentCoordinator
     private let plan: ManagedScriptRunPlan
@@ -169,14 +180,14 @@ package struct ManagedScriptContainmentAdapter: Sendable {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
         var attempted: Set<String> = []
-        let began = plan.now()
+        var pass = plan
+        pass.passStartedAt = plan.now()
         while !Task.isCancelled {
             try await ledger.deliverPending(gate: invocationGate, send: send)
-            let instant = plan.now()
-            guard instant >= began, instant - began < Self.maximumPassSeconds else { return }
+            guard pass.passIsCurrent(at: pass.now()) else { return }
             let lease = try invocationGate.acquire()
             defer { lease.release() }
-            guard let run = try await coordinator.executeNextManagedScript(plan, excluding: attempted) else { return }
+            guard let run = try await coordinator.executeNextManagedScript(pass, excluding: attempted) else { return }
             let body = try ManagedScriptResultRecordV1.encode(run, limits: .pinned)
             try ledger.replacePendingResult(expected: nil, with: body)
             attempted.insert(run.identity)

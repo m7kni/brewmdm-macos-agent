@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
+import BrewMDMPolicy
 import BrewMDMProtocol
 import CryptoKit
 import Foundation
@@ -751,6 +752,42 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(requests.map(\.body) == [Data(), acknowledgement, start, output, result, failure])
     #expect(requests.map(\.authorization) == Array(repeating: "Bearer CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk", count: 6))
     #expect(requests.map(\.timeout) == [30, 120, 120, 120, 120, 120])
+  }
+
+  @Test("an operation poll records the output categories the server names")
+  func operationPollRecordsNamedOutputCategories() async throws {
+    defer { AgentHTTPStubURLProtocol.reset() }
+    var transport = try makeTransport()
+    let server = ServerOutputCategories()
+    transport.serverOutputCategories = server
+    let credential = try DeviceSessionCredential(bytes: Data(repeating: 8, count: 32))
+
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(
+        statusCode: 204,
+        headers: ["BrewMDM-Output-Categories": "failure-missing-bottle"], bodyChunks: []))
+    _ = try await transport.longPollOperationOffer(credential: credential)
+    #expect(server.names("failure-missing-bottle"))
+
+    // A server that stops naming it, for example after a downgrade, is believed.
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, bodyChunks: []))
+    _ = try await transport.longPollOperationOffer(credential: credential)
+    #expect(!server.names("failure-missing-bottle"))
+  }
+
+  @Test("an offer taken from the stream records the categories its upgrade named")
+  func operationStreamRecordsNamedOutputCategories() async throws {
+    var transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://brewmdm.uk")),
+      protocolClasses: [AgentHTTPStubURLProtocol.self],
+      webSocketConnectionFactory: { _, _, _ in NamedCategoriesWebSocket() })
+    let server = ServerOutputCategories()
+    transport.serverOutputCategories = server
+
+    _ = try await transport.webSocketOperationOffer(
+      credential: DeviceSessionCredential(bytes: Data(repeating: 8, count: 32)))
+
+    #expect(server.names("failure-missing-bottle"))
   }
 
   @Test("remote operation transport accepts only a bounded 200 offer or 204 empty")
@@ -2104,6 +2141,12 @@ private struct AgentWebSocketCloseSnapshot: Sendable {
   let count: Int
   let code: URLSessionWebSocketTask.CloseCode?
   let cancelPendingTasks: Bool
+}
+
+private struct NamedCategoriesWebSocket: AgentWebSocketConnection {
+  var outputCategories: String? { "failure-missing-bottle" }
+  func receive() async throws -> URLSessionWebSocketTask.Message { .string("offer") }
+  func close(with _: URLSessionWebSocketTask.CloseCode, cancelPendingTasks _: Bool) {}
 }
 
 private final class AgentWebSocketStubConnection: AgentWebSocketConnection,

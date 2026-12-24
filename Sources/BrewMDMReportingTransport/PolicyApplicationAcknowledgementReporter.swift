@@ -2,11 +2,52 @@ import BrewMDMDeviceIdentity
 import BrewMDMProtocol
 import Foundation
 import OSLog
+import Synchronization
+
+/// Each refresh builds a reporter, but all reporters for this journal share
+/// the server's pause. Keep saving new outcomes while delivery waits.
+package final class PolicyAcknowledgementBackoff: Sendable {
+  private struct State {
+    var until: Date?
+    var ordinal = 0
+  }
+
+  private let state = Mutex(State())
+
+  func isWaiting(at instant: Date) -> Bool {
+    state.withLock { value in
+      guard let until = value.until else { return false }
+      let remaining = until.timeIntervalSince(instant)
+      // A longer interval than we can set indicates a clock rollback.
+      guard remaining > 0, remaining <= ReportingRetryPolicy.maximumDelay else {
+        value.until = nil
+        return false
+      }
+      return true
+    }
+  }
+
+  func pause(at instant: Date, retryAfter: String?) {
+    let policy = ReportingRetryPolicy(now: { instant })
+    state.withLock { value in
+      value.ordinal += 1
+      let delay = policy.delay(forRetryOrdinal: value.ordinal, retryAfter: retryAfter)
+      value.until = max(value.until ?? instant, instant.addingTimeInterval(max(1, delay)))
+    }
+  }
+
+  func succeeded() {
+    state.withLock { value in
+      if value.until == nil { value.ordinal = 0 }
+    }
+  }
+}
 
 /// Durable, best-effort delivery for an endpoint's policy-application fact.
 /// It is deliberately separate from inventory publication: a report failure
 /// retains the acknowledgement and never changes the policy transaction.
 package protocol PolicyApplicationAcknowledgementJournal: Sendable {
+  var backoff: PolicyAcknowledgementBackoff { get }
   func enqueue(_ report: PolicyAcknowledgementReport) async throws -> PolicyAcknowledgementReport?
   func pending() async throws -> [PolicyAcknowledgementReport]
   func markDelivered(acknowledgementID: String) async throws
@@ -38,6 +79,7 @@ package struct PolicyAcknowledgementReport: Equatable, Sendable {
 package actor InMemoryPolicyApplicationAcknowledgementJournal:
   PolicyApplicationAcknowledgementJournal
 {
+  package nonisolated let backoff = PolicyAcknowledgementBackoff()
   private var records: [PolicyAcknowledgementEntry] = []
 
   package init(records: [PolicyApplicationAcknowledgementV1] = []) {
@@ -147,7 +189,7 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
       logger(.failed)
       return
     }
-    guard let acknowledgement = queued else { return }
+    guard let acknowledgement = queued, !journal.backoff.isWaiting(at: now()) else { return }
     await deliver(acknowledgement)
   }
 
@@ -155,7 +197,7 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
   package func flushPending() async {
     guard let pending = try? await journal.pending() else { return }
     for acknowledgement in pending {
-      if Task.isCancelled { return }
+      if Task.isCancelled || journal.backoff.isWaiting(at: now()) { return }
       await deliver(acknowledgement)
     }
   }
@@ -165,10 +207,16 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
     do {
       let body = try Self.encode(acknowledgement)
       let credential = try await sessionAcquirer.acquireSession()
+      guard !journal.backoff.isWaiting(at: now()) else { return }
       let response = try await transport.policyApplicationAcknowledgement(
         body: body, deliveryID: report.deliveryID, credential: credential
       )
       guard !Task.isCancelled else { throw PolicyApplicationAcknowledgementDeliveryError.cancelled }
+      if response.statusCode == 429 || (response.isServerUnavailable && response.retryAfter != nil) {
+        journal.backoff.pause(at: now(), retryAfter: response.retryAfter)
+        logger(.refused)
+        return
+      }
       if report.deliveryID != nil, Self.isStaleDeliveryResponse(response) {
         try await journal.retireStaleDelivery(acknowledgementID: acknowledgement.acknowledgementId)
         logger(.refused)
@@ -179,6 +227,7 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
         return
       }
       try await journal.markDelivered(acknowledgementID: acknowledgement.acknowledgementId)
+      journal.backoff.succeeded()
       logger(.delivered)
     } catch {
       // This is intentionally best effort. The pending durable record is the retry source.

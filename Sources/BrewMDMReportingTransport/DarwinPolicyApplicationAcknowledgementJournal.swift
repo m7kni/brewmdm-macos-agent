@@ -11,6 +11,7 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   PolicyApplicationAcknowledgementJournal, Sendable
 {
   package static let shared = DarwinPolicyApplicationAcknowledgementJournal()
+  package let backoff = PolicyAcknowledgementBackoff()
 
   private static let productionDirectory = "/private/var/db/brewmdm"
   private static let recordName = "policy-application-acknowledgements.v1"
