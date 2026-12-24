@@ -587,10 +587,17 @@ let daemonRuntime = Task {
     refreshAwaitedPolicy
   ) = startup
   let inventoryPublisher = HomebrewInventoryPublicationPublisher(
-    report: { _ in
+    report: { scanned in
       await reportedSignatureLatch.clear()
       _ = try await inventoryReporter.report()
-      return await reportedSignatureLatch.consume()
+      let reported = await reportedSignatureLatch.consume()
+      if let scanned, let reported, scanned != reported {
+        Logger(
+          subsystem: BrewMDMSystemEndpointLogger.subsystem,
+          category: BrewMDMEndpointLogComponent.daemon.rawValue
+        ).info("event=inventory-scan-differs-from-upload")
+      }
+      return reported
     },
     dependencyEdgesReport: { try await dependencyEdgesReporter.report() },
     customAttributeReport: { try await customAttributeReporter.report() },

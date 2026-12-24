@@ -76,6 +76,26 @@ package actor HomebrewInventoryPublicationPublisher {
     private var active: PublicationRequest?
     private var pending: PublicationRequest?
     private var lastSuccessfulSignature: Data?
+    private enum Artifact { case edges, attributes }
+    private var unfinished: Set<Artifact> = []
+    private var retry = ScanRetry()
+
+    // Count periodic ticks, independent of wall-clock corrections. Recheck once
+    // on the next scan in case collection raced an install, then every 2, 4
+    // and at most 8 scans. Never treat a divergent scan as an acknowledgement.
+    private struct ScanRetry {
+        var observed: Data?
+        var reported: Data?
+        var interval = 1
+        var skips = 0
+
+        mutating func schedule(observed: Data, reported: Data) {
+            interval = self.observed == observed && self.reported == reported ? min(8, interval * 2) : 1
+            self.observed = observed
+            self.reported = reported
+            skips = interval - 1
+        }
+    }
 
     private struct PublicationRequest: Sendable {
         let signature: Data?
@@ -97,6 +117,16 @@ package actor HomebrewInventoryPublicationPublisher {
         self.now = now
     }
 
+    var isPublishing: Bool { active != nil }
+
+    package func publishPeriodic(signature: Data) {
+        if !isPublishing, retry.observed == signature, retry.skips > 0 {
+            retry.skips -= 1
+            return
+        }
+        publish(signature: signature)
+    }
+
     // Enqueueing is deliberately non-blocking: result receipt handling must not wait for
     // collection or its bounded reporting retries.
     package func publish(signature: Data? = nil) {
@@ -106,10 +136,12 @@ package actor HomebrewInventoryPublicationPublisher {
                 pending = request
                 return
             }
-            if active == nil, signature == lastSuccessfulSignature { return }
+            if !isPublishing, signature == lastSuccessfulSignature, unfinished.isEmpty {
+                retry = ScanRetry()
+                return
+            }
             if signature == pending?.signature { return }
         }
-        logger.record(.init(component: .daemon, event: .inventoryCollectionTriggered))
         guard active == nil else {
             pending = request
             return
@@ -121,31 +153,19 @@ package actor HomebrewInventoryPublicationPublisher {
     private func drain() async {
         while true {
             guard let request = active else { return }
-            // The server may commit a new snapshot even if its reply is lost.
-            // Only a confirmed publication can suppress a later scan again.
-            lastSuccessfulSignature = nil
-            do {
-                let reportedSignature = try await report(request.signature)
-                try recordPublicationSuccess()
-                logger.record(.init(component: .daemon, event: .inventoryPublished))
-                let secondaryArtifactsPublished = await publishSecondaryArtifacts()
-                if secondaryArtifactsPublished, request.signature != nil, let reportedSignature {
-                    lastSuccessfulSignature = reportedSignature
-                    if reportedSignature == pending?.signature {
-                        pending = nil
-                    }
-                }
-            } catch {
-                logger.record(.init(
-                    component: .daemon,
-                    event: .inventoryPublicationFailed,
-                    cause: Self.logCause(error)
-                ))
-                if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
-                    reason: .inventoryPublicationUnavailable
-                ) {
-                    statusStore.update(snapshot)
-                }
+            if let signature = request.signature, signature == lastSuccessfulSignature {
+                if !unfinished.isEmpty { await publishSecondaryArtifacts() }
+            } else {
+                await publishSnapshot(request)
+            }
+            if let observed = request.signature, let reported = lastSuccessfulSignature,
+               observed != reported || !unfinished.isEmpty {
+                retry.schedule(observed: observed, reported: reported)
+            } else {
+                retry = ScanRetry()
+            }
+            if let reported = lastSuccessfulSignature, reported == pending?.signature {
+                pending = nil
             }
             guard let next = pending else {
                 active = nil
@@ -156,6 +176,33 @@ package actor HomebrewInventoryPublicationPublisher {
         }
     }
 
+    private func publishSnapshot(_ request: PublicationRequest) async {
+        // A lost reply may hide a new commit. Nothing from the previous
+        // snapshot, including its dependency list, can be retried after this.
+        lastSuccessfulSignature = nil
+        unfinished = []
+        logger.record(.init(component: .daemon, event: .inventoryCollectionTriggered))
+        do {
+            let reportedSignature = try await report(request.signature)
+            try recordPublicationSuccess()
+            logger.record(.init(component: .daemon, event: .inventoryPublished))
+            if request.signature != nil { lastSuccessfulSignature = reportedSignature }
+            unfinished = [.edges, .attributes]
+            await publishSecondaryArtifacts()
+        } catch {
+            logger.record(.init(
+                component: .daemon,
+                event: .inventoryPublicationFailed,
+                cause: Self.logCause(error)
+            ))
+            if let snapshot = try? BrewMDMDaemonStatusSnapshot.notConverging(
+                reason: .inventoryPublicationUnavailable
+            ) {
+                statusStore.update(snapshot)
+            }
+        }
+    }
+
     private func recordPublicationSuccess() throws {
         if statusStore.daemonStatus().blockingReason == .inventoryPublicationUnavailable {
             statusStore.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
@@ -163,29 +210,31 @@ package actor HomebrewInventoryPublicationPublisher {
         try statusStore.recordCheckIn(at: now())
     }
 
-    private func publishSecondaryArtifacts() async -> Bool {
-        var allPublished = true
-        do {
-            try await dependencyEdgesReport()
-        } catch {
-            allPublished = false
-            logger.record(.init(
-                component: .daemon,
-                event: .dependencyEdgesPublicationFailed,
-                cause: Self.dependencyEdgesLogCause(error)
-            ))
+    private func publishSecondaryArtifacts() async {
+        if unfinished.contains(.edges) {
+            do {
+                try await dependencyEdgesReport()
+                unfinished.remove(.edges)
+            } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .dependencyEdgesPublicationFailed,
+                    cause: Self.dependencyEdgesLogCause(error)
+                ))
+            }
         }
-        do {
-            try await customAttributeReport()
-        } catch {
-            allPublished = false
-            logger.record(.init(
-                component: .daemon,
-                event: .customAttributePublicationFailed,
-                cause: Self.customAttributeLogCause(error)
-            ))
+        if unfinished.contains(.attributes) {
+            do {
+                try await customAttributeReport()
+                unfinished.remove(.attributes)
+            } catch {
+                logger.record(.init(
+                    component: .daemon,
+                    event: .customAttributePublicationFailed,
+                    cause: Self.customAttributeLogCause(error)
+                ))
+            }
         }
-        return allPublished
     }
 
     private static func dependencyEdgesLogCause(
