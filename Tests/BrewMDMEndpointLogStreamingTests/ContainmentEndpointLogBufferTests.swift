@@ -297,6 +297,19 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
     #expect(started.duration(to: clock.now) < .milliseconds(500))
     #expect(factory.attempts == 1)
     #expect(fallback.markers.map(\.recordCount) == [1])
+
+    // The first factory is still blocked. An unrelated buffer must be able
+    // to construct its recorder and consume its own retry budget.
+    let otherFactory = FailingRecorderFactory()
+    let other = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: { try otherFactory.makeRecorder() },
+        retryPolicy: .testing(maximumAttempts: 2, wallClockBudget: .seconds(1))
+    )
+    other.record(containmentRecord("independent-construction"))
+    await other.flush()
+    #expect(otherFactory.attempts == 2)
 }
 
 @Test("exhausted marker admission makes a best-effort structured marker attempt")
