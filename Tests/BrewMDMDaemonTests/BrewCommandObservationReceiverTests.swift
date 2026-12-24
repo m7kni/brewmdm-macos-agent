@@ -440,6 +440,37 @@ struct BrewCommandObservationReceiverTests {
     #expect(state.receiverCount == 2)
   }
 
+  @Test("the running daemon binds after the installer repairs an unavailable collision check")
+  func runtimeRecoversAfterProbeRepair() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let statusBox = ShimStatusBox(.collisionCheckUnavailable)
+    let state = RuntimeState()
+    let runtime = BrewCommandObservationRuntime(
+      makeReceiver: {
+        #expect(statusBox.current == .available)
+        return BrewCommandObservationReceiver(receive: { _ in -1 }, close: { state.markClosed() })
+      },
+      recorder: BrewCommandTelemetryRecorder.userOrigin(directory: directory),
+      statusProvider: { statusBox.current },
+      report: { status in
+        state.record(status: status)
+        if status == .collisionCheckUnavailable { statusBox.set(.available) }
+        return .accepted
+      },
+      sleep: { _ in try await Task.sleep(for: .milliseconds(1)) }
+    )
+    let task = Task { await runtime.run() }
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !state.statuses.contains(.available), ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+    task.cancel()
+    await task.value
+    #expect(state.statuses.prefix(3) == [.collisionCheckUnavailable, .handoffUnavailable, .available])
+    #expect(state.didClose)
+  }
+
   @Test("post-startup shim tamper closes the socket, purges counters and reports unavailable")
   func runtimeDetectsShimInvalidAfterStartup() async throws {
     let directory = FileManager.default.temporaryDirectory
