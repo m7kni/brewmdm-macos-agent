@@ -95,7 +95,10 @@ final class HomebrewDependencyEdgeCollectorTests: XCTestCase {
 
     func testCollectRejectsMalformedGroupedOutput() async throws {
         let git = try identity("git")
-        for output in ["git zlib\n", "git: invalid/two-components\n", "git: zlib\ngit: curl\n", ": zlib\n"] {
+        for output in [
+            "git zlib\n", "git: invalid/two-components\n", "git: zlib\ngit: curl\n", ": zlib\n",
+            "git: example/tools/item/\u{301}extra\n",
+        ] {
             let runner = ScriptedDependencyRunner(grouped: output, single: nil)
             let collector = HomebrewDependencyEdgeCollector(runner: runner, clock: FixedDependencyClock())
             await XCTAssertThrowsErrorAsync(try await collector.collect(formulae: [git])) { error in

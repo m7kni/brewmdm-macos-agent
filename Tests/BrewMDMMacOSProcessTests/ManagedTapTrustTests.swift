@@ -197,6 +197,7 @@ struct ManagedTapTrustTests {
         ("https://github.com/Acme/homebrew-Tools", "acme/tools"),
         ("https://github.com/acme/homebrew-tools.git", "acme/tools"),
         ("https://github.com/acme/homebrew-tools/", "acme/tools"),
+        ("https://github.com/acme/homebrew-tools/\u{301}part", "https://github.com/acme/homebrew-tools/\u{301}part"),
         ("https://github.com/acme/tools", "https://github.com/acme/tools"),
         ("https://gitlab.com/acme/homebrew-tools.git", "https://gitlab.com/acme/homebrew-tools"),
         ("https://git.example.com/acme/tools.git", "https://git.example.com/acme/tools.git"),
