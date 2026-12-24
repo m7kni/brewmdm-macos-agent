@@ -420,7 +420,8 @@ struct BrewMDMEnrollmentCustodianTests {
             sessionMinter: SessionMinterFixture(credential: try credential(0x44)),
             statusUpdater: StatusUpdaterFixture(),
             logger: logger,
-            sleep: { seconds in sleeps.withLock { $0.append(seconds) } }
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            jitter: { _ in 0 }
         )
 
         try await custodian.establishSession()

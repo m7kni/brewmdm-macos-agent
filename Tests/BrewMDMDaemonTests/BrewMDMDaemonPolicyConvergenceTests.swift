@@ -95,6 +95,7 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         let sleeps = SleepRecorder()
         let convergence = BrewMDMDaemonPolicyConvergence(
             statusUpdater: statusStore,
+            jitter: { _ in 0 },
             sleep: { await sleeps.record($0) }
         )
         let mappedAttempt = BrewMDMDaemonPolicyConvergence.refreshAttempt(
@@ -123,6 +124,7 @@ struct BrewMDMDaemonPolicyConvergenceTests {
         let sleeps = SleepRecorder()
         let convergence = BrewMDMDaemonPolicyConvergence(
             statusUpdater: statusStore,
+            jitter: { _ in 0 },
             sleep: { await sleeps.record($0) }
         )
 
@@ -138,6 +140,19 @@ struct BrewMDMDaemonPolicyConvergenceTests {
             UInt64(DaemonRuntimeLimitsV1.policyRefreshRetryMaximumSeconds),
         ])
         #expect(statusStore.daemonStatus().blockingReason == .policyTrustUnavailable)
+    }
+
+    @Test("policy retry draws independently inside the generated cap")
+    func spreadPolicyRetries() async {
+        let sleeps = SleepRecorder()
+        let convergence = BrewMDMDaemonPolicyConvergence(
+            statusUpdater: BrewMDMDaemonStatusStore(operationProjection: { nil }),
+            jitter: { $0 },
+            sleep: { await sleeps.record($0) }
+        )
+        let outcome = await convergence.run { .retryableFailure(.policyTrustUnavailable) }
+        #expect(outcome == .notConverging)
+        #expect(await sleeps.values == [6, 8])
     }
 
     @Test("a waiting report shows in the status until the server accepts it")
