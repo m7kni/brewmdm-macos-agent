@@ -9,6 +9,22 @@ import Testing
 struct DaemonDiagnosticsLogXPCTests {
     private static let limit = BrewMDMDaemonDiagnosticsLogLimits.maximumExcerptUTF8Bytes
 
+    @Test("Known fields cannot carry arbitrary log values")
+    func privateLogValues() {
+        let raw = """
+        event=operation-terminal cause=/Users/example/Documents stage=private.example.invalid disposition=opaqueValue
+        event=daemon-started protocol-revision=internal.example.invalid agent-version=/Users/example/app
+        event=session-retry-scheduled cause=http-503 stage=session
+        event=self-install-request-failed cause=session-unavailable
+        """
+        #expect(BrewMDMDiagnosticsLogRedaction.redacted(raw) == """
+        event=operation-terminal
+        event=daemon-started
+        event=session-retry-scheduled cause=http-503 stage=session
+        event=self-install-request-failed cause=session-unavailable
+        """)
+    }
+
     @Test("redaction keeps only the closed log vocabulary")
     func redactionKeepsClosedVocabulary() {
         let raw = """

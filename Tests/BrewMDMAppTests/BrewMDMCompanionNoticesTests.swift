@@ -9,6 +9,20 @@ import Testing
 
 @MainActor
 struct BrewMDMCompanionNoticesTests {
+  @Test("Only a confirmed acknowledgement withdraws the delivered banner")
+  func withdrawAcknowledged() async throws {
+    let client = try NoticeClientFixture()
+    let center = NoticeCenterFixture(status: .authorized)
+    let model = try Self.model(client: client, center: center)
+    await model.refresh()
+    let message = try #require(model.packet?.messages.first)
+    await client.failNextAcknowledgement()
+    await model.acknowledge(message.id)
+    #expect(await center.withdrawn.isEmpty)
+    await model.acknowledge(message.id)
+    #expect(await center.withdrawn == ["administrator-message.\(message.id)"])
+  }
+
   @Test("notice failures spread retries and a successful query restores the normal cadence")
   func noticeRecovery() async throws {
     let client = try NoticeClientFixture()
@@ -299,6 +313,8 @@ private actor NoticeClientFixture: BrewMDMDaemonStatusRequesting, BrewMDMCompani
 
 private actor NoticeCenterFixture: BrewMDMNotificationCenterProviding {
   let status: BrewMDMNotificationAuthorization
+  private(set) var withdrawn: Set<String> = []
+  func withdraw(_ identifiers: Set<String>) async { withdrawn.formUnion(identifiers) }
   private(set) var delivered: [BrewMDMCompanionNotification] = []
 
   init(status: BrewMDMNotificationAuthorization) { self.status = status }

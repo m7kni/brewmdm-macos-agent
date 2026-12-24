@@ -15,6 +15,27 @@ struct BrewMDMDiagnosticsBundleTests {
     operatingSystem: "macOS 26.0"
   )
 
+  @Test("The bundle explains a deferred upgrade without identifying the package")
+  func deferredUpgradeEvidence() throws {
+    let item = try BrewMDMDaemonUpgradeDeferralSummary(
+      presentationID: UUID(), targetKind: .cask, targetIdentity: "homebrew/cask/fixture-editor",
+      targetVersion: "2.1.0", state: .deferredQuietHours, deadlineDisposition: .notReached,
+      deadlineAt: 1_800_000_000, observedAt: 1_799_999_999
+    )
+    let snapshot = try BrewMDMDaemonStatusSnapshot.enrolled(
+      lastCheckInAt: nil, compliance: .notEvaluated, activeOperation: nil, recentOperation: nil,
+      upgradeDeferrals: [item]
+    )
+    let text = BrewMDMAppDiagnosticsBundle.make(.init(
+      status: .enrolled, snapshot: snapshot, connection: .connected, isSnapshotStale: false,
+      diagnosticsLevel: .info, recentAgentLogs: "", appliedPolicyRevisionID: nil,
+      generatedAt: 1_800_000_000, versions: Self.versions
+    ))
+    #expect(text.contains("upgrade-state: deferred-quiet-hours"))
+    #expect(!text.contains(item.targetIdentity))
+    #expect(!text.contains(item.presentationID.uuidString))
+  }
+
   @Test("the collector asks the daemon once and keeps its level and text")
   func collectorAsksTheDaemon() async throws {
     let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(

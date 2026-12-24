@@ -28,6 +28,16 @@ struct ScriptRunnerRunTests {
         #expect(mac.text("ran") != nil)
     }
 
+    @Test("The companion can observe a run without reading the script or result")
+    func scriptActivityLifetime() async throws {
+        let (mac, server) = try await ScriptRunnerFixture.enrolled()
+        let marker = mac.stateDirectory + "/results/running.v1"
+        let entry = mac.entry(body: "test -f '\(marker)'")
+        let run = try #require(try await mac.run(entry, from: server).first)
+        #expect(run.exitCode == 0)
+        #expect(!FileManager.default.fileExists(atPath: marker))
+    }
+
     @Test("a result says what ran and how it ended")
     func reportsTheRun() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
