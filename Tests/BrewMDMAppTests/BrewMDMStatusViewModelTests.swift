@@ -973,6 +973,42 @@ struct BrewMDMStatusViewModelTests {
         ))
     }
 
+    @Test("a new connection cannot restore an earlier catalogue after status was lost", arguments: [true, false])
+    @MainActor
+    func catalogueExpiresWithDaemonStatus(disconnected: Bool) async throws {
+        let enrolled = BrewMDMDaemonStatusSnapshot(state: .enrolled)
+        let client = SequencedStatusClient(responses: [
+            .snapshot(enrolled),
+            disconnected ? .unavailable : .snapshot(BrewMDMDaemonStatusSnapshot(state: .notConfigured)),
+            .snapshot(enrolled),
+        ])
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [Self.catalogueEntry()],
+                requests: [],
+                justificationUTF8BytesMaximum: UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(requestID: "request", state: .pending)
+        )
+        let model = BrewMDMStatusViewModel(
+            client: client, catalogueClient: catalogue,
+            now: { Date(timeIntervalSince1970: 1_000) }, installedAgentVersion: { nil }
+        )
+
+        await model.refresh()
+        try #require(model.catalogueCounts?.available == 1)
+        await model.refresh()
+        #expect(model.catalogueCounts == nil)
+
+        await catalogue.setCatalogueError(.unavailable(.transportFailure))
+        await model.refresh()
+        #expect(model.status == .enrolled)
+        #expect(model.catalogueCounts == nil)
+        if case .available = model.cataloguePresentation {
+            Issue.record("The previous catalogue returned without a successful catalogue read")
+        }
+    }
+
     @Test("invalidates a cached catalogue when the wall clock moves backwards")
     @MainActor
     func invalidatesCatalogueCacheAfterClockRollback() async throws {
