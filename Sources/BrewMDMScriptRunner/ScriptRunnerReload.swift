@@ -32,9 +32,11 @@ struct ScriptRunnerReload: Sendable {
 
     private func restart() -> Int32 {
         let stopped = DispatchTime.now().uptimeNanoseconds + limitNanoseconds
-        if isLoaded(until: stopped) {
+        // A timed-out print tells us nothing about the job. Do not launch a
+        // bootout that we would immediately have to kill.
+        if isLoaded(until: stopped), DispatchTime.now().uptimeNanoseconds < stopped {
             _ = launchctl(["bootout", "system/\(label)"], stopped)
-            while isLoaded(until: stopped), DispatchTime.now().uptimeNanoseconds < stopped { usleep(100_000) }
+            while DispatchTime.now().uptimeNanoseconds < stopped, isLoaded(until: stopped) { usleep(100_000) }
         }
         // The job may be gone by now or go soon, so the start is always tried and has its own time.
         // launchd can refuse a label for a moment after it let the job go.

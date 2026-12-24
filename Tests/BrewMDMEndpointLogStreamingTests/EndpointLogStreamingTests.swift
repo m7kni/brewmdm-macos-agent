@@ -21,6 +21,24 @@ func configurationExpiry() async throws {
     #expect(try await box.pendingBatch(now: 21) == nil)
 }
 
+@Test("a clock rollback cannot hide an expired record behind a later timestamp")
+func expiredLogAfterClockRollback() async throws {
+    let box = try outbox()
+    let deadline = 1 + UInt64(EndpointLogStreamLimitsV1.batchMaximumAgeSeconds)
+    try await box.apply(configuration: enabled(until: deadline + 2), now: 1)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 2, now: 2)
+    try await box.record(record(.daemonStarted), atUnixNanoseconds: 1, now: 1)
+
+    let batch = try #require(await box.pendingBatch(now: deadline))
+    #expect(batch.firstSequence == 1)
+    #expect(batch.lastSequence == 1)
+    #expect(batch.lossIntervals.map(\.firstSequence) == ["2"])
+    #expect(batch.lossIntervals.map(\.lastSequence) == ["2"])
+    #expect(batch.lossIntervals.map(\.reason) == [.batchExpired])
+    #expect(try await box.retainedRecordCount() == 1)
+    #expect(try await box.pendingBatch(now: deadline + 1) == batch)
+}
+
 @Test("generated configuration bound and formed batches remain retryable at local age")
 func generatedBoundsAndExpiry() async throws {
     let box = try outbox()

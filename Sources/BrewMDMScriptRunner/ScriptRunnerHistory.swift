@@ -119,7 +119,12 @@ struct ScriptRunnerHistory: Codable, Equatable, Sendable {
             }
             requests = waiting
             // Only beside new work: a Mac that was away for a year still knows what it ran.
-            starts = starts.filter { now < $0.value.seenAt || now - $0.value.seenAt < Self.memoryMilliseconds }
+            starts = starts.compactMapValues { start in
+                // Withdrawn entries missed the correction above. Give them a full window
+                // from this observation rather than waiting for a fast clock to catch up.
+                if start.seenAt > now { return Start(startedAt: start.startedAt, seenAt: now) }
+                return now - start.seenAt < Self.memoryMilliseconds ? start : nil
+            }
         }
     }
 }

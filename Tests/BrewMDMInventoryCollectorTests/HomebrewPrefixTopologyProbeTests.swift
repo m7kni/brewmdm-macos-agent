@@ -87,6 +87,22 @@ func prefixTopologyMarkerFailures() throws {
     #expect(fixture.collect().optHomebrew == .absent)
 }
 
+@Test("an executable truncated during installation cannot establish either prefix")
+func prefixTopologyEmptyExecutable() throws {
+    let fixture = try PrefixFixture()
+    try fixture.native()
+    try fixture.intel()
+    let native = fixture.root.appendingPathComponent("opt/homebrew/bin/brew")
+    let intel = fixture.root.appendingPathComponent("usr/local/Homebrew/bin/brew")
+    for file in [native, intel] {
+        #expect(truncate(file.path, 0) == 0)
+        #expect(access(file.path, X_OK) == 0)
+        let observation = fixture.collect()
+        #expect(observation.optHomebrew == .undetermined)
+        #expect(observation.usrLocal == (file == intel ? .undetermined : .present))
+    }
+}
+
 @Test("unexpected and dangling Intel links cannot establish installation")
 func prefixTopologyIntelLinks() throws {
     for target in ["../../../../opt/homebrew/bin/brew", "missing", "../Homebrew/bin/./brew"] {
