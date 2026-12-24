@@ -126,7 +126,7 @@ perl -0pi -e 's/6db5c3cda055ebb513e7e8233df8672ff34fd1dc/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/d64a973ca163494e697c2ee3536a162507b94033/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/560cd1b3a2796a99c6873e8e93cc6937fff2c9bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -577,7 +577,7 @@ perl -0pi -e 's/6db5c3cda055ebb513e7e8233df8672ff34fd1dc/aaaaaaaaaaaaaaaaaaaaaaa
 expect_failure red-proof-changed-protocol-revision "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
-perl -0pi -e 's/d64a973ca163494e697c2ee3536a162507b94033/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
+perl -0pi -e 's/560cd1b3a2796a99c6873e8e93cc6937fff2c9bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-changed-agent-core-revision "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"

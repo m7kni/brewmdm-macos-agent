@@ -47,7 +47,7 @@ perl -0pi -e 's#(url: "[^"\n]+/brewmdm-agent-core\.git",\n[ \t]+revision: ")v[0-
 expect_failure stale-agent-core-tag "$temporary_root/Package.swift" "$repo_root/Package.resolved"
 
 cp "$repo_root/Package.resolved" "$temporary_root/Package.resolved"
-perl -0pi -e 's/d64a973ca163494e697c2ee3536a162507b94033/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.resolved"
+perl -0pi -e 's/560cd1b3a2796a99c6873e8e93cc6937fff2c9bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/Package.resolved"
 expect_failure stale-agent-core-revision "$repo_root/Package.swift" "$temporary_root/Package.resolved"
 
 cp "$repo_root/Package.swift" "$temporary_root/Package.swift"

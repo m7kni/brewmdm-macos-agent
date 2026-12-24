@@ -370,7 +370,7 @@ expect_failure changed-protocol-revision "$temporary_root/workflow.yml" "$packag
 
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e \
-    's/d64a973ca163494e697c2ee3536a162507b94033/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
+    's/560cd1b3a2796a99c6873e8e93cc6937fff2c9bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/' \
     "$temporary_root/workflow.yml"
 expect_failure changed-core-revision "$temporary_root/workflow.yml" "$packager"
 
