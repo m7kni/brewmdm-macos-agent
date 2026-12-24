@@ -47,6 +47,36 @@ struct BrewMDMInstallStateStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
     }
 
+    @Test("installer readback and restoration distinguish the exact names returned by the volume")
+    func exactOwnershipNames() throws {
+        let fixture = try InstallStateFixture()
+        let store = fixture.store()
+        let first = fixture.state(suffix: "K")
+        let second = fixture.state(suffix: "\u{212A}")
+        #expect(first != second)
+        #expect(first.ownership != second.ownership)
+        #expect(!BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: first.ownership, observed: second.ownership
+        ))
+
+        let other = try #require(second.ownership.entries.last)
+        let state = first.replacingOwnership(entries: first.ownership.entries + [other])
+        try store.write(state)
+        let decoded = try store.read()
+        #expect(decoded.ownership.entries.map { Data($0.path.utf8) } == state.ownership.entries.map { Data($0.path.utf8) })
+        let volume = try #require(decoded.prefixVolumeUUID)
+        let restored = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+            original: decoded.ownership, current: state.ownership,
+            recordedPrefixVolumeUUID: volume, currentPrefixVolumeUUID: volume
+        )
+        #expect(BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: state.ownership, observed: restored
+        ))
+        let duplicate = first.replacingOwnership(entries: state.ownership.entries + [other])
+        #expect(throws: BrewMDMInstallStateError.corrupt) { try store.write(duplicate) }
+        #expect(try store.read() == state)
+    }
+
     @Test("round-trips two paths that share one inode")
     func roundTripsSharedInodePaths() throws {
         let fixture = try InstallStateFixture()
