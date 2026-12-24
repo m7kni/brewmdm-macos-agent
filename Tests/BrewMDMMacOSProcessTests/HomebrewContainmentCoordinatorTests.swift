@@ -2171,6 +2171,36 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(observer.observe(target: target) == .unavailable)
     }
 
+    @Test("greedy cask manifest covers distinct filenames and uses volume lookup for contained links")
+    func greedyCaskArtifactManifestUsesDirectoryEntries() throws {
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        let target = reference(.cask, "homebrew/cask/latest")
+        let parent = fixture.executable.deletingLastPathComponent().path
+        let first = parent + "/K"
+        let second = parent + "/\u{212A}"
+        try Data("first".utf8).write(to: URL(fileURLWithPath: first))
+        let file = open(second, O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR)
+        if file >= 0 {
+            try #require(close(file) == 0)
+        } else {
+            let failure = errno
+            try #require(failure == EEXIST)
+        }
+        try fixture.addLink("Contents/MacOS/other", target: "\u{212A}")
+        let before = observer.observe(target: target)
+        try #require(before != .unavailable)
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: second))
+        let after = observer.observe(target: target)
+        #expect(after != .unavailable && after != before)
+
+        var info = stat()
+        let exists = lstat(parent + "/EXAMPLE", &info) == 0
+        try fixture.addLink("Contents/MacOS/mixed", target: "EXAMPLE")
+        #expect((observer.observe(target: target) != .unavailable) == exists)
+    }
+
     @Test("greedy cask observer requires a canonical absolute staging link")
     func greedyCaskArtifactObserverRequiresCanonicalAbsoluteStagingLink() throws {
         let target = reference(.cask, "homebrew/cask/latest")
