@@ -123,6 +123,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     OperationTransportLimitsV1.offerLeaseSeconds)
 
   private let baseOrigin: URL
+  private let httpSessions = AgentHTTPSessions()
   private let protocolClasses: [AnyClass]?
   private let webSocketConnectionFactory: AgentWebSocketConnectionFactory
   private let configureSession: @Sendable (URLSessionConfiguration) -> Void
@@ -1211,23 +1212,30 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
 
-    let delegate = AgentHTTPRedirectDenyingDelegate()
-    let configuration = Self.makeConfiguration(
-      protocolClasses: protocolClasses,
-      requestTimeoutInterval: timeoutInterval,
-      resourceTimeoutInterval: resourceTimeoutInterval
-    )
-    configureSession(configuration)
-    let session = URLSession(
-      configuration: configuration,
-      delegate: delegate,
-      delegateQueue: nil
-    )
-    defer { session.invalidateAndCancel() }
+    let session = httpSessions.session(request: timeoutInterval, resource: resourceTimeoutInterval) {
+      let configuration = Self.makeConfiguration(
+        protocolClasses: protocolClasses,
+        requestTimeoutInterval: timeoutInterval,
+        resourceTimeoutInterval: resourceTimeoutInterval
+      )
+      configureSession(configuration)
+      return URLSession(
+        configuration: configuration,
+        delegate: AgentHTTPRedirectDenyingDelegate(),
+        delegateQueue: nil
+      )
+    }
+    defer { withExtendedLifetime(httpSessions) {} }
 
     do {
+      // Foundation handles cancellation while waiting for headers. Once it
+      // hands us the stream, stop just this transfer on cancellation or refusal.
+      let (bytes, response) = try await session.bytes(for: request)
+      let transfer = bytes.task
       return try await withTaskCancellationHandler {
-        let (bytes, response) = try await session.bytes(for: request)
+        var consumed = false
+        defer { if !consumed { transfer.cancel() } }
+        try Task.checkCancellation()
         guard let response = response as? HTTPURLResponse else {
           throw AgentHTTPTransportError.invalidResponse
         }
@@ -1253,6 +1261,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           }
           responseBody.append(byte)
         }
+        try Task.checkCancellation()
+        consumed = true
         return AgentHTTPResponse(
           statusCode: response.statusCode,
           retryAfter: response.value(forHTTPHeaderField: "Retry-After"),
@@ -1264,7 +1274,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
           outputCategories: response.value(forHTTPHeaderField: "BrewMDM-Output-Categories")
         )
       } onCancel: {
-        session.invalidateAndCancel()
+        transfer.cancel()
       }
     } catch let error as AgentHTTPTransportError {
       throw error
@@ -1445,6 +1455,33 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       return false
     }
     return parsed.uuidString.lowercased() == value
+  }
+}
+
+/// Copies of one transport share an origin and a fixed set of timeout profiles.
+/// Each session owns its delegate, which has no reference back to this owner.
+final class AgentHTTPSessions: Sendable {
+  private struct Profile: Hashable {
+    let request: TimeInterval
+    let resource: TimeInterval
+  }
+
+  private let sessions = Mutex<[Profile: URLSession]>([:])
+
+  func session(request: TimeInterval, resource: TimeInterval, create: () -> URLSession) -> URLSession {
+    let profile = Profile(request: request, resource: resource)
+    return sessions.withLock { sessions in
+      if let session = sessions[profile] { return session }
+      let session = create()
+      sessions[profile] = session
+      return session
+    }
+  }
+
+  deinit {
+    for session in sessions.withLock({ Array($0.values) }) {
+      session.finishTasksAndInvalidate()
+    }
   }
 }
 

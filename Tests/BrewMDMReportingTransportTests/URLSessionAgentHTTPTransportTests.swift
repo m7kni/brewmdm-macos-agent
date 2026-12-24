@@ -930,7 +930,7 @@ struct URLSessionAgentHTTPTransportTests {
     #expect(AgentHTTPStubURLProtocol.capturedRequests().map(\.path) == [path])
   }
 
-  @Test("remote operation poll cancellation invalidates the URLSession with a fixed error")
+  @Test("remote operation poll cancellation stops the request with a fixed error")
   func remoteOperationPollCancellation() async throws {
     AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilStopped)
     defer { AgentHTTPStubURLProtocol.reset() }
@@ -1682,6 +1682,92 @@ struct URLSessionAgentHTTPTransportTests {
     session.invalidateAndCancel()
   }
 
+  @Test("copies share HTTP sessions only within a transport and timeout profile")
+  func sessionReuse() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .http(statusCode: 204, bodyChunks: []))
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let profiles = Mutex<[[TimeInterval]]>([])
+    let configure: @Sendable (URLSessionConfiguration) -> Void = { configuration in
+      configuration.protocolClasses = [AgentHTTPStubURLProtocol.self]
+      profiles.withLock { $0.append([configuration.timeoutIntervalForRequest, configuration.timeoutIntervalForResource]) }
+    }
+    var transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://agent.example")), configureSession: configure)
+    transport.serverOutputCategories = ServerOutputCategories()
+    let credential = try DeviceSessionCredential(bytes: Data(0...31))
+    for copy in [transport, transport] {
+      _ = try await copy.challenge(body: Data())
+      _ = try await copy.longPollOperationOffer(credential: credential)
+      _ = try await copy.commandOffer(credential: credential)
+    }
+    let other = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://other.example")), configureSession: configure)
+    _ = try await other.challenge(body: Data())
+
+    let poll = TimeInterval(OperationTransportLimitsV1.longPollWaitSeconds + OperationTransportLimitsV1.recoveryPollSeconds)
+    let message = TimeInterval(OperationTransportLimitsV1.offerLeaseSeconds)
+    let expected: [[TimeInterval]] = [[30, 60], [poll, poll], [message, message], [30, 60]]
+    #expect(profiles.withLock { $0 } == expected)
+    #expect(AgentHTTPStubURLProtocol.capturedRequests().count == 7)
+  }
+
+  @Test("cancellation and oversized replies leave a sibling and the next request on the same session")
+  func concurrentCancellation() async throws {
+    AgentHTTPStubURLProtocol.reset(
+      defaultPlan: .http(statusCode: 204, bodyChunks: []),
+      plansByRequestBody: [
+        Data([1]): .blockUntilReleased,
+        Data([2]): .blockUntilReleased,
+        Data([4]): .http(statusCode: 200, headers: ["Content-Length": "2"], bodyChunks: [Data([1, 2])]),
+        Data([5]): .http(statusCode: 200, bodyChunks: [Data([1]), Data([2])]),
+      ])
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let created = Mutex(0)
+    let transport = try URLSessionAgentHTTPTransport(
+      baseOrigin: #require(URL(string: "https://agent.example")),
+      configureSession: { configuration in
+        configuration.protocolClasses = [AgentHTTPStubURLProtocol.self]
+        created.withLock { $0 += 1 }
+      })
+    let first = Task { try await transport.challenge(body: Data([1])) }
+    let second = Task { try await transport.challenge(body: Data([2])) }
+    await AgentHTTPStubURLProtocol.waitForStart(count: 2)
+    first.cancel()
+    await #expect(throws: AgentHTTPTransportError.cancelled) { try await first.value }
+    await AgentHTTPStubURLProtocol.waitForStop()
+    for body in [Data([4]), Data([5])] {
+      await #expect(throws: AgentHTTPTransportError.responseTooLarge) {
+        _ = try await transport.send(
+          body: body, bodyLimit: 1, responseBodyLimit: 1, path: "/bounded", idempotencyKey: nil, credential: nil)
+      }
+    }
+    AgentHTTPStubURLProtocol.releaseBlockedRequests()
+    #expect(try await second.value.statusCode == 200)
+    #expect(try await transport.challenge(body: Data([3])).statusCode == 204)
+    #expect(created.withLock { $0 } == 1)
+  }
+
+  @Test("releasing the HTTP sessions finishes pending work and invalidates the session")
+  func httpSessionLifetime() async throws {
+    AgentHTTPStubURLProtocol.reset(defaultPlan: .blockUntilReleased)
+    defer { AgentHTTPStubURLProtocol.reset() }
+    let observer = AgentSessionCloseObserver()
+    var owner: AgentHTTPSessions? = AgentHTTPSessions()
+    let session = try #require(owner?.session(request: 30, resource: 60) {
+      URLSession(
+        configuration: URLSessionAgentHTTPTransport.makeConfiguration(protocolClasses: [AgentHTTPStubURLProtocol.self]),
+        delegate: observer, delegateQueue: nil)
+    })
+    let pending = session.dataTask(with: try #require(URL(string: "https://agent.example/pending")))
+    pending.resume()
+    await AgentHTTPStubURLProtocol.waitForStart()
+    owner = nil
+    AgentHTTPStubURLProtocol.releaseBlockedRequests()
+    #expect(await observer.waitForCompletion(of: pending) == .succeeded)
+    await observer.waitForInvalidation()
+    #expect(await session.tasks().isEmpty)
+  }
+
   @Test("cancellation cancels the in-flight URLSession task and returns a fixed error")
   func cancellation() async throws {
     defer { AgentHTTPStubURLProtocol.reset() }
@@ -2313,7 +2399,7 @@ private struct AgentHTTPStubState: Sendable {
   var stopCount = 0
   var stopWaiters: [CheckedContinuation<Void, Never>] = []
   var startCount = 0
-  var startWaiters: [CheckedContinuation<Void, Never>] = []
+  var startWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
   var blockedFinishers: [ObjectIdentifier: @Sendable () -> Void] = [:]
 }
 
@@ -2355,13 +2441,13 @@ final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
     }
   }
 
-  static func waitForStart() async {
+  static func waitForStart(count: Int = 1) async {
     await withCheckedContinuation { continuation in
       let alreadyStarted = state.withLock { state in
-        if state.startCount > 0 {
+        if state.startCount >= count {
           return true
         }
-        state.startWaiters.append(continuation)
+        state.startWaiters.append((count, continuation))
         return false
       }
       if alreadyStarted {
@@ -2387,15 +2473,21 @@ final class AgentHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
 
   override func startLoading() {
     let captured = CapturedAgentHTTPRequest(request)
-    let result = Self.state.withLock { state -> (AgentHTTPStubPlan?, [CheckedContinuation<Void, Never>]) in
+    let plan = Self.state.withLock { state in
       state.capturedRequests.append(captured)
-      state.startCount += 1
-      let waiters = state.startWaiters
-      state.startWaiters.removeAll()
-      return (state.plansByRequestBody[captured.body] ?? state.defaultPlan, waiters)
+      return state.plansByRequestBody[captured.body] ?? state.defaultPlan
     }
-    for waiter in result.1 { waiter.resume() }
-    let plan = result.0
+    // Publish the start only once a blocked request can actually be released.
+    defer {
+      let ready = Self.state.withLock { state in
+        state.startCount += 1
+        let count = state.startCount
+        let waiters = state.startWaiters.filter { $0.0 <= count }
+        state.startWaiters.removeAll { $0.0 <= count }
+        return waiters
+      }
+      for (_, waiter) in ready { waiter.resume() }
+    }
     guard let plan else {
       client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
       return
