@@ -867,7 +867,7 @@ check_extracted_uninstaller() {
     /usr/bin/grep -Fx 'remove_and_prove_absent "/Library/Application Support/BrewMDM/brewmdm-script-runner"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_scripts_bundle_and_prove_absent' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/etc/brewmdm/policy-trust.v1.json"' "$path" >/dev/null
-    /usr/bin/grep -Fx '        wait_for_scripts_exit' "$path" >/dev/null
+    /usr/bin/grep -Fx '        scripts|apply|containment) wait_for_writer_exit ;;' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-v1.pkg"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/.endpoint-update-apply-v1.lock"' "$path" >/dev/null
     /usr/bin/grep -Fx 'remove_and_prove_absent "/private/var/db/brewmdm-installer/endpoint-update-apply-attempts-v1.json"' "$path" >/dev/null
