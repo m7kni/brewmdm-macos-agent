@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import BrewMDMDaemon
@@ -6,6 +7,75 @@ import Testing
 
 @Suite("Installer failure boundaries")
 struct LifecycleFailureBranchTests {
+    @Test("A write error after publication retains the recorded account for retry")
+    func replacementAlreadyPublished() throws {
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        let ownership = LifecycleOwnershipSystemFixture(initiallyMigrated: false)
+        let volume = try ownership.inspectBoundHomebrewOwnership().prefixIdentity.volumeUUID
+        let state = LifecycleStateStoreFixture(state: .fixture(createdAccount: false, prefixVolumeUUID: volume))
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service, ownershipSystem: ownership, stateStore: FailedStore(published: state)
+        )
+        #expect(throws: BrewMDMInstallStateError.persistence) { try lifecycle.install() }
+        #expect(try state.read().createdAccount)
+        #expect(service.rollbackCalls == 0)
+        #expect(try service.inspectBrewMDMServiceAccount() == .exact)
+        #expect(ownership.applyCalls == 0)
+        try BrewMDMInstallLifecycle(
+            serviceSystem: service, ownershipSystem: ownership, stateStore: state
+        ).install()
+        #expect(service.createCalls == 1)
+        #expect(ownership.applyCalls == 1)
+    }
+
+    @Test("An unreadable install record must not be mistaken for first install")
+    func unreadableInstallState() throws {
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        let ownership = LifecycleOwnershipSystemFixture(initiallyMigrated: false)
+        let shim = ShimFixture()
+        let lifecycle = BrewMDMInstallLifecycle(
+            serviceSystem: service, ownershipSystem: ownership, stateStore: FailedStore(published: nil),
+            commandPathShim: shim
+        )
+        #expect(throws: BrewMDMInstallStateError.corrupt) { try lifecycle.install() }
+        #expect(service.createCalls == 0)
+        #expect(ownership.applyCalls == 0)
+        #expect(shim.events.isEmpty)
+    }
+
+    private struct FailedStore: BrewMDMInstallStateStoring {
+        let published: LifecycleStateStoreFixture?
+        func read() throws -> BrewMDMInstallState {
+            guard let published else { throw BrewMDMInstallStateError.corrupt }
+            return try published.read()
+        }
+        func write(_ state: BrewMDMInstallState) throws {
+            try published?.write(state)
+            throw BrewMDMInstallStateError.persistence
+        }
+        func remove() throws { Issue.record("unexpected removal") }
+        func withExclusiveOperation<Result>(_ body: () throws -> Result) throws -> Result { try body() }
+    }
+
+    @Test("A prefix arriving during account creation prevents owner preference publication")
+    func prefixArrivesDuringPreparation() throws {
+        let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = LifecycleServiceSystemFixture(initialState: .absent)
+        let preparation = BrewMDMHomebrewPreparation(
+            serviceSystem: service, stateStore: LifecycleStateStoreFixture(state: nil),
+            requireAbsentPrefix: {
+                if service.createCalls > 0 { throw BrewMDMHomebrewPreparationError.prefixNotAbsent }
+            },
+            preference: .init(directory: directory.path, owner: geteuid(), group: getegid())
+        )
+        #expect(throws: BrewMDMHomebrewPreparationError.prefixNotAbsent) { try preparation.prepareAccount() }
+        #expect(service.createCalls == 1)
+        #expect(try service.inspectBrewMDMServiceAccount() == .exact)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
     @Test("A failed custody write cannot strand an unrecorded replacement account")
     func replacementWriteFailure() throws {
         let service = LifecycleServiceSystemFixture(initialState: .absent)
