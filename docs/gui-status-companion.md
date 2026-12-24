@@ -27,6 +27,14 @@ The daemon validates the request, adds the local macOS user it learned from the 
 
 The **Packages and App Store** list works the same way. It shows signed packages, and App Store apps that the organisation has licensed and made optional for this Mac, each with the state of any request. A request names only the item and the offer it was shown, and for a signed package also the revision. The control plane decides it, and any install then reaches the Mac through device management, not through this app or the daemon. The daemon asks for a page that holds both kinds of item. A control plane that does not support App Store items refuses that page, and the daemon then asks again for signed packages alone.
 
+## Companion updates
+
+The running companion checks its installed bundle every 10 seconds. When it finds a strictly newer version with a valid matching signature and bundle identity, it tries to open the replacement in the same user session and exits after it opens. It waits for active catalogue requests, notification preparation, notice acknowledgements, modal windows, attached sheets and visible save panels to finish. The replacement does not restore the app windows or open the welcome window during the handoff.
+
+An unsent software request draft or text in either catalogue search also delays the restart. The menu bar and app show **Update ready to finish**. Submit or clear the draft and clear both searches to continue, or choose **Discard draft and searches** to remove that text. A failed software request keeps its draft; a successful request clears the submitted draft unless you edited it while it was sending.
+
+After a successful daemon status refresh, the companion can show **BrewMDM updated** if its recorded version differs and update notifications are enabled and authorised. If the companion stays on an older version after an upgrade, quit and reopen it. The running companion must already support this handoff for the automatic restart to work. The companion logs `Companion started, version` and `Companion handing off to version` at notice level under subsystem `<prefix>.app` and category `relaunch`.
+
 ## Packaging boundary
 
 The app is independently signed as `<prefix>.app` and remains separate from the daemon and containment app bundles. It has no embedded provisioning profile or keychain-access-group entitlement, and it has no access to the profile used by the daemon and its sibling containment bundle. This separation is required for the existing AMFI/code-signing boundary; it does not introduce Apple account, signing-profile, entitlement, notarisation, or distribution work.

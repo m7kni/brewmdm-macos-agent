@@ -22,6 +22,8 @@ The next poll uses the delay returned by BrewMDM, or the protocol fallback
 when the poll fails. Applying has its own schedule. A staged update is not an
 installation deadline or proof of a successful install. Even a matching
 version on disk does not by itself prove that the installer finished.
+After installation, the [status companion](gui-status-companion.md#companion-updates)
+reopens when its current work allows it.
 
 ## A refusal is not an invitation to force an update
 
