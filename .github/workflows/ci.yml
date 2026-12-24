@@ -261,7 +261,25 @@ jobs:
               --original "https://github.com/brewmdm/protocol.git" \
               --mirror "file:///src/.private-dependencies/protocol-6db5c3cda055ebb513e7e8233df8672ff34fd1dc"
             export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm
-            Scripts/build-linux-neutral.sh
+            # Swift Build can crash in its own task queue while planning a target.
+            # Allow one retry across all phases, only for that SwiftPM backtrace.
+            build_log=/tmp/linux-neutral-build.log
+            retried=0
+            build_neutral() {
+              local rc
+              while true; do
+                Scripts/build-linux-neutral.sh 2>&1 | tee "$build_log" && return 0
+                rc=$?
+                if (( rc != 139 || retried )) ||
+                   ! grep -Fq "*** Signal 11:" "$build_log" ||
+                   ! grep -Eq "AsyncOperationQueue[.].* in swift-package( |$)" "$build_log"; then
+                  return "$rc"
+                fi
+                retried=1
+                echo "Retrying Linux-neutral build once after swift-package crashed in AsyncOperationQueue" >&2
+              done
+            }
+            build_neutral
             source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
             original_path=/tmp/SourceJSONPreflight.swift
             cp "$source_path" "$original_path"
@@ -270,13 +288,19 @@ jobs:
             }
             trap restore_source EXIT
             printf '"'"'\nimport Darwin\n'"'"' >> "$source_path"
-            if Scripts/build-linux-neutral.sh; then
+            if build_neutral; then
               echo "Darwin import unexpectedly compiled in the Linux-neutral source set" >&2
               exit 1
+            else
+              rc=$?
+              if (( rc != 1 )) || ! grep -Eq "SourceJSONPreflight[.]swift:.*no such module .Darwin." "$build_log"; then
+                echo "Expected a missing Darwin module diagnostic in the modified source" >&2
+                exit "$rc"
+              fi
             fi
             restore_source
             trap - EXIT
-            Scripts/build-linux-neutral.sh'
+            build_neutral'
 
   # DO NOT merge this job into the packaging job to reclaim a slot: proposed twice and rejected on
   # 2026-08-18 (BMA-0035, closed).
