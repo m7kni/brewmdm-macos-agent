@@ -99,7 +99,9 @@ package final class BrewCommandObservationSocket: @unchecked Sendable {
   deinit { close() }
 
   package func makeReceiver() -> BrewCommandObservationReceiver {
-    BrewCommandObservationReceiver(receive: { [self] buffer in
+    lock.lock()
+    defer { lock.unlock() }
+    return BrewCommandObservationReceiver(readDescriptor: descriptor, receive: { [self] buffer in
       receive(into: buffer)
     }, close: { [weak self] in
       self?.close()
@@ -270,10 +272,10 @@ package final class BrewCommandObservationRuntime: @unchecked Sendable {
       reportRuntimeSurfaceDecline(initialStatus)
     }
     await withTaskGroup(of: Void.self) { group in
-      group.addTask { [receivers, recorder, sleep] in
-        while !Task.isCancelled {
+      group.addTask { [receivers, recorder] in
+        for await _ in receivers.activity.stream {
+          guard !Task.isCancelled else { return }
           await receivers.drainAndRecord(maximumDatagrams: 64, recorder: recorder)
-          try? await sleep(.seconds(1))
         }
       }
       group.addTask { [receivers, recorder, report, sleep, statusProvider, reportRuntimeSurfaceDecline] in
@@ -323,6 +325,8 @@ actor BrewCommandObservationReceiverState {
   private let makeReceiver: BrewCommandObservationRuntime.ReceiverFactory
   private var receiver: BrewCommandObservationReceiver?
   private var purgeRequired = false
+  nonisolated let activity = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+  private var watch: ObservationReadWatch?
 
   init(makeReceiver: @escaping BrewCommandObservationRuntime.ReceiverFactory) {
     self.makeReceiver = makeReceiver
@@ -332,8 +336,20 @@ actor BrewCommandObservationReceiverState {
 
   func bindIfNeeded() -> Bool {
     guard !purgeRequired else { return false }
-    if receiver == nil { receiver = makeReceiver() }
-    return receiver != nil
+    if receiver != nil { return true }
+    guard let candidate = makeReceiver() else { return false }
+    if let descriptor = candidate.readDescriptor {
+      guard let watch = ObservationReadWatch(descriptor, activity.continuation) else {
+        candidate.close()
+        return false
+      }
+      self.watch = watch
+    } else {
+      // An in-memory receiver has its batch ready at construction.
+      activity.continuation.yield()
+    }
+    receiver = candidate
+    return true
   }
 
   func drainAndRecord(maximumDatagrams: Int, recorder: BrewCommandTelemetryRecorder) {
@@ -368,7 +384,36 @@ actor BrewCommandObservationReceiverState {
   }
 
   func close() {
+    watch?.cancel()
+    watch = nil
     receiver?.close()
     receiver = nil
   }
+}
+
+/// Dispatch owns a duplicate until cancellation completes. The receiver can
+/// close and rebind its original socket immediately, including during a drain.
+private final class ObservationReadWatch: @unchecked Sendable {
+  private let source: DispatchSourceRead
+
+  init?(_ descriptor: Int32, _ activity: AsyncStream<Void>.Continuation) {
+    let watched = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+    guard watched >= 0 else { return nil }
+    let queue = DispatchQueue.global(qos: .utility)
+    source = DispatchSource.makeReadSource(fileDescriptor: watched, queue: queue)
+    source.setCancelHandler { Darwin.close(watched) }
+    source.setEventHandler { [weak self] in
+      guard let self else { return }
+      // Preserve the existing one-batch-per-second limit under sustained
+      // traffic. A quiet socket has no outstanding timer after rearming.
+      source.suspend()
+      activity.yield()
+      queue.asyncAfter(deadline: .now() + 1) { [self] in source.resume() }
+    }
+    source.activate()
+  }
+
+  func cancel() { source.cancel() }
+
+  deinit { source.cancel() }
 }

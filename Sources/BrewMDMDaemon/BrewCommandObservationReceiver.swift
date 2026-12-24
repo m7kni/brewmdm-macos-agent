@@ -2,13 +2,16 @@ import BrewMDMReportingTransport
 import Foundation
 
 package final class BrewCommandObservationReceiver: @unchecked Sendable {
+  let readDescriptor: Int32?
   private let receive: (UnsafeMutableRawBufferPointer) -> Int
   private let closeSocket: @Sendable () -> Void
 
   package init(
+    readDescriptor: Int32? = nil,
     receive: @escaping (UnsafeMutableRawBufferPointer) -> Int,
     close: @escaping @Sendable () -> Void = {}
   ) {
+    self.readDescriptor = readDescriptor
     self.receive = receive
     closeSocket = close
   }
