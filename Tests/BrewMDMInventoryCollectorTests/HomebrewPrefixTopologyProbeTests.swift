@@ -173,3 +173,18 @@ func prefixTopologyDenied() throws {
     defer { chmod(path, 0o755) }
     #expect(fixture.collect().optHomebrew == .undetermined)
 }
+
+@Test("each collection sees a later install, a move out of the prefix and a new Intel install")
+func prefixTopologyAcrossInstalls() throws {
+    let fixture = try PrefixFixture()
+    #expect(fixture.collect() == .init(optHomebrew: .absent, usrLocal: .absent))
+    try fixture.native()
+    #expect(fixture.collect().optHomebrew == .present)
+    try FileManager.default.moveItem(
+        at: fixture.root.appendingPathComponent("opt/homebrew"),
+        to: fixture.root.appendingPathComponent("elsewhere")
+    )
+    #expect(fixture.collect() == .init(optHomebrew: .absent, usrLocal: .absent))
+    try fixture.intel()
+    #expect(fixture.collect() == .init(optHomebrew: .absent, usrLocal: .present))
+}

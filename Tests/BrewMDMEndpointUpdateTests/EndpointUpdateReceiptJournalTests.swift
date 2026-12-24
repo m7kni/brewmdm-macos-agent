@@ -12,6 +12,19 @@ private let applyFailureV1 = EndpointUpdateFailureV1(stage: .apply, cause: .inst
 
 @Suite("endpoint update receipt journal")
 struct EndpointUpdateReceiptJournalTests {
+  @Test("Failed receipt publication releases the unpublished file and permits a retry")
+  func publicationFailure() throws {
+    let fixture = try ReceiptFixture()
+    let store = fixture.store()
+    let receipt = EndpointUpdateReceiptState.stagePending(manifestID: "00000000-0000-4000-8000-000000000001")
+    try FileManager.default.createDirectory(at: fixture.recordURL, withIntermediateDirectories: false)
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) { try store.write(receipt) }
+    #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
+    try FileManager.default.removeItem(at: fixture.recordURL)
+    try store.write(receipt)
+    #expect(try store.read() == receipt)
+  }
+
   @Test("manifest identifiers use the durable canonical UUID rule")
   func canonicalManifestIdentifiers() {
     #expect(EndpointUpdateManifestID.isCanonical("00000000-0000-4000-8000-000000000001"))

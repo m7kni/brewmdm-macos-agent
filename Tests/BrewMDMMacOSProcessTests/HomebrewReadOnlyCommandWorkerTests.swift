@@ -1,11 +1,41 @@
 import BrewMDMProtocol
+import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMMacOSProcess
 
 @Suite("read-only command journal worker")
 struct HomebrewReadOnlyCommandWorkerTests {
+    @Test("a delayed write error at close stops publication and never closes the descriptor again")
+    func failedClose() async throws {
+        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let closes = Mutex(0)
+        let journal = DarwinHomebrewReadOnlyCommandJournal(testDirectory: directory.path, closeWriter: { descriptor in
+            let first = closes.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if first { _ = Darwin.close(descriptor) }
+            errno = ENOSPC
+            return -1
+        })
+        let worker = HomebrewReadOnlyCommandWorker(
+            journal: journal,
+            client: HomebrewRemoteOperationClient(ports: commandPorts(), now: { 1 }, wait: { _ in }),
+            executor: FixedCommandExecutor(), now: { 1 }
+        )
+        let offer = try commandOffer(subcommand: "doctor", mutating: false, target: nil)
+        let delivered = await worker.run(offer)
+        #expect(!delivered)
+        #expect(closes.withLock { $0 } == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
     @Test("a persisted output receipt is replayed into the exact command result")
     func durableResultIsReplayed() async throws {
         let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
