@@ -1,12 +1,11 @@
 import BrewMDMDeviceIdentity
-@testable import BrewMDMEndpointLogStreaming
+import BrewMDMEndpointLogStreaming
 import BrewMDMLogging
 import BrewMDMProtocol
 import CryptoKit
 import Darwin
 import Dispatch
 import Foundation
-import OSLog
 import Testing
 
 @Test("containment admission stays bounded and preserves overflow cardinality")
@@ -153,7 +152,10 @@ func containmentRetryExhaustionAttemptsStructuredMarker() async {
 
 @Test("real shared-store lock contention retries without losing records or overflow")
 func containmentRealLockContentionIsRetried() async throws {
-    let (outbox, recorder, location) = try await persistentRecorder()
+    let fixture = try await ContainmentRecorderFixture()
+    let outbox = fixture.outbox
+    let recorder = fixture.recorder
+    let location = fixture.location
     let lock = location.deletingLastPathComponent().appendingPathComponent(".outbox.json.lock")
     let descriptor = open(lock.path, O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
     guard descriptor >= 0 else { throw POSIXError(.EIO) }
@@ -191,7 +193,9 @@ func containmentRealLockContentionIsRetried() async throws {
 
 @Test("constructor-time shared-store lock contention retries the production recorder factory")
 func containmentConstructorLockContentionIsRetried() async throws {
-    let (outbox, _, location) = try await persistentRecorder()
+    let fixture = try await ContainmentRecorderFixture()
+    let outbox = fixture.outbox
+    let location = fixture.location
     let lock = location.deletingLastPathComponent().appendingPathComponent(".outbox.json.lock")
     let descriptor = open(lock.path, O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
     guard descriptor >= 0 else { throw POSIXError(.EIO) }
@@ -294,7 +298,9 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
 
 @Test("exhausted marker admission makes a best-effort structured marker attempt")
 func containmentPermanentLockContentionAttemptsFallbackMarker() async throws {
-    let (_, recorder, location) = try await persistentRecorder()
+    let fixture = try await ContainmentRecorderFixture()
+    let recorder = fixture.recorder
+    let location = fixture.location
     let lock = location.deletingLastPathComponent().appendingPathComponent(".outbox.json.lock")
     let descriptor = open(lock.path, O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
     guard descriptor >= 0 else { throw POSIXError(.EIO) }
@@ -320,44 +326,6 @@ func containmentPermanentLockContentionAttemptsFallbackMarker() async throws {
     #expect(marker.recordCount == 2)
     #expect(marker.firstObservedAtUnixNanoseconds == 88)
     #expect(marker.lastObservedAtUnixNanoseconds == 88)
-}
-
-@Test("only confirmed inactive streaming is diagnostic rather than a loss error")
-func containmentMarkerSeverity() {
-    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "stream-inactive") == .debug)
-    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "unconfirmed") == .error)
-    #expect(ContainmentEndpointLogBuffer.markerLevel(reason: "buffer-discard") == .error)
-}
-
-@Test("an enabled containment stream commits both observation windows before exit")
-func containmentTerminalSurvivesExit() async throws {
-    let (outbox, _, location) = try await persistentRecorder()
-    defer { try? FileManager.default.removeItem(at: location.deletingLastPathComponent()) }
-    let observations = LockedContainmentClock([1, 250_000_002])
-    let fallback = CapturingFallbackLossMarker()
-    let buffer = ContainmentEndpointLogBuffer(
-        base: BrewMDMDiscardingEndpointLogger(),
-        recorder: nil,
-        recorderFactory: {
-            try EndpointLogStreamOutbox.makeRecorder(
-                location: location, now: { 2 }, unixNanoseconds: { 250_000_002 }
-            )
-        },
-        retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(5), attemptTimeout: .seconds(1)),
-        unixNanoseconds: { observations.next() },
-        fallbackLossMarker: { fallback.record($0) }
-    )
-    buffer.record(.init(component: .containment, event: .containmentStarted))
-    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .failed))
-    await buffer.flush()
-
-    #expect(fallback.markers.isEmpty)
-    #expect(try await outbox.containmentDiscardMarkers().isEmpty)
-    let reopened = try EndpointLogStreamOutbox(location: location, signingKey: ContainmentTestKey())
-    let batch = try #require(await reopened.pendingBatch(now: 2))
-    #expect(batch.firstSequence == 1)
-    #expect(batch.lastSequence == 2)
-    #expect(batch.lossIntervals.isEmpty)
 }
 
 @Test("inactive containment streaming checks policy once per observation window")
@@ -1076,65 +1044,6 @@ private actor SlowTransactionRecorder: EndpointLogStreamRecording {
     func record(_ source: BrewMDMEndpointLogRecord) throws {}
     func recordLoss(_ source: BrewMDMEndpointLogRecord) throws {}
     func recordLoss(_ source: BrewMDMEndpointLogRecord, count: UInt64) throws {}
-}
-
-private func persistentRecorder() async throws -> (
-    EndpointLogStreamOutbox,
-    any EndpointLogStreamRecording,
-    URL
-) {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-        at: directory,
-        withIntermediateDirectories: false,
-        attributes: [.posixPermissions: S_IRWXU]
-    )
-    let location = directory.appendingPathComponent("outbox.json")
-    let outbox = try EndpointLogStreamOutbox(location: location, signingKey: ContainmentTestKey())
-    try await outbox.apply(
-        configuration: .init(
-            state: .enabled,
-            issuedAt: 1,
-            expiresAt: 1_000,
-            retentionClass: .diagnostic
-        ),
-        now: 1
-    )
-    return (outbox, await outbox.makeRecorder(now: { 1 }, unixNanoseconds: { 1 }), location)
-}
-
-private final class ContainmentTestKey: DeviceIdentitySigningKey, @unchecked Sendable {
-    let backing: DeviceIdentityKeyBacking = .systemKeychainRootHelper
-    private let key = P256.Signing.PrivateKey()
-    func publicKeyX963() async throws -> Data { key.publicKey.x963Representation }
-    func sign(_ message: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
-        try key.signature(for: message).rawRepresentation
-    }
-}
-
-private final class CapturingFallbackLossMarker: @unchecked Sendable {
-    private let lock = NSLock()
-    private var captured: [ContainmentEndpointLogDiscardMarker] = []
-
-    var markers: [ContainmentEndpointLogDiscardMarker] { lock.withLock { captured } }
-
-    func record(_ marker: ContainmentEndpointLogDiscardMarker) {
-        lock.withLock { captured.append(marker) }
-    }
-}
-
-private final class LockedContainmentClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [UInt64]
-
-    init(_ values: [UInt64]) { self.values = values }
-
-    func next() -> UInt64 {
-        lock.withLock {
-            precondition(!values.isEmpty)
-            return values.removeFirst()
-        }
-    }
 }
 
 private final class FailingContainmentCommitBoundary: @unchecked Sendable {
