@@ -7,7 +7,10 @@ import Testing
 
 @Test("a launchd query that spends the stop budget cannot dispatch a late bootout")
 func reloadAfterQueryTimeout() throws {
-    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    // Foundation leaves /var in the path, which is a symbolic link the runner refuses.
+    let temporary = try #require(Darwin.realpath(NSTemporaryDirectory(), nil))
+    defer { free(temporary) }
+    let root = URL(filePath: String(cString: temporary)).appending(path: UUID().uuidString)
     let owner = ScriptRunnerOwner(userID: geteuid(), groupID: getegid())
     let directory = try ScriptRunnerDirectory.opened(path: root.path, owner: owner, mode: 0o700)
     defer { try? FileManager.default.removeItem(at: root) }
