@@ -123,6 +123,9 @@ enum BrewMDMFirstRunCopy {
   static let readOnlyCommands =
     "It reads your Homebrew inventory with four fixed read-only commands: what is installed, details of the formulae your policy lists, what is outdated, and your Homebrew version. It does not read your files, your browsing or your keystrokes."
 
+  static let notificationExplanation =
+    "Three things, and nothing else: your enrollment was approved, a software request was answered, or this Mac’s compliance changed. macOS will ask you to confirm."
+
   static let rotation =
     "A new code is issued when this one expires. Anything you shared before then stops working."
   static let menuBarHandoff =
@@ -241,9 +244,7 @@ struct BrewMDMFirstRunView: View {
         .accessibilityHidden(true)
       Text("Let BrewMDM tell you when something changes")
         .font(.title2.weight(.semibold))
-      Text(
-        "Three things, and nothing else: your enrollment was approved, a software request was answered, or this Mac’s compliance changed. macOS will ask you to confirm."
-      )
+      Text(BrewMDMFirstRunCopy.notificationExplanation)
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       GroupBox {

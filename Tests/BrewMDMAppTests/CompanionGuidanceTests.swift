@@ -7,6 +7,22 @@ import Testing
 
 @Suite("Companion guidance")
 struct CompanionGuidanceTests {
+  @Test("The permission prompt describes each notification category")
+  func notificationScope() {
+    for category in BrewMDMNotificationCategory.allCases {
+      let topics = switch category {
+      case .status: ["enrollment", "compliance"]
+      case .operations: ["software changes", "upgrade reminders"]
+      case .requests: ["software requests"]
+      case .updates: ["agent updates"]
+      case .administratorMessages: ["administrator messages"]
+      }
+      for topic in topics {
+        #expect(BrewMDMFirstRunCopy.notificationExplanation.lowercased().contains(topic))
+      }
+    }
+  }
+
   @Test("The approval code expires at the boundary even without a new daemon reply")
   func approvalExpiry() {
     let expiry: UInt64 = 1_800_000_000
