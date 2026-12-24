@@ -321,6 +321,42 @@ func containmentPermanentLockContentionAttemptsFallbackMarker() async throws {
     #expect(marker.lastObservedAtUnixNanoseconds == 88)
 }
 
+@Test("inactive containment streaming checks policy once per observation window")
+func containmentInactiveStreamDoesNotRetry() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+        at: directory,
+        withIntermediateDirectories: false,
+        attributes: [.posixPermissions: S_IRWXU]
+    )
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let attempts = LockedContainmentClock([1, 2, 3, 4, 5, 6, 7])
+    let observations = LockedContainmentClock([1, 250_000_002])
+    let fallback = CapturingFallbackLossMarker()
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: try EndpointLogStreamOutbox.makeRecorder(
+            location: directory.appendingPathComponent("outbox.json"),
+            now: { attempts.next() },
+            unixNanoseconds: { 44 }
+        ),
+        retryPolicy: .testing(
+            maximumAttempts: 3,
+            wallClockBudget: .seconds(5),
+            attemptTimeout: .seconds(1)
+        ),
+        unixNanoseconds: { observations.next() },
+        fallbackLossMarker: { fallback.record($0) }
+    )
+    buffer.record(containmentRecord("start"))
+    buffer.record(containmentRecord("finish"))
+
+    await buffer.flush()
+
+    #expect(fallback.markers.map(\.recordCount) == [1, 1])
+    #expect(attempts.next() == 3)
+}
+
 @Test("inactive endpoint streaming emits the independent local structured marker")
 func containmentInactiveConfigurationUsesFallbackMarker() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
