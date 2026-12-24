@@ -29,9 +29,12 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
     self.synchronizeDirectory = synchronizeDirectory
   }
 
-  package func replace(_ value: RuntimeSurfaceStatusV1) throws {
+  package func replace(_ value: RuntimeSurfaceStatusV1, ifCurrent prior: RuntimeSurfaceStatusV1?) throws -> Bool {
     let data = try encoded(value)
-    try withLock { directoryDescriptor in
+    return try withLock { directoryDescriptor in
+      // A failed sync after rename can leave our own candidate visible.
+      let current = try current(in: directoryDescriptor)
+      guard current == prior || current == value else { return false }
       _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
       let descriptor = openat(
         directoryDescriptor,
@@ -75,38 +78,31 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
       guard synchronizeDirectory(directoryDescriptor) == 0 else {
         throw RuntimeSurfaceStatusReporterError.unavailable
       }
+      return true
     }
   }
 
   package func current() throws -> RuntimeSurfaceStatusV1? {
-    try withLock { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.recordName,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-      )
-      guard descriptor >= 0 else {
-        if errno == ENOENT { return nil }
-        throw RuntimeSurfaceStatusReporterError.unavailable
-      }
-      defer { _ = close(descriptor) }
-      return try read(from: descriptor)
+    try withLock { try current(in: $0) }
+  }
+
+  private func current(in directoryDescriptor: Int32) throws -> RuntimeSurfaceStatusV1? {
+    let descriptor = openat(
+      directoryDescriptor,
+      Self.recordName,
+      O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+    )
+    guard descriptor >= 0 else {
+      if errno == ENOENT { return nil }
+      throw RuntimeSurfaceStatusReporterError.unavailable
     }
+    defer { _ = close(descriptor) }
+    return try read(from: descriptor)
   }
 
   package func clear(ifCurrent value: RuntimeSurfaceStatusV1) throws {
     try withLock { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.recordName,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-      )
-      guard descriptor >= 0 else {
-        if errno == ENOENT { return }
-        throw RuntimeSurfaceStatusReporterError.unavailable
-      }
-      defer { _ = close(descriptor) }
-      guard try read(from: descriptor) == value else { return }
+      guard try current(in: directoryDescriptor) == value else { return }
       guard unlinkat(directoryDescriptor, Self.recordName, 0) == 0 else {
         throw RuntimeSurfaceStatusReporterError.unavailable
       }

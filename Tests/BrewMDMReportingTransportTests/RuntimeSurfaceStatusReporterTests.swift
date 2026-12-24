@@ -103,12 +103,47 @@ struct RuntimeSurfaceStatusReporterTests {
     #expect(await journal.current() == nil)
   }
 
+  @Test("a later clock correction wakes the rejected report without another request during the wait")
+  func delayedCorrection() async {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(
+      journal: journal, outcome: .response(200), firstOutcome: .response(400))
+    let clock = RuntimeSurfaceStatusTestClock([172_801_000, 172_801_000, 1_000])
+    let reporter = RuntimeSurfaceStatusReporter(
+      sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
+      journal: journal, now: clock.now, pause: { #expect(await transport.attempts.count == 1) })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+    #expect(await transport.attempts.map(\.reportedAtUnixMilliseconds) == [172_801_000, 1_000])
+    #expect(await journal.current() == nil)
+  }
+
+  @Test("a report replaced during clock recovery is left to its new writer")
+  func replacementDuringCorrection() async throws {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(journal: journal, outcome: .response(400))
+    let ready = RuntimeSurfaceStatusV1(state: .surfacesReady, reportedAtUnixMilliseconds: 172_801_000)
+    let newer = RuntimeSurfaceStatusV1(state: .startupRetrying, reportedAtUnixMilliseconds: 172_801_001)
+    let reporter = RuntimeSurfaceStatusReporter(
+      sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
+      journal: journal, now: { 172_801_000 }, pause: {
+        let stored = await journal.replace(newer, ifCurrent: ready)
+        try #require(stored)
+      })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+    #expect(await transport.attempts == [ready])
+    #expect(await journal.current() == newer)
+  }
+
   @Test("ready recovers after a failed journal sync without another daemon start")
   func readyAfterStorageRecovery() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
+    try #require(chown(directory.path, geteuid(), getegid()) == 0)
+    let pauses = Mutex(0)
     let failOnce = Mutex(true)
     let journal = DarwinRuntimeSurfaceStatusJournal(
       directory: directory.resolvingSymlinksInPath().path,
@@ -121,10 +156,19 @@ struct RuntimeSurfaceStatusReporterTests {
         return fsync(fd)
       })
     let transport = RuntimeSurfaceStatusTestTransport(journal: journal, outcome: .response(200))
-    let reporter = makeReporter(journal: journal, transport: transport, now: { 1_000 })
+    let reporter = RuntimeSurfaceStatusReporter(
+      sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
+      journal: journal, now: { 1_000 }, pause: {
+        let count = pauses.withLock { value in
+          value += 1
+          return value
+        }
+        try #require(count == 1)
+      })
 
     await reporter.recordAndDeliver(.surfacesReady)
 
+    #expect(pauses.withLock { $0 } == 1)
     #expect(await transport.attempts.map(\.state) == [.surfacesReady])
     #expect(await transport.observedPersistedRecord())
     #expect(try await journal.current() == nil)
@@ -206,7 +250,10 @@ struct RuntimeSurfaceStatusReporterTests {
 private actor UnreadableRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
   private(set) var didReplace = false
 
-  func replace(_: RuntimeSurfaceStatusV1) { didReplace = true }
+  func replace(_: RuntimeSurfaceStatusV1, ifCurrent _: RuntimeSurfaceStatusV1?) -> Bool {
+    didReplace = true
+    return true
+  }
   func current() throws -> RuntimeSurfaceStatusV1? { throw RuntimeSurfaceStatusReporterError.unavailable }
   func clear(ifCurrent _: RuntimeSurfaceStatusV1) {}
 }
@@ -264,7 +311,7 @@ private actor RuntimeSurfaceStatusTestTransport: AgentHTTPTransport {
     let delivered = try RuntimeSurfaceStatusProtocolV1.decode(body)
     sawPersistedRecord = try await journal.current() == delivered
     if let replacementBeforeResponse {
-      try await journal.replace(replacementBeforeResponse)
+      #expect(try await journal.replace(replacementBeforeResponse, ifCurrent: delivered))
     }
     attempts.append(delivered)
     let answer = attempts.count == 1 ? (firstOutcome ?? outcome) : outcome
