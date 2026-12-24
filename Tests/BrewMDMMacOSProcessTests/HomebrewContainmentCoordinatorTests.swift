@@ -2123,6 +2123,23 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(stagingHit.value)
     }
 
+    @Test("greedy cask observer accepts a physical temporary path but refuses a symlink prefix")
+    func greedyCaskArtifactObserverPreservesPhysicalPaths() throws {
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let target = reference(.cask, "homebrew/cask/latest")
+        let physical = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        guard case .available = physical.observe(target: target) else {
+            Issue.record("the physical prefix and absolute staging link must agree")
+            return
+        }
+
+        let alias = fixture.root.appendingPathComponent("alias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.root)
+        let indirect = DarwinHomebrewGreedyCaskArtifactObserver(prefix: alias)
+        #expect(indirect.observe(target: target) == .unavailable)
+    }
+
     @Test("greedy cask observer requires a canonical absolute staging link")
     func greedyCaskArtifactObserverRequiresCanonicalAbsoluteStagingLink() throws {
         let target = reference(.cask, "homebrew/cask/latest")
@@ -4426,8 +4443,12 @@ private final class GreedyCaskFilesystemFixture: @unchecked Sendable {
     let executable: URL
 
     init(cask: String) throws {
-        root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-            .appendingPathComponent(".build/brewmdm-greedy-cask-\(UUID().uuidString)", isDirectory: true)
+        // Exercise the physical spelling even when the checkout is outside /private.
+        root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            .appendingPathComponent("brewmdm-greedy-cask-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
         let caskroom = root.appendingPathComponent("Caskroom/\(cask)", isDirectory: true)
         let metadata = caskroom.appendingPathComponent(".metadata", isDirectory: true)
         appBundle = root.appendingPathComponent("Applications/Example.app", isDirectory: true)
