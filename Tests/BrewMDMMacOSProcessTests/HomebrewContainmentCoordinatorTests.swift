@@ -2140,6 +2140,37 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(indirect.observe(target: target) == .unavailable)
     }
 
+    @Test("greedy cask paths must identify the actual bundle on this volume", arguments: ["k", "\u{212A}"])
+    func greedyCaskArtifactObserverChecksAlternateSpellings(spelling: String) throws {
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        let target = reference(.cask, "homebrew/cask/latest")
+        let original = fixture.appBundle.path
+        let alternate = original.replacingOccurrences(of: "-K-", with: "-\(spelling)-")
+        try #require(!alternate.utf8.elementsEqual(original.utf8))
+        var expected = stat()
+        var actual = stat()
+        try #require(lstat(original, &expected) == 0)
+        let sameBundle = lstat(alternate, &actual) == 0
+            && actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino
+        let control = observer.observe(target: target)
+        try #require(control != .unavailable)
+        let wanted: HomebrewGreedyCaskArtifactObservation = sameBundle ? control : .unavailable
+
+        try fixture.replaceStagingLink(with: alternate)
+        #expect(observer.observe(target: target) == wanted)
+        try fixture.replaceStagingLink(with: original)
+        try fixture.writeReceiptWithWrapper(["example", ["executable": alternate + "/Contents/MacOS/example"]])
+        #expect(observer.observe(target: target) == wanted)
+
+        try fixture.writeReceiptWithWrapper(["example", ["executable": fixture.executable.path]])
+        let alias = fixture.root.appendingPathComponent("alias.app", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.appBundle)
+        try fixture.replaceStagingLink(with: alias.path)
+        #expect(observer.observe(target: target) == .unavailable)
+    }
+
     @Test("greedy cask observer requires a canonical absolute staging link")
     func greedyCaskArtifactObserverRequiresCanonicalAbsoluteStagingLink() throws {
         let target = reference(.cask, "homebrew/cask/latest")
@@ -4445,7 +4476,7 @@ private final class GreedyCaskFilesystemFixture: @unchecked Sendable {
     init(cask: String) throws {
         // Exercise the physical spelling even when the checkout is outside /private.
         root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
-            .appendingPathComponent("brewmdm-greedy-cask-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("brewmdm-greedy-cask-K-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
