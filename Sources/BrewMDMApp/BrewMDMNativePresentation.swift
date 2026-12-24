@@ -196,7 +196,7 @@ enum BrewMDMNativePresentation {
           ? "Waiting for approval"
           : "Waiting for an administrator to approve this Mac",
         detail: surface == .popover
-          ? "Give this code to whoever administers your Macs. They approve it in the BrewMDM console — it cannot be approved on this Mac."
+          ? "Your administrator approves this Mac in the BrewMDM console. Send them a current code."
           : "Until then BrewMDM does nothing: no policy, no installs, no removals.",
         tone: .warning
       )
@@ -221,7 +221,7 @@ enum BrewMDMNativePresentation {
         symbol: "checkmark.shield",
         title: "This Mac is enrolled",
         detail: enrollmentProvenancePrefix(snapshot)
-          + "Compliant with every policy that applies to it.",
+          + "This Mac met policy at its last check.",
         tone: .accent
       )
     case .notConverging(let reason):
@@ -237,12 +237,16 @@ enum BrewMDMNativePresentation {
       return BrewMDMStatusHeroPresentation(
         symbol: "exclamationmark.shield",
         title: "Status is unavailable",
-        detail: surface == .popover
-          ? "BrewMDM cannot reach the local service. Policy already on this Mac is still enforced."
-          : "BrewMDM cannot reach the local service on this Mac, so it cannot tell you the current state. Policy already on this Mac is still enforced.",
+        detail: "BrewMDM cannot reach the local service. Try again. If this continues, contact your administrator.",
         tone: .neutral
       )
     }
+  }
+
+  static func checkInText(_ timestamp: UInt64, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+    var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+    style.timeZone = timeZone
+    return Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(style)
   }
 
   private static func enrollmentProvenancePrefix(

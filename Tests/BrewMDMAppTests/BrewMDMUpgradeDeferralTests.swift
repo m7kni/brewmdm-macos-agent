@@ -73,7 +73,7 @@ struct BrewMDMUpgradeDeferralTests {
     )
     #expect(stage4.count == 1)
     #expect(stage4[0].urgency == .timeSensitive)
-    #expect(stage4[0].title == "Upgrade due in 15 minutes")
+    #expect(stage4[0].title == "Upgrade due within 15 minutes")
 
     // Deadline forced -> deadlineReached time-sensitive notification.
     let forced = try makeDeferral(
@@ -90,7 +90,7 @@ struct BrewMDMUpgradeDeferralTests {
     )
     #expect(stage5.count == 1)
     #expect(stage5[0].urgency == .timeSensitive)
-    #expect(stage5[0].title == "Upgrade applying after deadline")
+    #expect(stage5[0].title == "Upgrade deadline reached")
 
     // Post-deadline start confirmation -> deadlineStarted time-sensitive notification.
     let applied = try makeDeferral(
@@ -183,7 +183,7 @@ struct BrewMDMUpgradeDeferralTests {
     #expect(delivered[0].urgency == .standard)
     #expect(delivered[0].title == "Upgrade due within 24 hours")
     #expect(delivered[1].urgency == .timeSensitive)
-    #expect(delivered[1].title == "Upgrade applying after deadline")
+    #expect(delivered[1].title == "Upgrade deadline reached")
   }
 
   @Test("entering grace after quiet hours delivers one notice without suppressing later deadline escalation")
@@ -246,7 +246,7 @@ struct BrewMDMUpgradeDeferralTests {
     await model.refresh()
     let delivered = await recorder.delivered
     try #require(delivered.count == 3)
-    #expect(delivered[2].title == "Upgrade due in 15 minutes")
+    #expect(delivered[2].title == "Upgrade due within 15 minutes")
     #expect(delivered.filter { $0.body.contains("notice period") } == [notice])
   }
 

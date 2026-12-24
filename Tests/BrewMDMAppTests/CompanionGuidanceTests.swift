@@ -12,6 +12,12 @@ struct CompanionGuidanceTests {
     let expiry: UInt64 = 1_800_000_000
     let now = Date(timeIntervalSince1970: TimeInterval(expiry))
     let code = "01HJKMNP"
+    let presentation = BrewMDMEnrollmentPresentation(
+      locatorCode: code, verificationURI: "https://example.org/", expiresAt: expiry, locatorRotated: false
+    )
+    #expect(presentation.currentCode(at: now.addingTimeInterval(-1)) == code)
+    #expect(presentation.currentCode(at: now) == nil)
+    #expect(presentation.currentCode(at: now.addingTimeInterval(1)) == nil)
     #expect(BrewMDMEnrollmentAccessibility.label(
       code: code, expiresAt: expiry, now: now.addingTimeInterval(-1)
     ).contains(BrewMDMEnrollmentAccessibility.spelledOut(code)))
@@ -34,6 +40,19 @@ struct CompanionGuidanceTests {
     }
   }
 
+  @Test("Check-ins include the local date on both sides of midnight")
+  func localCheckIn() throws {
+    let midnight: UInt64 = 1_704_067_200
+    for offset in [-8, 9] {
+      let zone = try #require(TimeZone(secondsFromGMT: offset * 3_600))
+      var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+      style.timeZone = zone
+      let stamp = BrewMDMNativePresentation.checkInText(midnight, timeZone: zone)
+      #expect(stamp == Date(timeIntervalSince1970: TimeInterval(midnight)).formatted(style))
+      #expect(stamp != BrewMDMNativePresentation.checkInText(midnight - 86_400, timeZone: zone))
+    }
+  }
+
   @Test("Upgrade reminders distinguish quiet hours, an unknown app state and a running app")
   func upgradeGuidance() throws {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -43,6 +62,7 @@ struct CompanionGuidanceTests {
         targetVersion: "2.1.0", state: state, deadlineDisposition: .notReached,
         deadlineAt: 1_800_000_000 + seconds,
         observedBlockingProcessCount: state == .deferredBlockingProcess ? 1 : nil,
+        notificationGraceEndsAt: state == .notificationGrace ? 1_800_000_000 : nil,
         observedAt: 1_799_999_900
       )
       var tracker = BrewMDMUpgradeDeferralNotificationTracker()

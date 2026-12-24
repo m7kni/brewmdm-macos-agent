@@ -207,10 +207,14 @@ enum BrewMDMNotificationTransition {
             case .uninstall: "Removal"
             case .tapAdd: "Tap addition"
             }
+            let outcome = BrewMDMNativePresentation.operationState(operation).title
+            let succeeded = operation.state == .succeeded
             notifications.append(BrewMDMCompanionNotification(
                 category: .operations,
-                title: "\(action) \(operation.state == .succeeded ? "completed" : "finished")",
-                body: "\(operation.targetIdentity): \(BrewMDMNativePresentation.operationState(operation).title)."
+                title: "\(action) \(succeeded ? "completed" : outcome.lowercased())",
+                body: succeeded
+                    ? "\(operation.targetIdentity): \(outcome)."
+                    : "Check Activity in BrewMDM for details. \(operation.targetIdentity)"
             ))
         }
         return notifications
