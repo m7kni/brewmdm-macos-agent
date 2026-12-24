@@ -43,7 +43,7 @@ expect_failure() {
 mutate daemon-loses-settings 's/(\n            \],\n            swiftSettings: variantSwiftSettings\n        \),\n        \.executableTarget\(\n            name: "BrewMDMDaemonExecutable")/\n            ]\n        ),\n        .executableTarget(\n            name: "BrewMDMDaemonExecutable"/'
 expect_failure daemon-loses-settings "$temporary_root/Package.swift"
 
-mutate endpoint-update-loses-settings 's/name: "BrewMDMEndpointUpdate",\n            dependencies: endpointUpdateDependencies,\n            swiftSettings: variantSwiftSettings/name: "BrewMDMEndpointUpdate",\n            dependencies: endpointUpdateDependencies/'
+mutate endpoint-update-loses-settings 's/(name: "BrewMDMEndpointUpdate",\n            dependencies: [^\n]+),\n            swiftSettings: variantSwiftSettings/$1/'
 expect_failure endpoint-update-loses-settings "$temporary_root/Package.swift"
 
 mutate variant-marker-loses-settings 's/name: "BrewMDMBuildVariantMarker",\n            cSettings: variantCSettings/name: "BrewMDMBuildVariantMarker"/'
