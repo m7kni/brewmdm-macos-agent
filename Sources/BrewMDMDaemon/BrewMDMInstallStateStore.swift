@@ -28,7 +28,7 @@ package struct BrewMDMInstallState: Equatable, Sendable {
               lhs.ownership.entries.count == rhs.ownership.entries.count
         else { return false }
         return zip(lhs.ownership.entries, rhs.ownership.entries).allSatisfy { left, right in
-            left.path == right.path
+            left.path.utf8.elementsEqual(right.path.utf8)
                 && left.kind == right.kind
                 && left.ownerID == right.ownerID
                 && left.groupID == right.groupID
@@ -37,11 +37,11 @@ package struct BrewMDMInstallState: Equatable, Sendable {
     }
 
     package func validateFixedPrefixSnapshot() throws {
-        var paths = Set<String>()
+        var paths = Set<Data>()
         var rootCount = 0
         var brewCount = 0
         for entry in ownership.entries {
-            guard paths.insert(entry.path).inserted,
+            guard paths.insert(entry.pathBytes).inserted,
                   entry.ownerID != nil,
                   entry.groupID != nil,
                   entry.stableIdentity != nil,
@@ -347,11 +347,11 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
         var uuid = prefixVolumeUUID.uuid
         withUnsafeBytes(of: &uuid) { data.append(contentsOf: $0) }
         append(UInt32(state.ownership.entries.count), to: &data)
-        var paths = Set<String>()
+        var paths = Set<Data>()
         for entry in state.ownership.entries {
-            guard paths.insert(entry.path).inserted, let uid = entry.ownerID, let gid = entry.groupID,
+            guard paths.insert(entry.pathBytes).inserted, let uid = entry.ownerID, let gid = entry.groupID,
                   let identity = entry.stableIdentity, let kind = kindCode(entry.kind) else { throw BrewMDMInstallStateError.corrupt }
-            let path = Data(entry.path.utf8)
+            let path = entry.pathBytes
             append(kind, to: &data); append(uid, to: &data); append(gid, to: &data)
             append(identity.deviceID, to: &data); append(identity.inode, to: &data); append(UInt32(path.count), to: &data); data.append(path)
         }
@@ -376,11 +376,11 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
             throw BrewMDMInstallStateError.corrupt
         }
         let count = try take(UInt32.self, data, &index)
-        var entries: [HomebrewOwnershipEntry] = []; var paths = Set<String>()
+        var entries: [HomebrewOwnershipEntry] = []; var paths = Set<Data>()
         for _ in 0..<count {
             let kind = try entryKind(take(UInt8.self, data, &index)); let uid = try take(UInt32.self, data, &index); let gid = try take(UInt32.self, data, &index)
             let dev = try take(UInt64.self, data, &index); let inode = try take(UInt64.self, data, &index); let length = try take(UInt32.self, data, &index)
-            guard let path = String(data: try takeData(Int(length), data, &index), encoding: .utf8), paths.insert(path).inserted else { throw BrewMDMInstallStateError.corrupt }
+            guard let path = String(data: try takeData(Int(length), data, &index), encoding: .utf8), paths.insert(Data(path.utf8)).inserted else { throw BrewMDMInstallStateError.corrupt }
             entries.append(.init(path: path, kind: kind, owner: "", group: "", ownerID: uid, groupID: gid, stableIdentity: .init(deviceID: dev, inode: inode)))
         }
         guard index == data.count else { throw BrewMDMInstallStateError.corrupt }

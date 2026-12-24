@@ -1749,15 +1749,15 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
     ) throws -> HomebrewOwnershipSnapshot {
         let originalByPath = try index(original)
         let currentByPath = try index(current)
-        guard let originalRoot = originalByPath[prefix],
-              let currentRoot = currentByPath[prefix],
+        guard let originalRoot = originalByPath[Data(prefix.utf8)],
+              let currentRoot = currentByPath[Data(prefix.utf8)],
               originalRoot.kind == .directory,
               currentRoot.kind == .directory,
               let originalRootIdentity = originalRoot.stableIdentity,
               let currentRootIdentity = currentRoot.stableIdentity,
               recordedPrefixVolumeUUID == currentPrefixVolumeUUID,
               originalRootIdentity.inode == currentRootIdentity.inode,
-              currentByPath[brewExecutable]?.kind == .regularFile,
+              currentByPath[Data(brewExecutable.utf8)]?.kind == .regularFile,
               let fallbackOwnerID = originalRoot.ownerID,
               let fallbackGroupID = originalRoot.groupID
         else {
@@ -1790,7 +1790,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
         for currentEntry in current.entries where currentEntry.kind == .regularFile {
             guard let identity = currentEntry.stableIdentity,
                   sharedInodeOwners[identity] == nil,
-                  let originalEntry = originalByPath[currentEntry.path],
+                  let originalEntry = originalByPath[currentEntry.pathBytes],
                   originalEntry.kind == currentEntry.kind,
                   originalEntry.stableIdentity?.inode == identity.inode
             else {
@@ -1800,7 +1800,7 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
         }
 
         let entries = try current.entries.map { currentEntry in
-            let originalEntry = originalByPath[currentEntry.path]
+            let originalEntry = originalByPath[currentEntry.pathBytes]
             let retainsOriginalIdentity = originalEntry?.kind == currentEntry.kind
                 && originalEntry?.stableIdentity?.inode == currentEntry.stableIdentity?.inode
             let sharedInodeOwner = currentEntry.kind == .regularFile
@@ -1886,18 +1886,18 @@ package enum BrewMDMHomebrewOwnershipRestorationPlan {
 
     private static func index(
         _ snapshot: HomebrewOwnershipSnapshot
-    ) throws -> [String: HomebrewOwnershipEntry] {
+    ) throws -> [Data: HomebrewOwnershipEntry] {
         guard !snapshot.entries.isEmpty else {
             throw BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot
         }
-        var entries: [String: HomebrewOwnershipEntry] = [:]
+        var entries: [Data: HomebrewOwnershipEntry] = [:]
         for entry in snapshot.entries {
             guard isWithinPrefix(entry.path),
                   entry.kind != .other,
                   entry.ownerID != nil,
                   entry.groupID != nil,
                   entry.stableIdentity != nil,
-                  entries.updateValue(entry, forKey: entry.path) == nil
+                  entries.updateValue(entry, forKey: entry.pathBytes) == nil
             else {
                 throw BrewMDMHomebrewOwnershipRestorationPlanError.unsafeSnapshot
             }
@@ -2257,11 +2257,11 @@ package struct BrewMDMInstallLifecycle: Sendable {
 
     private func installationIsConverged(_ snapshot: HomebrewOwnershipSnapshot) -> Bool {
         guard !snapshot.entries.isEmpty else { return false }
-        var paths = Set<String>()
+        var paths = Set<Data>()
         var hasPrefix = false
         var hasBrew = false
         for entry in snapshot.entries {
-            guard paths.insert(entry.path).inserted,
+            guard paths.insert(entry.pathBytes).inserted,
                   entry.path == Self.prefix || entry.path.hasPrefix(Self.prefix + "/"),
                   entry.stableIdentity != nil,
                   entry.owner == Self.serviceAccount,
