@@ -6,12 +6,13 @@ import SwiftUI
 @MainActor
 struct BrewMDMManagedCatalogueView: View {
   @ObservedObject private var model: BrewMDMManagedCatalogueModel
-  @State private var search = ""
+  @Binding private var search: String
   @State private var pending: BrewMDMManagedCatalogueModel.Selection?
   @State private var lookup: Task<Void, Never>?
 
-  init(model: BrewMDMManagedCatalogueModel) {
+  init(model: BrewMDMManagedCatalogueModel, search: Binding<String>) {
     self.model = model
+    _search = search
   }
 
   var body: some View {
@@ -37,7 +38,9 @@ struct BrewMDMManagedCatalogueView: View {
       }
       .listStyle(.inset)
     }
-    .task { await model.browseOnAppearance() }
+    .task {
+      if search.isEmpty { await model.browseOnAppearance() }
+    }
     .onChange(of: search) { _, _ in discardPage() }
     .onDisappear { discardPage() }
     .confirmationDialog(

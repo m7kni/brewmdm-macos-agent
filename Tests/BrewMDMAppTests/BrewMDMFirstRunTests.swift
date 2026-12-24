@@ -22,6 +22,20 @@ struct BrewMDMFirstRunTests {
     #expect(!later.shouldPresent)
   }
 
+  @Test("an update relaunch leaves the first-run window closed and available for a normal launch")
+  func suppressesFirstRunDuringUpdateRelaunch() throws {
+    let suiteName = "BrewMDMFirstRunTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    let originalArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+
+    defaults.setVolatileDomain(["BrewMDMExpectedRelaunchVersion": "1.2.3-wave.10.abcdef0"], forName: UserDefaults.argumentDomain)
+    #expect(!BrewMDMFirstRunLaunchPolicy(defaults: defaults).shouldPresent)
+
+    defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+    defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)
+    #expect(BrewMDMFirstRunLaunchPolicy(defaults: defaults).shouldPresent)
+  }
+
   @Test("the explanatory steps do not skip when the daemon status changes")
   @MainActor
   func keepsStaticStepsStatic() throws {

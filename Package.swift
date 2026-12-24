@@ -143,9 +143,10 @@ let package = Package(
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
         ),
+        .target(name: "BrewMDMReleaseVersion"),
         .target(
             name: "BrewMDMEndpointUpdate",
-            dependencies: endpointUpdateDependencies,
+            dependencies: ["BrewMDMReleaseVersion"] + endpointUpdateDependencies,
             swiftSettings: variantSwiftSettings
         ),
         .executableTarget(
@@ -410,6 +411,7 @@ let package = Package(
             dependencies: [
                 agentCoreBuildDependency,
                 "BrewMDMBuildVariantMarker",
+                "BrewMDMReleaseVersion",
                 "BrewMDMXPC",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]

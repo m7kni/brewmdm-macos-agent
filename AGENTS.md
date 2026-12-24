@@ -153,8 +153,8 @@ you ask Rob when you disagree with it or want assurance. The privilege boundarie
 - `release-please.yml` owns `CHANGELOG.md`, `.release-please-manifest.json` and the plain `vX.Y.Z`
   tags. Its versions label the changelog only: packages keep their own `X.Y.Z-wave.N.<sha>` versions
   and tags, chosen at dispatch.
-- Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave), full semver precedence with prerelease below release; the only comparator is in
-  `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write another.
+- Agent versions are `X.Y.Z-wave.N.<sha>` (N a number, so releases order by wave). Use the shared
+  comparator in `Sources/BrewMDMReleaseVersion/` for full semver precedence.
 - Tests: a double more permissive than production passes by construction. A fixture built from the
   fields your code reads never represents a third party's real response, and byte equality of two
   fixtures is not decoder agreement. Count with `-o`/`-io`, never `-c`.

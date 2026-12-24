@@ -7,6 +7,7 @@ enum BrewMDMAppLaunchError: Error, Equatable, Sendable {
 struct BrewMDMAppLaunchConfiguration: Sendable {
     let machServiceName: BrewMDMDaemonStatusMachServiceName
     let daemonIdentity: BrewMDMCodeSigningIdentity
+    let appIdentity: BrewMDMCodeSigningIdentity
 
     static func make(signingInfo: any BrewMDMSelfSigningInfoProviding) throws -> Self {
         let selfIdentity = try signingInfo.selfSigningInfo()
@@ -20,6 +21,10 @@ struct BrewMDMAppLaunchConfiguration: Sendable {
             daemonIdentity: BrewMDMCodeSigningIdentity(
                 teamIdentifier: selfIdentity.teamIdentifier,
                 bundleIdentifier: BrewMDMExecutableContract.daemonBundleIdentifier
+            ),
+            appIdentity: BrewMDMCodeSigningIdentity(
+                teamIdentifier: selfIdentity.teamIdentifier,
+                bundleIdentifier: selfIdentity.bundleIdentifier
             )
         )
     }
