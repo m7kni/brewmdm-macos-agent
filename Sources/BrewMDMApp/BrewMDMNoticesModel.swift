@@ -10,6 +10,7 @@ final class BrewMDMNoticesModel: ObservableObject {
   @Published private(set) var acknowledgementInFlight: Set<String> = []
   @Published private(set) var acknowledgementFailures: Set<String> = []
   @Published private(set) var acknowledgedIDs: Set<String> = []
+  private(set) var isPreparingNotifications = false
 
   private let client: (any BrewMDMCompanionNoticesRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
@@ -51,6 +52,9 @@ final class BrewMDMNoticesModel: ObservableObject {
   }
 
   func prepareNotifications() async {
+    guard !isPreparingNotifications else { return }
+    isPreparingNotifications = true
+    defer { isPreparingNotifications = false }
     await notifications.prepare()
     await refresh()
   }

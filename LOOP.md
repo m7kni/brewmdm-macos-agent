@@ -65,8 +65,7 @@ repo holds identity, signing, Keychain custody and privilege-boundary code, so e
   installed, outdated cask.** It goes through the containment coordinator, never a second path.
 - **The Linux-neutral Swift source boundary lives in agent-core**, not in this repository; see its
   `Scripts/linux-neutral-targets.txt`.
-- Agent versions are `X.Y.Z-wave.N.<sha>` prereleases ordered by full semver precedence; the one
-  comparator is in `Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`. Do not write a second.
+- Follow `AGENTS.md` for shared agent version ordering.
 - `log` is a zsh builtin: use `/usr/bin/log` over ssh. Swift symbols are mangled: demangle before
   concluding a type is absent.
 - Host fence, an allowlist of ssh aliases: the staging host and the lab VMs `macos27` (latest macOS) and

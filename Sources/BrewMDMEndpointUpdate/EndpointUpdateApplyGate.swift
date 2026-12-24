@@ -1,4 +1,5 @@
 import BrewMDMProtocol
+import BrewMDMReleaseVersion
 import Foundation
 
 package enum EndpointUpdateForwardApplyDecision: Equatable, Sendable {
@@ -27,7 +28,7 @@ package struct EndpointUpdateForwardApplyGate<Floor: EndpointUpdateRollbackFloor
         manifest: EndpointUpdateManifestV1,
         installedReleaseVersion: String
     ) throws -> EndpointUpdateForwardApplyDecision {
-        guard let comparison = EndpointUpdateVersionOrdering.compare(
+        guard let comparison = BrewMDMReleaseVersionOrdering.compare(
             manifest.releaseVersion,
             installedReleaseVersion
         ) else {

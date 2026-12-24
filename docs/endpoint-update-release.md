@@ -33,7 +33,7 @@ against.
 ## Why a plain floor excludes everything
 
 The comparator implements full semver precedence
-(`Sources/BrewMDMEndpointUpdate/EndpointUpdateTestRootVerifier.swift`), including
+(`Sources/BrewMDMReleaseVersion/`), including
 the rule that a prerelease sorts **below** the release it belongs to:
 
 ```

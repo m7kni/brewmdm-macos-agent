@@ -9,10 +9,14 @@ struct BrewMDMFirstRunLaunchPolicy {
 
   private let defaults: UserDefaults
   let shouldPresent: Bool
+  let expectedRelaunchVersion: String?
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    shouldPresent = !defaults.bool(forKey: Self.shownKey)
+    expectedRelaunchVersion = defaults.volatileDomain(forName: UserDefaults.argumentDomain)[
+      BrewMDMAppRelaunchPolicy.expectedVersionKey
+    ] as? String
+    shouldPresent = expectedRelaunchVersion == nil && !defaults.bool(forKey: Self.shownKey)
   }
 
   func markShown() {

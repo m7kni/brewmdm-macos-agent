@@ -249,6 +249,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     )?
   private var catalogueSnapshotCache: (snapshot: BrewMDMDaemonCatalogueSnapshot, fetchedAt: Date)?
   private var didEvaluateInstalledVersion = false
+  private var isPreparingNotifications = false
   private var deferralNotificationTracker = BrewMDMUpgradeDeferralNotificationTracker()
 
   static let statusRefreshIntervalSeconds = UInt64(
@@ -471,7 +472,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   }
 
+  var hasUserWorkInFlight: Bool {
+    isCatalogueActionRunning || managedCatalogueModel?.isRequestInFlight == true
+      || isPreparingNotifications || notices.isPreparingNotifications || !notices.acknowledgementInFlight.isEmpty
+  }
+
   func prepareNotifications() async {
+    guard !isPreparingNotifications else { return }
+    isPreparingNotifications = true
+    defer { isPreparingNotifications = false }
     await notifications.prepare()
   }
 
@@ -559,14 +568,15 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ), await deliverDeferralNotifications(for: refreshedSnapshot, generation: generation) else { return }
       if !didEvaluateInstalledVersion, let installedVersion = installedAgentVersion() {
         didEvaluateInstalledVersion = true
-        if let previousVersion = previousAgentVersion(), previousVersion != installedVersion {
+        let previousVersion = previousAgentVersion()
+        recordAgentVersion(installedVersion)
+        if let previousVersion, previousVersion != installedVersion {
           await notifications.deliver(BrewMDMCompanionNotification(
             category: .updates,
             title: "BrewMDM updated",
             body: "The agent was updated from \(previousVersion) to \(installedVersion)."
           ))
         }
-        recordAgentVersion(installedVersion)
       }
       guard generation == refreshGeneration else { return }
       if canReadCatalogue {

@@ -86,6 +86,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   private var exchange = UUID()
   // Memory only, for the companion's fixed client, not for an individual pane.
   private var intent: Intent?
+  var isRequestInFlight: Bool { intent?.phase == .submitting }
 
   init(client: any BrewMDMManagedCatalogueRequesting) {
     self.client = client

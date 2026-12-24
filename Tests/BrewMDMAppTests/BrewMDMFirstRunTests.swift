@@ -27,11 +27,11 @@ struct BrewMDMFirstRunTests {
     let suiteName = "BrewMDMFirstRunTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     let originalArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-    defer { defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain) }
 
     defaults.setVolatileDomain(["BrewMDMExpectedRelaunchVersion": "1.2.3-wave.10.abcdef0"], forName: UserDefaults.argumentDomain)
     #expect(!BrewMDMFirstRunLaunchPolicy(defaults: defaults).shouldPresent)
 
+    defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
     defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)
     #expect(BrewMDMFirstRunLaunchPolicy(defaults: defaults).shouldPresent)
   }
