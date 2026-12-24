@@ -15,6 +15,7 @@ package enum EndpointLogStreamStatus: Equatable, Sendable {
 
 package enum EndpointLogStreamError: Error, Equatable, Sendable {
     case invalidConfiguration
+    case inactiveStream
     case persistence
     case lockContended
     case batchStructureExceeded
@@ -578,7 +579,7 @@ package actor EndpointLogStreamOutbox {
     ) throws {
         try mutate { state in
             guard active(state.configuration, now: now) else {
-                throw EndpointLogStreamError.persistence
+                throw EndpointLogStreamError.inactiveStream
             }
             if let existing = (state.containmentOperations ?? []).first(where: {
                 $0.identifier == operation.id

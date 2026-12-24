@@ -90,6 +90,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
 
     private enum AttemptResult: Sendable {
         case completed
+        case inactiveStream
         case configuredUnavailable
         case recorderConstructionFailed
         case recordingFailed
@@ -246,6 +247,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         let clock = ContinuousClock()
         var attempts = 0
         var completed = false
+        var reason = "unconfirmed"
         while attempts < retryPolicy.maximumAttempts,
               clock.now < deadline
         {
@@ -256,6 +258,10 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             switch result {
             case .completed:
                 completed = true
+            case .inactiveStream:
+                // A previous timeout could still have admitted the operation.
+                if attempts == 1 { reason = "stream-inactive" }
+                attempts = retryPolicy.maximumAttempts
             case .configuredUnavailable:
                 // This is policy-selected absence, not a failed factory or
                 // an accepted recorder lock refusal. It has no retry path.
@@ -276,7 +282,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         // or turn that accepted bounded loss into a conservation promise.
         if !completed {
             let marker = work.operation.discardMarker
-            Self.recordFallbackLossMarker(marker)
+            Self.recordFallbackLossMarker(marker, reason: reason)
             finish()
             return marker
         }
@@ -386,6 +392,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 do {
                     try await recorder.recordContainment(operation)
                     continuation.yield(.completed)
+                } catch EndpointLogStreamError.inactiveStream {
+                    continuation.yield(.inactiveStream)
                 } catch {
                     continuation.yield(.recordingFailed)
                 }
@@ -405,7 +413,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     }
 
     private static func recordFallbackLossMarker(
-        _ marker: ContainmentEndpointLogDiscardMarker
+        _ marker: ContainmentEndpointLogDiscardMarker,
+        reason: String = "buffer-discard"
     ) {
         // Logger is the in-process Unified Logging emission API. The
         // /usr/bin/log executable only queries or configures that store, so it
@@ -416,7 +425,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             operation_id=\(marker.operationID.uuidString, privacy: .public) \
             record_count=\(marker.recordCount, privacy: .public) \
             first_observed_unix_nano=\(marker.firstObservedAtUnixNanoseconds, privacy: .public) \
-            last_observed_unix_nano=\(marker.lastObservedAtUnixNanoseconds, privacy: .public)
+            last_observed_unix_nano=\(marker.lastObservedAtUnixNanoseconds, privacy: .public) \
+            reason=\(reason, privacy: .public)
             """
         )
     }
