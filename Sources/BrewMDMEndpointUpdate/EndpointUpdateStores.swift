@@ -79,6 +79,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let writeBytes: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
     /// True for the root reader: it never creates, re-owns or re-modes anything in
     /// the service home, so an absent lock means an empty slot.
     private let readsExistingLockOnly: Bool
@@ -90,6 +91,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
         directory = "/private/var/db/brewmdm"
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        writeBytes = { Darwin.write($0, $1, $2) }
         readsExistingLockOnly = false
     }
 
@@ -97,11 +99,13 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
         testDirectory: String,
         expectedOwnerID: uid_t,
         expectedGroupID: gid_t,
-        readsExistingLockOnly: Bool = false
+        readsExistingLockOnly: Bool = false,
+        writeBytes: @escaping @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
     ) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        self.writeBytes = writeBytes
         self.readsExistingLockOnly = readsExistingLockOnly
     }
 
@@ -122,18 +126,19 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
             for name in [Self.packageTemporaryName, Self.recordTemporaryName] {
                 try removeInterruptedWrite(name, in: directoryDescriptor, owner: expectedOwnerID, group: expectedGroupID)
             }
-            try writeAtomically(
-                staged.packageData,
-                directoryDescriptor: directoryDescriptor,
-                temporaryName: Self.packageTemporaryName,
-                finalName: Self.packageName
-            )
-            try writeAtomically(
+            // Reserve and sync both files before either published name changes.
+            // The old manifest must still describe the old package on ENOSPC.
+            try prepare(staged.packageData, in: directoryDescriptor, named: Self.packageTemporaryName)
+            defer { _ = unlinkat(directoryDescriptor, Self.packageTemporaryName, 0) }
+            try prepare(
                 try JSONEncoder().encode(Record(manifestTransport: manifestTransport)),
-                directoryDescriptor: directoryDescriptor,
-                temporaryName: Self.recordTemporaryName,
-                finalName: Self.recordName
+                in: directoryDescriptor, named: Self.recordTemporaryName
             )
+            defer { _ = unlinkat(directoryDescriptor, Self.recordTemporaryName, 0) }
+            guard renameat(directoryDescriptor, Self.packageTemporaryName, directoryDescriptor, Self.packageName) == 0,
+                  renameat(directoryDescriptor, Self.recordTemporaryName, directoryDescriptor, Self.recordName) == 0
+            else { throw EndpointUpdateStoreError.persistence }
+            _ = fsync(directoryDescriptor)
         }
     }
 
@@ -285,12 +290,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
         return bytes
     }
 
-    private func writeAtomically(
-        _ data: Data,
-        directoryDescriptor: Int32,
-        temporaryName: String,
-        finalName: String
-    ) throws {
+    private func prepare(_ data: Data, in directoryDescriptor: Int32, named temporaryName: String) throws {
         let descriptor = openat(
             directoryDescriptor,
             temporaryName,
@@ -298,10 +298,10 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
             S_IRUSR | S_IWUSR
         )
         guard descriptor >= 0 else { throw EndpointUpdateStoreError.persistence }
-        var published = false
+        var prepared = false
         defer {
             _ = close(descriptor)
-            if !published { _ = unlinkat(directoryDescriptor, temporaryName, 0) }
+            if !prepared { _ = unlinkat(directoryDescriptor, temporaryName, 0) }
         }
         guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
               fchmod(descriptor, S_IRUSR | S_IWUSR) == 0
@@ -309,12 +309,8 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
             throw EndpointUpdateStoreError.persistence
         }
         try writeAll(data, to: descriptor)
-        guard fsync(descriptor) == 0,
-              renameat(directoryDescriptor, temporaryName, directoryDescriptor, finalName) == 0
-        else {
-            throw EndpointUpdateStoreError.persistence
-        }
-        published = true
+        guard fsync(descriptor) == 0 else { throw EndpointUpdateStoreError.persistence }
+        prepared = true
     }
 
     private func writeAll(_ data: Data, to descriptor: Int32) throws {
@@ -324,7 +320,7 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
             }
             var written = 0
             while written < bytes.count {
-                let count = Darwin.write(
+                let count = writeBytes(
                     descriptor,
                     baseAddress.advanced(by: written),
                     bytes.count - written
