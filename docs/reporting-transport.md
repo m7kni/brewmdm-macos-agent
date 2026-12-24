@@ -51,6 +51,13 @@ are local settings. Operation long polls and messages use the separate
 `operationPollTimeout` and `operationMessageTimeout` values derived from
 `OperationTransportLimitsV1`.
 
+Copies of one transport share an ephemeral session for each pair of request
+and resource timeouts. Foundation can reuse a connection to that origin. An
+open connection keeps the TLS handshake it started with. After a server closes
+the connection, Foundation handles the next handshake and evaluates the server
+certificate. Sleep or a network change can interrupt a request. The transport
+reports failures to the caller without adding a retry.
+
 Malformed origins, responses, body sizes and transport failures surface only as
 fixed error codes; raw report data, response bodies, headers and credentials
 are not diagnostic output.
@@ -76,8 +83,10 @@ exponential jitter, limited by `ReportingRetryPolicy.maximumDelay`.
 ## Cancellation and exclusions
 
 Cancellation is checked before and between the authentication stages and before
-each HTTP request. Cancelling an in-flight request invalidates its ephemeral
-session and produces a fixed cancellation error.
+each HTTP request. Cancelling a request stops its own transfer and produces
+a fixed cancellation error. Other requests on the session can finish. When
+the last copy of a transport goes away, its sessions finish pending work and
+invalidate themselves.
 
 This slice deliberately excludes a daemon, launchd item, installer, enrollment,
 device lifecycle management, durable offline queue, background delivery,
