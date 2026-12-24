@@ -62,6 +62,7 @@ struct LifecycleFailureBranchTests {
         let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(chmod(directory.path, 0o700) == 0)
         let service = LifecycleServiceSystemFixture(initialState: .absent)
         let preparation = BrewMDMHomebrewPreparation(
             serviceSystem: service, stateStore: LifecycleStateStoreFixture(state: nil),

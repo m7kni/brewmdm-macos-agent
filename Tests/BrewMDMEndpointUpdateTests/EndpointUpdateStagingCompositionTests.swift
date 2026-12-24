@@ -14,6 +14,7 @@ struct EndpointUpdateStagingCompositionTests {
         let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(chown(directory.path, geteuid(), getegid()) == 0)
         #expect(chmod(directory.path, 0o700) == 0)
         let manifest = fixture.manifest
         let store = DarwinEndpointUpdateStore(
