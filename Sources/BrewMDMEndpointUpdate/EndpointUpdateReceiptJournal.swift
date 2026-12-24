@@ -31,8 +31,18 @@ package protocol EndpointUpdateReceiptStoring: Sendable {
     func write(_ state: EndpointUpdateReceiptState?) throws
     func compareAndSet(
         expected: EndpointUpdateReceiptState?,
-        successor: EndpointUpdateReceiptState?
+        successor: EndpointUpdateReceiptState?,
+        beforeCommit: @Sendable () throws -> Void
     ) throws -> Bool
+}
+
+extension EndpointUpdateReceiptStoring {
+    package func compareAndSet(
+        expected: EndpointUpdateReceiptState?,
+        successor: EndpointUpdateReceiptState?
+    ) throws -> Bool {
+        try compareAndSet(expected: expected, successor: successor, beforeCommit: {})
+    }
 }
 
 package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptStoring, Sendable {
@@ -51,12 +61,14 @@ package final class InMemoryEndpointUpdateReceiptStore: EndpointUpdateReceiptSto
 
     package func compareAndSet(
         expected: EndpointUpdateReceiptState?,
-        successor: EndpointUpdateReceiptState?
+        successor: EndpointUpdateReceiptState?,
+        beforeCommit: @Sendable () throws -> Void
     ) throws -> Bool {
         try validateStoredState(expected)
         try validateStoredState(successor)
-        return state.withLock { state in
+        return try state.withLock { state in
             guard state == expected else { return false }
+            try beforeCommit()
             state = successor
             return true
         }
@@ -137,8 +149,9 @@ package actor EndpointUpdateReceiptJournal<Store: EndpointUpdateReceiptStoring> 
                 outcome: outcome,
                 failure: failure
             )
-            try terminalCleanup()
-            guard try store.compareAndSet(expected: pending, successor: nil) else {
+            // Another poll may have delivered this receipt while the request was in flight.
+            // Clean up under the receipt lock only while this outcome still owns the slot.
+            guard try store.compareAndSet(expected: pending, successor: nil, beforeCommit: terminalCleanup) else {
                 throw EndpointUpdateReceiptJournalError.conflict
             }
         }
@@ -244,7 +257,8 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
 
     package func compareAndSet(
         expected: EndpointUpdateReceiptState?,
-        successor: EndpointUpdateReceiptState?
+        successor: EndpointUpdateReceiptState?,
+        beforeCommit: @Sendable () throws -> Void
     ) throws -> Bool {
         try validateStoredState(expected)
         try validateStoredState(successor)
@@ -252,6 +266,7 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             guard try readUnlocked(directoryDescriptor: directoryDescriptor) == expected else {
                 return false
             }
+            try beforeCommit()
             try writeUnlocked(successor, directoryDescriptor: directoryDescriptor)
             return true
         }
