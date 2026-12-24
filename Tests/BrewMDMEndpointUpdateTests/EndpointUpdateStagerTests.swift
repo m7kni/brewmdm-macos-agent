@@ -7,6 +7,42 @@ import Testing
 
 @Suite("Endpoint update staging")
 struct EndpointUpdateStagerTests {
+    @Test("A new stage replaces a partial write after restart", arguments: [
+        ".endpoint-update-stage-v1.pkg.tmp", ".endpoint-update-stage-v1.json.tmp"
+    ])
+    func interruptedStage(name: String) throws {
+        let directory = try TestDirectory()
+        let fixture = try stagingFixture()
+        let staged = EndpointUpdateStagedPackage(manifest: fixture.manifest, packageData: fixture.packageData)
+        let store = DarwinEndpointUpdateStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        try store.replace(staged)
+        let temporary = directory.path + "/" + name
+        try Data("partial".utf8).write(to: URL(fileURLWithPath: temporary))
+        #expect(chmod(temporary, 0o600) == 0)
+        #expect(try store.read() == staged)
+        try store.replace(staged)
+        #expect(try store.read() == staged)
+        #expect(!FileManager.default.fileExists(atPath: temporary))
+    }
+
+    @Test("A partial floor write neither lowers the floor nor prevents the next advance")
+    func interruptedFloor() throws {
+        let directory = try TestDirectory()
+        let store = DarwinEndpointUpdateRollbackFloorStore(
+            testDirectory: directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid()
+        )
+        #expect(try store.advance(to: 200) == .advanced)
+        let temporary = directory.path + "/.endpoint-update-rollback-floor-v1.tmp"
+        try Data("2".utf8).write(to: URL(fileURLWithPath: temporary))
+        #expect(chmod(temporary, 0o600) == 0)
+        #expect(try store.advance(to: 199) == .rejected)
+        #expect(try store.current() == 200)
+        #expect(try store.advance(to: 201) == .advanced)
+        #expect(try store.current() == 201)
+    }
+
     @Test("stages only an admitted, unexpired artifact that exactly matches its manifest digest and size")
     func stagesVerifiedArtifact() throws {
         let fixture = try stagingFixture()
