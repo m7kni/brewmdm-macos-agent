@@ -54,6 +54,38 @@ struct RuntimeSurfaceStatusReporterTests {
     )
   }
 
+  @Test("a lost ready reply retries the same report without another startup")
+  func readyReportRecoversWithoutRestart() async {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(
+      journal: journal, outcome: .response(200), firstOutcome: .failure
+    )
+    let clock = RuntimeSurfaceStatusTestClock([300, 400])
+    let reporter = makeReporter(journal: journal, transport: transport, now: clock.now)
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    let ready = RuntimeSurfaceStatusV1(state: .surfacesReady, reportedAtUnixMilliseconds: 300)
+    #expect(await transport.attempts == [ready, ready])
+    #expect(await journal.current() == nil)
+  }
+
+  @Test("a replacement during a lost ready reply belongs to its own delivery")
+  func lostReadyReplyLeavesReplacementAlone() async {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let replacement = RuntimeSurfaceStatusV1(state: .startupRetrying, reportedAtUnixMilliseconds: 301)
+    let transport = RuntimeSurfaceStatusTestTransport(
+      journal: journal, outcome: .response(200), firstOutcome: .response(503),
+      replacementBeforeResponse: replacement
+    )
+    let reporter = makeReporter(journal: journal, transport: transport, now: { 300 })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    #expect(await transport.attempts.map(\.state) == [.surfacesReady])
+    #expect(await journal.current() == replacement)
+  }
+
   @Test("exactly 200 clears the delivered record")
   func exactSuccessClearsRecord() async throws {
     let journal = InMemoryRuntimeSurfaceStatusJournal()
@@ -149,16 +181,20 @@ private struct RuntimeSurfaceStatusTestSessions: DeviceSessionAcquiring {
 private actor RuntimeSurfaceStatusTestTransport: AgentHTTPTransport {
   private let journal: any RuntimeSurfaceStatusJournal
   private let outcome: RuntimeSurfaceStatusTestOutcome
+  private let firstOutcome: RuntimeSurfaceStatusTestOutcome?
+  private(set) var attempts: [RuntimeSurfaceStatusV1] = []
   private let replacementBeforeResponse: RuntimeSurfaceStatusV1?
   private var sawPersistedRecord = false
 
   init(
     journal: any RuntimeSurfaceStatusJournal,
     outcome: RuntimeSurfaceStatusTestOutcome,
+    firstOutcome: RuntimeSurfaceStatusTestOutcome? = nil,
     replacementBeforeResponse: RuntimeSurfaceStatusV1? = nil
   ) {
     self.journal = journal
     self.outcome = outcome
+    self.firstOutcome = firstOutcome
     self.replacementBeforeResponse = replacementBeforeResponse
   }
 
@@ -186,7 +222,9 @@ private actor RuntimeSurfaceStatusTestTransport: AgentHTTPTransport {
     if let replacementBeforeResponse {
       try await journal.replace(replacementBeforeResponse)
     }
-    switch outcome {
+    attempts.append(delivered)
+    let answer = attempts.count == 1 ? (firstOutcome ?? outcome) : outcome
+    switch answer {
     case .response(let statusCode):
       return AgentHTTPResponse(statusCode: statusCode, retryAfter: nil, body: Data())
     case .failure:
