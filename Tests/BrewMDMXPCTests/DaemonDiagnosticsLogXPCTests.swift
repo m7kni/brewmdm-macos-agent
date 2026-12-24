@@ -200,6 +200,7 @@ struct DaemonDiagnosticsLogXPCTests {
 
         let poll = await statusReply(from: service, request: .init(requestIdentifier: UUID()))
         #expect(poll.appliedPolicyRevision == nil)
+        #expect(poll.policyState == nil)
         #expect(revision.calls == 0)
 
         let diagnostics = await statusReply(
@@ -366,6 +367,7 @@ private struct StatusReplyValue: Sendable {
     let snapshot: BrewMDMDaemonStatusSnapshot
     let diagnosticsLog: BrewMDMDaemonDiagnosticsLogExcerpt?
     let appliedPolicyRevision: UInt64?
+    let policyState: BrewMDMDaemonPolicyState?
 }
 
 private func statusReply(
@@ -378,7 +380,8 @@ private func statusReply(
                 requestIdentifier: reply.requestIdentifier,
                 snapshot: reply.snapshot,
                 diagnosticsLog: reply.diagnosticsLog,
-                appliedPolicyRevision: reply.appliedPolicyRevision
+                appliedPolicyRevision: reply.appliedPolicyRevision,
+                policyState: reply.policyState
             ))
         }
     }
