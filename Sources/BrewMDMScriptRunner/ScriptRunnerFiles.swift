@@ -166,10 +166,17 @@ final class ScriptRunnerDirectory: Sendable {
     /// Writes a new file and renames it into place. When this returns, both are on disk.
     func replace(_ file: ScriptRunnerFileName, with data: Data, owner: ScriptRunnerOwner, mode: mode_t) throws {
         try remove(file.temporaryName)
-        try create(file.temporaryName, with: data, owner: owner, mode: mode)
-        guard Darwin.renameat(descriptor, file.temporaryName, descriptor, file.name) == 0,
-              ScriptRunnerFile.flush(descriptor)
-        else { throw ScriptRunnerFileError.unavailable }
+        do {
+            try create(file.temporaryName, with: data, owner: owner, mode: mode)
+            guard Darwin.renameat(descriptor, file.temporaryName, descriptor, file.name) == 0 else {
+                throw ScriptRunnerFileError.unavailable
+            }
+        } catch {
+            // A partial write can hold the last free blocks until the next pass.
+            try? remove(file.temporaryName)
+            throw error
+        }
+        guard ScriptRunnerFile.flush(descriptor) else { throw ScriptRunnerFileError.unavailable }
     }
 
     /// Fails when the name is already there, whatever it is. `reader` is one more account that may
