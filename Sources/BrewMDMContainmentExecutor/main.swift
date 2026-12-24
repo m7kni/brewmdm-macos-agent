@@ -92,8 +92,14 @@ enum BrewMDMContainmentExecutorMain {
             ),
             current: { try await policySource.enforcementContext() }
         )
+        let commandArguments = Array(CommandLine.arguments.dropFirst())
         let stateCollector = HomebrewInventoryAuthoritativeStateCollector(collectContents: {
             let policy = try await policySource.enforcementContext()
+            if commandArguments.isEmpty {
+                return try await inventory.collectForContainment(catalogueFormulaIdentities: policy.catalogueFormulaIdentities) {
+                    try await processRunner.collectGreedyOutdated()
+                }
+            }
             let content = try await inventory.collect(
                 agentVersion: agentVersion,
                 catalogueFormulaIdentities: policy.catalogueFormulaIdentities
@@ -130,7 +136,6 @@ enum BrewMDMContainmentExecutorMain {
         // admit, so a selected customer mirror refuses their formula installs
         // and upgrades (macos-agent #284). The guard reads stored state only.
         let mirrorGuard = HomebrewMirrorLocalGuard(store: DarwinHomebrewMirrorAssignmentStore())
-        let commandArguments = Array(CommandLine.arguments.dropFirst())
         if commandArguments.isEmpty {
             let result = try await HomebrewContainmentScheduledInvocationRunner(
                 policyProvider: scheduledPolicyProvider,
