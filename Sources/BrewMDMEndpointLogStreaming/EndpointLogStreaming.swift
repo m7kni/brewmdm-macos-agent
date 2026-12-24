@@ -790,10 +790,13 @@ package actor EndpointLogStreamOutbox {
     package func pendingBatch(now: UInt64) async throws -> EndpointLogPendingBatch? {
         let preparation = try mutate { state -> BatchPreparation? in
             guard active(state.configuration, now: now) else { return nil }
-            if let signing = state.signing,
-               now >= signing.createdAt,
-               now - signing.createdAt >= UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds) {
-                state.signing = nil
+            if let signing = state.signing {
+                // A failed publication can leave the reservation on disk. A clock
+                // correction must not extend its hold beyond the retry window.
+                let distance = now >= signing.createdAt ? now - signing.createdAt : signing.createdAt - now
+                if distance >= UInt64(EndpointLogStreamLimitsV1.retryMaximumDelaySeconds) {
+                    state.signing = nil
+                }
             }
             guard state.batch == nil, state.signing == nil else { return nil }
             expireRecords(&state, now: now)

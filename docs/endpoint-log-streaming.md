@@ -193,10 +193,11 @@ refresh that did not yield a verified configuration is `disabled` with
 `transport-retrying` delivery.  The latter is not a claim that the Owner
 disabled streaming.
 
-Outbox construction has the same local `transport-retrying` indication after
-its bounded construction attempts exhaust.  The control plane does not read
-daemon status over its device transport and this design adds no such surface.
-Instead, its existing configuration record is the compensating detection:
+If the daemon cannot open its log outbox within the startup budget, its local
+status shows `construction-failed`. The daemon waits before trying again, so
+freeing disk space can restore delivery without a restart. The memory buffer
+stays bounded during the wait. The control plane cannot read that local status.
+Use its configuration history to interpret a gap in delivery.
 
 | Control-plane configuration record | Endpoint observation | Interpretation |
 | --- | --- | --- |
@@ -204,11 +205,7 @@ Instead, its existing configuration record is the compensating detection:
 | Verified disabled configuration | No stream is expected | Policy disablement |
 | Verified enabled configuration, then no batch or receipt after the endpoint's bounded startup window | Configured-but-silent | Construction failure is discoverable for investigation |
 
-The final row is a documented residual, not a retry owner or a new reporting
-channel.  It preserves the existing bounded attempts and local status while
-letting the control plane distinguish configured silence from expected
-absence using configuration data it already holds.  It does not infer a
-construction fault from silence where no enabled configuration was issued.
+Silence alone cannot distinguish a local storage problem from a network outage.
 
 ## Integrity, receipts and retries
 
