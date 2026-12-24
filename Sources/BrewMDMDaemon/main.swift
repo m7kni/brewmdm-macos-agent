@@ -665,8 +665,7 @@ let daemonRuntime = Task {
       )
     },
     work: {
-      await runtimeSurfaceStatusReporter.recordAndDeliver(.surfacesReady)
-      await HomebrewRemoteOperationComposition(
+      let operations = HomebrewRemoteOperationComposition(
         agentVersion: agentVersion,
         custodian: custodian,
         bindingStore: bindingStore,
@@ -676,7 +675,12 @@ let daemonRuntime = Task {
         statusStore: statusStore,
         inventoryChangeMonitor: inventoryChangeMonitor,
         logger: endpointLogger
-      ).run()
+      )
+      await withTaskGroup(of: Void.self) { group in
+        group.addTask { await runtimeSurfaceStatusReporter.recordAndDeliver(.surfacesReady) }
+        await operations.run()
+        group.cancelAll()
+      }
     }
   )
   endpointUpdateTask.cancel()
