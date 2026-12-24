@@ -797,7 +797,7 @@ private func runEndpointLogStream(
   await composition.run()
 }
 
-func constructEndpointLogStream(
+@Sendable func constructEndpointLogStream(
   recorder: BrewMDMEndpointLogStreamRecorderCell,
   keyProvider: DarwinBrewMDMDaemonDeviceIdentityKeyProvider,
   statusStore: BrewMDMDaemonStatusStore
