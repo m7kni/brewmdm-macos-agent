@@ -516,6 +516,11 @@ final class BrewMDMStatusViewModel: ObservableObject {
       snapshot = refreshedSnapshot
       isSnapshotStale = false
       status = BrewMDMAppStatus(snapshot: refreshedSnapshot)
+      let canReadCatalogue = refreshedSnapshot.state == .enrolled
+        || refreshedSnapshot.blockingReason == .reportDeliveryWaiting
+      if !canReadCatalogue {
+        invalidateCatalogue(reason: "The catalogue becomes available after enrollment.")
+      }
       if refreshedSnapshot.state.canReadSetupProgress {
         // Ordinary status replies should schedule the next read, not cancel one
         // that is still waiting on the daemon or its control plane.
@@ -560,14 +565,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
         recordAgentVersion(installedVersion)
       }
       guard generation == refreshGeneration else { return }
-      if refreshedSnapshot.state == .enrolled
-        || refreshedSnapshot.blockingReason == .reportDeliveryWaiting
-      {
+      if canReadCatalogue {
         await refreshCatalogue(generation: generation)
-      } else {
-        cataloguePresentation = .unavailable(
-          reason: "The catalogue becomes available after enrollment."
-        )
       }
     } catch {
       guard generation == refreshGeneration else { return }
@@ -575,9 +574,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       isSnapshotStale = snapshot != nil
       status = .unavailable
       if snapshot != nil { appendTransition("Daemon disconnected") }
-      cataloguePresentation = .unavailable(
-        reason: "The local daemon is unavailable."
-      )
+      invalidateCatalogue(reason: "The local daemon is unavailable.")
     }
     guard generation == refreshGeneration else { return }
     isRefreshing = false
@@ -780,6 +777,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
 
   func dismissCatalogueActionMessage() {
     catalogueActionMessage = nil
+  }
+
+  // Only reuse a cached response while daemon status continues to allow catalogue reads.
+  private func invalidateCatalogue(reason: String) {
+    catalogueSnapshotCache = nil
+    catalogueCounts = nil
+    cataloguePresentation = .unavailable(reason: reason)
   }
 
   private func refreshCatalogue(generation: Int) async {
