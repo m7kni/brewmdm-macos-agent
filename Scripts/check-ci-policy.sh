@@ -454,7 +454,10 @@ recipe_has "$linux_neutral_section" '          swift_image="$SWIFT_IMAGE"'
 recipe_has "$linux_neutral_section" '            docker pull "$swift_image"'
 recipe_has "$linux_neutral_section" '          tar -cf - . | docker run --pull=never --rm -i "$swift_image" bash -c '\'''
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm')" -eq 1 || fail
-test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Ec '^            (if )?Scripts/build-linux-neutral\.sh')" -eq 3 || fail
+recipe_has "$linux_neutral_section" '                Scripts/build-linux-neutral.sh 2>&1 | tee "$build_log" && return 0'
+recipe_has "$linux_neutral_section" '            build_neutral'
+recipe_has "$linux_neutral_section" '            if build_neutral; then'
+recipe_has "$linux_neutral_section" "            build_neutral'"
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            printf '\''"'\''"'\''\nimport Darwin\n'\''"'\''"'\'' >> "$source_path"')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '            restore_source')" -eq 1 || fail
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '    runs-on: xcode-27')" -eq 1 || fail
