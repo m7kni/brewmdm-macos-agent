@@ -9,6 +9,9 @@ struct BrewMDMStatusView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if viewModel.isRelaunchWaitingForText {
+        BrewMDMRelaunchDraftNotice(discard: viewModel.discardDraftAndSearches)
+      }
       if viewModel.daemonConnection == .connected, viewModel.snapshot?.scriptRunning == true {
         Label("A managed script is running", systemImage: "terminal")
       }

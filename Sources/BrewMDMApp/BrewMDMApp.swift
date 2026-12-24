@@ -39,7 +39,10 @@ struct BrewMDMApp: App {
       BrewMDMStatusView(viewModel: status)
     } label: {
       Group {
-        if let word = status.menuBarPresentation.word {
+        if status.isRelaunchWaitingForText {
+          Image(systemName: "arrow.clockwise.circle.fill")
+            .accessibilityLabel("BrewMDM update ready to finish")
+        } else if let word = status.menuBarPresentation.word {
           Label {
             Text(word)
           } icon: {
@@ -59,7 +62,7 @@ struct BrewMDMApp: App {
         guard !startedRelaunchMonitor, let relaunch else { return }
         startedRelaunchMonitor = true
         // Keep this task alive across menu bar label changes and until the app quits.
-        Task { await relaunch.run { status.hasUserWorkInFlight } }
+        Task { await relaunch.run(status: status) }
       }
     }
     .menuBarExtraStyle(.window)

@@ -12,20 +12,28 @@ struct BrewMDMAppRelaunch {
 
   private let logger = Logger(subsystem: BrewMDMExecutableContract.appBundleIdentifier, category: "relaunch")
 
-  func run(isBusy: () -> Bool) async {
+  func run(status: BrewMDMStatusViewModel) async {
     guard geteuid() != 0 else { return }
     logger.notice("Companion started, version \(policy.runningVersion, privacy: .public)")
     guard policy.canMonitor else { return }
     while !Task.isCancelled {
+      let idle = isIdle(status: status)
+      var replacementVersion: String?
+      // A draft can block the handoff and still show a verified update is ready.
       if let version = installedVersion(),
         policy.shouldRelaunch(
-          installedVersion: version, isRunning: !Task.isCancelled, isIdle: isIdle(isBusy: isBusy),
+          installedVersion: version, isRunning: !Task.isCancelled, isIdle: idle || status.hasUnsavedText,
           isTrusted: validatesReplacement(version: version)
-        ), let replacement = await openReplacement(version: version)
+        )
+      {
+        replacementVersion = version
+      }
+      status.setReplacementReady(replacementVersion != nil)
+      if idle, let version = replacementVersion, let replacement = await openReplacement(version: version)
       {
         // Launch Services can suspend while a user opens a dialog or starts a request.
         // Keep the old process alive until that work has finished.
-        while !Task.isCancelled, !replacement.isTerminated, !isIdle(isBusy: isBusy) {
+        while !Task.isCancelled, !replacement.isTerminated, !isIdle(status: status) {
           do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
         if !Task.isCancelled, !replacement.isTerminated {
@@ -38,8 +46,8 @@ struct BrewMDMAppRelaunch {
     }
   }
 
-  private func isIdle(isBusy: () -> Bool) -> Bool {
-    !isBusy() && NSApp.modalWindow == nil && !NSApp.windows.contains {
+  private func isIdle(status: BrewMDMStatusViewModel) -> Bool {
+    !status.hasUserWorkInFlight && NSApp.modalWindow == nil && !NSApp.windows.contains {
       $0.attachedSheet != nil || ($0 is NSSavePanel && $0.isVisible)
     }
   }

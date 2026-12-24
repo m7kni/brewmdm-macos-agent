@@ -206,6 +206,14 @@ struct BrewMDMCatalogueActionPresentation: Equatable, Sendable {
   }
 }
 
+struct BrewMDMSoftwareRequestDraft: Equatable {
+  var kind: CataloguePackageKindV1 = .formula
+  var identity = ""
+  var justification = ""
+
+  var hasText: Bool { !identity.isEmpty || !justification.isEmpty }
+}
+
 @MainActor
 final class BrewMDMStatusViewModel: ObservableObject {
   @Published private(set) var status: BrewMDMAppStatus = .unavailable
@@ -218,6 +226,10 @@ final class BrewMDMStatusViewModel: ObservableObject {
     .unavailable(reason: "The daemon did not provide a policy-derived catalogue.")
   @Published private(set) var catalogueActionMessage: BrewMDMCatalogueActionPresentation?
   @Published private(set) var isCatalogueActionRunning = false
+  @Published var requestDraft = BrewMDMSoftwareRequestDraft()
+  @Published var homebrewCatalogueSearch = ""
+  @Published var managedCatalogueSearch = ""
+  @Published private var isReplacementReady = false
   @Published private(set) var catalogueCounts: BrewMDMCatalogueCountsPresentation?
   @Published private(set) var statusTransitions: [BrewMDMStatusTransition] = []
 
@@ -472,9 +484,25 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   }
 
+  var hasUnsavedText: Bool {
+    requestDraft.hasText || !homebrewCatalogueSearch.isEmpty || !managedCatalogueSearch.isEmpty
+  }
+
+  var isRelaunchWaitingForText: Bool { isReplacementReady && hasUnsavedText }
+
   var hasUserWorkInFlight: Bool {
-    isCatalogueActionRunning || managedCatalogueModel?.isRequestInFlight == true
+    hasUnsavedText || isCatalogueActionRunning || managedCatalogueModel?.isRequestInFlight == true
       || isPreparingNotifications || notices.isPreparingNotifications || !notices.acknowledgementInFlight.isEmpty
+  }
+
+  func setReplacementReady(_ ready: Bool) {
+    if isReplacementReady != ready { isReplacementReady = ready }
+  }
+
+  func discardDraftAndSearches() {
+    requestDraft = BrewMDMSoftwareRequestDraft(kind: requestDraft.kind)
+    homebrewCatalogueSearch = ""
+    managedCatalogueSearch = ""
   }
 
   func prepareNotifications() async {
@@ -742,6 +770,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
     justification: String
   ) async {
     guard !isCatalogueActionRunning else { return }
+    let submitted = BrewMDMSoftwareRequestDraft(kind: kind, identity: identity, justification: justification)
+    requestDraft = submitted
     guard let catalogueClient else {
       catalogueActionMessage = BrewMDMCatalogueActionPresentation(
         action: .softwareRequest,
@@ -758,6 +788,9 @@ final class BrewMDMStatusViewModel: ObservableObject {
         packageIdentity: identity,
         justification: justification
       )
+      if requestDraft == submitted {
+        requestDraft = BrewMDMSoftwareRequestDraft(kind: kind)
+      }
       catalogueActionMessage = BrewMDMCatalogueActionPresentation(
         action: .softwareRequest,
         outcome: .success,
