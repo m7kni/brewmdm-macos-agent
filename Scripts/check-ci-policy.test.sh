@@ -51,6 +51,60 @@ expect_failure() {
 "$checker" "$repo_root/.github/workflows/ci.yml"
 "$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
+# Exercise the container's three builds with a synthetic agent-core checkout.
+(
+  cd "$temporary_root"
+  mkdir -p Scripts Sources/BrewMDMInventoryCore
+  source_path=Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift
+  echo 'import Foundation' > "$source_path"
+  {
+    echo "bash -c 'set -euo pipefail"
+    sed -n '/^            export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/,/^$/p' "$repo_root/.github/workflows/ci.yml" |
+      sed 's|/tmp/|./|g'
+  } > exercise.sh
+  cat > Scripts/build-linux-neutral.sh <<'BUILD'
+#!/bin/sh
+set -eu
+echo build >> calls
+n=$(wc -l < calls | tr -d ' ')
+case "$scenario:$n" in
+  recover:3|repeat:3|repeat:4|probe:2)
+    echo '*** Signal 11: Backtracing from ...'
+    echo 'closure #1 in AsyncOperationQueue.signalCompletion(_:) + 292 in swift-package'
+    exit 139 ;;
+  other:3) exit 139 ;;
+  compile:1) exit 1 ;;
+  unrelated:2) echo 'error: missing dependency'; exit 1 ;;
+  accepted:2) exit 0 ;;
+esac
+if grep -q '^import Darwin$' Sources/BrewMDMInventoryCore/SourceJSONPreflight.swift; then
+  echo "SourceJSONPreflight.swift:267:8: error: no such module 'Darwin'" >&2
+  exit 1
+fi
+BUILD
+  chmod +x Scripts/build-linux-neutral.sh
+  check_build() {
+    : > calls
+    result=0
+    scenario=$1 bash exercise.sh >output 2>&1 || result=$?
+    if [ "$result" != "$2" ] || [ "$(wc -l < calls)" -ne "$3" ] ||
+       [ "$(grep -c 'Retrying' output || true)" -ne "$4" ] ||
+       [ "$(cat "$source_path")" != 'import Foundation' ]; then
+      cat output >&2
+      echo "unexpected Linux-neutral result for $1: $result, $(wc -l < calls) builds" >&2
+      exit 1
+    fi
+  }
+  check_build normal 0 3 0
+  check_build recover 0 4 1
+  check_build probe 0 4 1
+  check_build repeat 139 4 1
+  check_build other 139 3 0
+  check_build compile 1 1 0
+  check_build unrelated 1 2 0
+  check_build accepted 1 2 0
+)
+
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/ci.yml"
 expect_failure macos-26-floor-check "$temporary_root/ci.yml"
