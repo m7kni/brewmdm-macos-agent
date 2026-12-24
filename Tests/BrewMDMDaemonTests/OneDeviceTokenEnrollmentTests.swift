@@ -276,7 +276,7 @@ struct OneDeviceTokenEnrollmentTests {
         let locks = Mutex(0)
         let custodian = mac.custodian(
             transport, sleep: { _ in }, whenInteractive: {},
-            beforeTokenLock: { [handoff = mac.handoff] in
+            beforeTokenLock: { [handoff = mac.handoff] _ in
                 // The first lock reads the token to claim with. The second holds it for the proof.
                 let isHold = locks.withLock { count in
                     count += 1
@@ -301,7 +301,7 @@ struct OneDeviceTokenEnrollmentTests {
         let locks = Mutex(0)
         let custodian = mac.custodian(
             transport, sleep: { _ in }, whenInteractive: {},
-            beforeTokenLock: { [file = mac.stagedTokenFile] in
+            beforeTokenLock: { [file = mac.stagedTokenFile] _ in
                 // The first lock reads the token. Every try to hold it for the first proof finds a new file.
                 let count = locks.withLock { count in
                     count += 1
@@ -486,7 +486,7 @@ private final class EnrollingMac: Sendable {
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in throw CancellationError() },
         profileToken: @escaping @Sendable () -> Data? = { nil },
         whenInteractive: (@Sendable () throws -> Void)? = nil,
-        beforeTokenLock: @escaping @Sendable () throws -> Void = {},
+        beforeTokenLock: @escaping @Sendable (Int32) throws -> Void = { _ in },
         waiting: WaitingForApproval? = nil,
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) -> BrewMDMEnrollmentCustodian {

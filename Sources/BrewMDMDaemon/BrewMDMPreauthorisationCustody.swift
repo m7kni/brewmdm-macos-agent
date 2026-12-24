@@ -66,7 +66,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
     private let fileGroup: gid_t
     private let beforeCapabilityUnlink: @Sendable () throws -> Void
     /// Runs between opening the token's file and locking it. Tests replace the file here.
-    private let beforeTokenLock: @Sendable () throws -> Void
+    private let beforeTokenLock: @Sendable (Int32) throws -> Void
 
     package init() {
         let account = getpwnam("brewmdm")?.pointee
@@ -77,7 +77,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         fileOwner = account?.pw_uid ?? uid_t.max
         fileGroup = account?.pw_gid ?? gid_t.max
         beforeCapabilityUnlink = {}
-        beforeTokenLock = {}
+        beforeTokenLock = { _ in }
     }
 
     package init(
@@ -88,7 +88,7 @@ package struct DarwinBrewMDMPreauthorisationConsumer: BrewMDMPreauthorisationCon
         fileOwner: uid_t,
         fileGroup: gid_t,
         beforeCapabilityUnlink: @escaping @Sendable () throws -> Void = {},
-        beforeTokenLock: @escaping @Sendable () throws -> Void = {}
+        beforeTokenLock: @escaping @Sendable (Int32) throws -> Void = { _ in }
     ) {
         self.testPath = testPath
         self.parentOwner = parentOwner
@@ -556,7 +556,7 @@ package struct DarwinBrewMDMPreauthorisationHandoff: Sendable {
     /// The locked token file already in custody, or nil when there is none. Anything that the
     /// installer did not put there is refused, not replaced. The caller closes it.
     private func openRetainedToken(_ parent: Int32, _ name: String) throws -> Int32? {
-        guard let descriptor = try openTokenAndLock(parent, name, beforeLock: beforeTokenLock) else { return nil }
+        guard let descriptor = try openTokenAndLock(parent, name, beforeLock: { _ in try beforeTokenLock() }) else { return nil }
         var status = stat()
         guard fstat(descriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG,
@@ -590,7 +590,7 @@ private struct TokenLockHeld: Error {}
 /// difference starts again. Whoever replaces or removes the file holds its lock, so the name
 /// stays with this file from here on.
 private func openTokenAndLock(
-    _ parent: Int32, _ name: String, beforeLock: () throws -> Void
+    _ parent: Int32, _ name: String, beforeLock: (Int32) throws -> Void
 ) throws -> Int32? {
     for _ in 0 ..< DarwinBrewMDMPreauthorisationCustodyContract.tokenLockAttempts {
         let descriptor = openat(
@@ -601,7 +601,7 @@ private func openTokenAndLock(
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
         do {
-            try beforeLock()
+            try beforeLock(descriptor)
             if try lockNamedFile(descriptor, parent, name) { return descriptor }
         } catch {
             _ = close(descriptor)
