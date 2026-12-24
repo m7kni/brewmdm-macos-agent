@@ -40,6 +40,37 @@ struct EndpointUpdateReceiptJournalTests {
     ))
   }
 
+  @Test("a late terminal answer cannot clean up a newer staged package")
+  func lateAnswerPreservesNewStage() async throws {
+    let fixture = try ReceiptFixture()
+    try await checkLateAnswer(fixture.store())
+    try await checkLateAnswer(InMemoryEndpointUpdateReceiptStore())
+  }
+
+  private func checkLateAnswer(_ store: some EndpointUpdateReceiptStoring) async throws {
+    let old = "00000000-0000-4000-8000-000000000001"
+    let next = "00000000-0000-4000-8000-000000000002"
+    let cleanup = ReceiptCleanup()
+    let other = EndpointUpdateReceiptJournal(
+      store: store, client: EndpointUpdateDeliveryClient(transport: ReceiptTransport()),
+      terminalCleanup: { try cleanup.run() }
+    )
+    try store.write(.terminalPending(manifestID: old, outcome: .applied, failure: nil))
+    let transport = ReceiptTransport(beforeReply: {
+      try await other.drain()
+      try await other.enqueueStage(manifestID: next)
+      try await other.drain()
+    })
+    let late = EndpointUpdateReceiptJournal(
+      store: store, client: EndpointUpdateDeliveryClient(transport: transport),
+      terminalCleanup: { try cleanup.run() }
+    )
+
+    await #expect(throws: EndpointUpdateReceiptJournalError.conflict) { try await late.drain() }
+    #expect(try store.read() == .staged(manifestID: next))
+    #expect(cleanup.calls == 1)
+  }
+
   @Test("each receipt phase survives a Darwin-store restart")
   func eachPhaseSurvivesDarwinStoreRestart() async throws {
     let fixture = try ReceiptFixture()
@@ -417,12 +448,16 @@ private actor ReceiptTransport: EndpointUpdateHTTPTransport {
   private var outcomes: [ReceiptTransportOutcome]
   private var requests = 0
 
-  init(outcomes: [ReceiptTransportOutcome] = []) {
+  private let beforeReply: @Sendable () async throws -> Void
+
+  init(outcomes: [ReceiptTransportOutcome] = [], beforeReply: @escaping @Sendable () async throws -> Void = {}) {
+    self.beforeReply = beforeReply
     self.outcomes = outcomes
   }
 
   func send(_ request: EndpointUpdateHTTPRequest) async throws -> EndpointUpdateHTTPResponse {
     requests += 1
+    try await beforeReply()
     let outcome = outcomes.isEmpty ? .success : outcomes.removeFirst()
     guard outcome == .success else { throw ReceiptTransportError.unavailable }
     return EndpointUpdateHTTPResponse(
