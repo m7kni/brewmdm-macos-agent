@@ -102,6 +102,13 @@ package func constructOptionalEndpointLogStream<Value: Sendable>(
     return nil
 }
 
+package func acquireEndpointLogStream<Value: Sendable>(
+    construct: @Sendable () async -> Value?,
+    sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+) async -> Value? {
+    await construct()
+}
+
 /// Records exhausted outbox construction on the existing read-only daemon
 /// status surface. `signingUnavailable` means no signing-capable outbox was
 /// constructed; it does not attribute the local construction failure to the
