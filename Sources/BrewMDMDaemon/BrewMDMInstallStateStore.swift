@@ -134,6 +134,7 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
     private let expectedStateGroupID: gid_t
     private let systemCalls: BrewMDMInstallStateStoreSystemCalls
     private let provisionsProductionDirectory: Bool
+    private let beforeOperationLock: (@Sendable (Int32) -> Void)?
     private let operationLock = NSRecursiveLock()
     private var operationDepth = 0
     private var operationDescriptor: Int32?
@@ -144,6 +145,7 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
         expectedDirectoryGroupID = 0
         expectedStateOwnerID = 0
         expectedStateGroupID = 0
+        beforeOperationLock = nil
         systemCalls = .live
         provisionsProductionDirectory = true
     }
@@ -156,6 +158,7 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
         expectedGroupID: gid_t = getegid(),
         expectedStateOwnerID: uid_t? = nil,
         expectedStateGroupID: gid_t? = nil,
+        beforeOperationLock: (@Sendable (Int32) -> Void)? = nil,
         systemCalls: BrewMDMInstallStateStoreSystemCalls = .live
     ) {
         directory = testDirectory
@@ -163,6 +166,7 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
         expectedDirectoryGroupID = expectedGroupID
         self.expectedStateOwnerID = expectedStateOwnerID ?? expectedOwnerID
         self.expectedStateGroupID = expectedStateGroupID ?? expectedGroupID
+        self.beforeOperationLock = beforeOperationLock
         self.systemCalls = systemCalls
         provisionsProductionDirectory = false
     }
@@ -317,8 +321,10 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
                   (status.st_mode & S_IFMT) == S_IFREG,
                   status.st_uid == expectedStateOwnerID,
                   status.st_gid == expectedStateGroupID,
-                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-                  flock(descriptor, LOCK_EX) == 0,
+                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
+            else { throw BrewMDMInstallStateError.unsafePath }
+            beforeOperationLock?(descriptor)
+            guard flock(descriptor, LOCK_EX) == 0,
                   fstat(descriptor, &status) == 0,
                   (status.st_mode & S_IFMT) == S_IFREG,
                   status.st_uid == expectedStateOwnerID,

@@ -278,40 +278,16 @@ struct BrewMDMInstallStateStoreTests {
     @Test("write and remove wait for the fixed exclusive installer lock")
     func writesAndRemovesSerializeAcrossStoreInstances() throws {
         let fixture = try InstallStateFixture()
-        let first = fixture.store()
-        let second = fixture.store()
-        let gate = InstallStateOperationGate()
-
-        DispatchQueue.global().async {
-            try? first.withExclusiveOperation {
-                gate.lockHeld.signal()
-                _ = gate.releaseLock.wait(timeout: .distantFuture)
-            }
+        let holder = fixture.store()
+        let state = fixture.state(suffix: "serialized")
+        try checkInstallerContention(holder: holder, directory: fixture.directory) { store in
+            try store.write(state)
         }
-        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
-
-        DispatchQueue.global().async {
-            try? second.write(fixture.state(suffix: "serialized"))
-            gate.operationCompleted.signal()
+        #expect(try holder.read() == state)
+        try checkInstallerContention(holder: holder, directory: fixture.directory) { store in
+            try store.remove()
         }
-        #expect(gate.operationCompleted.wait(timeout: .now()) == .timedOut)
-        gate.releaseLock.signal()
-        #expect(gate.operationCompleted.wait(timeout: .now() + 1) == .success)
-
-        DispatchQueue.global().async {
-            try? first.withExclusiveOperation {
-                gate.lockHeld.signal()
-                _ = gate.releaseLock.wait(timeout: .distantFuture)
-            }
-        }
-        #expect(gate.lockHeld.wait(timeout: .now() + 1) == .success)
-        DispatchQueue.global().async {
-            try? second.remove()
-            gate.operationCompleted.signal()
-        }
-        #expect(gate.operationCompleted.wait(timeout: .now()) == .timedOut)
-        gate.releaseLock.signal()
-        #expect(gate.operationCompleted.wait(timeout: .now() + 1) == .success)
+        #expect(throws: BrewMDMInstallStateError.absent) { try holder.read() }
     }
 }
 
@@ -357,10 +333,38 @@ private final class InstallStateCallCounter: @unchecked Sendable {
     var value = 0
 }
 
-private final class InstallStateOperationGate: @unchecked Sendable {
-    let lockHeld = DispatchSemaphore(value: 0)
-    let releaseLock = DispatchSemaphore(value: 0)
-    let operationCompleted = DispatchSemaphore(value: 0)
+// A separate thread can reach flock even when the cooperative pool is full.
+// Probe the contender's actual descriptor while the holder still owns the lock.
+func checkInstallerContention(
+    holder: DarwinBrewMDMInstallStateStore,
+    directory: URL,
+    whileBlocked: () -> Void = {},
+    operation: @escaping @Sendable (DarwinBrewMDMInstallStateStore) throws -> Void
+) throws {
+    let contended = DispatchSemaphore(value: 0)
+    let completed = DispatchSemaphore(value: 0)
+    let succeeded = DispatchSemaphore(value: 0)
+    let contender = DarwinBrewMDMInstallStateStore(testDirectory: directory.path, beforeOperationLock: { descriptor in
+        if flock(descriptor, LOCK_EX | LOCK_NB) == -1, errno == EWOULDBLOCK {
+            contended.signal()
+        }
+    })
+    try holder.withExclusiveOperation {
+        Thread.detachNewThread {
+            defer { completed.signal() }
+            do {
+                try operation(contender)
+                succeeded.signal()
+            } catch {
+                Issue.record(error)
+            }
+        }
+        try #require(contended.wait(timeout: .now() + 1) == .success)
+        #expect(completed.wait(timeout: .now()) == .timedOut)
+        whileBlocked()
+    }
+    try #require(completed.wait(timeout: .now() + 1) == .success)
+    #expect(succeeded.wait(timeout: .now()) == .success)
 }
 
 private final class InstallStateFixture: @unchecked Sendable {
