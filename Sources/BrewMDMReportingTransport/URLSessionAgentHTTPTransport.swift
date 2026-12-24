@@ -1196,12 +1196,7 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     if let idempotencyKey {
       request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
     }
-    if let policyDeliveryID {
-      guard path == Self.policyApplicationAcknowledgementsPath, method == "POST" else {
-        throw AgentHTTPTransportError.invalidRequest
-      }
-      request.setValue(policyDeliveryID.wireValue, forHTTPHeaderField: PolicyDeliveryMetadata.header)
-    }
+    try Self.applyPolicyDeliveryID(policyDeliveryID, to: &request, path: path, method: method)
     if let credential {
       let token = credential.withUnsafeBytes {
         Data($0).base64EncodedString()
@@ -1286,6 +1281,16 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       }
       throw AgentHTTPTransportError.transportFailed
     }
+  }
+
+  private static func applyPolicyDeliveryID(
+    _ id: PolicyDeliveryID?, to request: inout URLRequest, path: String, method: String
+  ) throws {
+    guard let id else { return }
+    guard path == policyApplicationAcknowledgementsPath, method == "POST" else {
+      throw AgentHTTPTransportError.invalidRequest
+    }
+    request.setValue(id.wireValue, forHTTPHeaderField: PolicyDeliveryMetadata.header)
   }
 
   private func endpoint(path: String, queryItems: [URLQueryItem] = []) -> URL {
