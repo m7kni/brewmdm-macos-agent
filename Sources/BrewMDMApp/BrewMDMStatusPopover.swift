@@ -289,7 +289,6 @@ struct BrewMDMStatusView: View {
     NSPasteboard.general.setString(value, forType: .string)
   }
 
-
   private var refreshButton: some View {
     Button(viewModel.isRefreshing ? "Refreshing…" : "Refresh") {
       Task { await viewModel.refresh() }
