@@ -1135,11 +1135,11 @@ package actor EndpointLogStreamOutbox {
     }
 
     private func expireRecords(_ state: inout State, now: UInt64) {
-        while let first = state.records.first,
-              now >= first.acceptedAt,
-              now - first.acceptedAt >= UInt64(EndpointLogStreamLimitsV1.batchMaximumAgeSeconds) {
-            state.records.removeFirst()
-            appendLoss(for: first, reason: .batchExpired, to: &state)
+        // A clock correction can put older acceptance times later in sequence order.
+        let maximumAge = UInt64(EndpointLogStreamLimitsV1.batchMaximumAgeSeconds)
+        let expired = state.records.filter { now >= $0.acceptedAt && now - $0.acceptedAt >= maximumAge }
+        if !expired.isEmpty {
+            discard(records: expired, reason: .batchExpired, from: &state)
         }
     }
 
