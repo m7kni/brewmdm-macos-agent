@@ -116,6 +116,32 @@ struct DarwinPolicyApplicationAcknowledgementJournalTests {
     #expect(entries.filter { !$0.delivered }.map(\.report) == [legacy])
   }
 
+  @Test("a rate limit holds the backlog and new acknowledgements across refreshes")
+  func rateLimitPausesAcknowledgements() async throws {
+    let directory = try makeJournalTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinPolicyApplicationAcknowledgementJournal(testDirectory: directory)
+    let server = RateLimitedAcknowledgementServer()
+    func reporter(after seconds: TimeInterval) -> PolicyApplicationAcknowledgementReporter {
+      PolicyApplicationAcknowledgementReporter(
+        sessionAcquirer: JournalSessionAcquirer(), transport: server, journal: journal,
+        now: { Date(timeIntervalSince1970: 1_785_753_600 + seconds) }, logger: { _ in }
+      )
+    }
+    _ = try journal.enqueue(.init(acknowledgement(revision: 1)))
+    _ = try journal.enqueue(.init(acknowledgement(revision: 2)))
+
+    await reporter(after: 0).flushPending()
+    await reporter(after: 119).recordAndDeliver(effectiveRevision: 3, outcome: .applied, reason: nil)
+    await reporter(after: 119).flushPending()
+    #expect(await server.revisions == [1])
+    #expect(try journal.pending().map(\.acknowledgement.effectiveRevision) == [1, 2, 3])
+
+    await reporter(after: 120).flushPending()
+    #expect(await server.revisions == [1, 1, 2, 3])
+    #expect(try journal.pending().isEmpty)
+  }
+
   @Test("a refused journal write makes recordAndDeliver log the existing failed event")
   func refusedJournalWriteIsLogged() async {
     let logger = JournalLogRecorder()
@@ -199,6 +225,24 @@ private struct RefusingJournal: PolicyApplicationAcknowledgementJournal {
 private struct JournalSessionAcquirer: DeviceSessionAcquiring {
   func acquireSession() throws -> DeviceSessionCredential {
     try DeviceSessionCredential(bytes: Data(0 ..< 32))
+  }
+}
+
+private actor RateLimitedAcknowledgementServer: PolicyApplicationAcknowledgementTransport {
+  private(set) var revisions: [UInt64] = []
+
+  func policyApplicationAcknowledgement(
+    body: Data, deliveryID _: PolicyDeliveryID?, credential _: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    let report = try PolicyApplicationAcknowledgementProtocolV1.decode(body)
+    revisions.append(report.effectiveRevision)
+    if revisions.count == 1 {
+      return AgentHTTPResponse(statusCode: 429, retryAfter: "120", body: Data())
+    }
+    return AgentHTTPResponse(
+      statusCode: 200, retryAfter: nil,
+      body: Data(#"{"status":"committed","receivedAt":"2026-08-03T10:42:00Z"}"#.utf8)
+    )
   }
 }
 
