@@ -393,7 +393,7 @@ actor BrewCommandObservationReceiverState {
 
 /// Dispatch owns a duplicate until cancellation completes. The receiver can
 /// close and rebind its original socket immediately, including during a drain.
-private final class ObservationReadWatch: @unchecked Sendable {
+private final class ObservationReadWatch: Sendable {
   private let source: DispatchSourceRead
 
   init?(_ descriptor: Int32, _ activity: AsyncStream<Void>.Continuation) {
