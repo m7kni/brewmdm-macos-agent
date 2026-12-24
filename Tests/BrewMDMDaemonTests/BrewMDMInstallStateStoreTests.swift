@@ -77,6 +77,44 @@ struct BrewMDMInstallStateStoreTests {
         #expect(try store.read() == state)
     }
 
+    @Test("an ownership component may begin with a combining mark")
+    func leadingMarkOwnership() throws {
+        let fixture = try InstallStateFixture()
+        let store = fixture.store()
+        let state = fixture.state(suffix: "\u{301}tool")
+        try HomebrewOwnershipMigration.requireExactTarget(state.ownership)
+        try store.write(state)
+        #expect(try store.read() == state)
+        #expect(BrewMDMHomebrewOwnershipRestorationPlan.matchesExactReadback(
+            expected: state.ownership, observed: state.ownership
+        ))
+    }
+
+    @Test("a spelling change keeps the recorded owner only for the same inode")
+    func renamedOwnership() throws {
+        let fixture = try InstallStateFixture()
+        let base = fixture.state(suffix: "K")
+        let volume = try #require(base.prefixVolumeUUID)
+        let recorded = HomebrewOwnershipEntry(
+            path: "/opt/homebrew/K", kind: .regularFile, owner: "original", group: "original",
+            ownerID: 812, groupID: 813, stableIdentity: .init(deviceID: 1, inode: 3)
+        )
+        let original = HomebrewOwnershipSnapshot(entries: Array(base.ownership.entries.dropLast()) + [recorded])
+        for inode: UInt64 in [3, 4] {
+            let current = HomebrewOwnershipEntry(
+                path: "/opt/homebrew/\u{212A}", kind: .regularFile, owner: "brewmdm", group: "brewmdm",
+                ownerID: 814, groupID: 815, stableIdentity: .init(deviceID: 2, inode: inode)
+            )
+            let restored = try BrewMDMHomebrewOwnershipRestorationPlan.make(
+                original: original, current: .init(entries: Array(base.ownership.entries.dropLast()) + [current]),
+                recordedPrefixVolumeUUID: volume, currentPrefixVolumeUUID: volume
+            )
+            let last = try #require(restored.entries.last)
+            #expect(last.ownerID == (inode == 3 ? 812 : UInt32(geteuid())))
+            #expect(last.groupID == (inode == 3 ? 813 : UInt32(getegid())))
+        }
+    }
+
     @Test("round-trips two paths that share one inode")
     func roundTripsSharedInodePaths() throws {
         let fixture = try InstallStateFixture()
@@ -390,7 +428,7 @@ func checkInstallerContention(
             }
         }
         try #require(contended.wait(timeout: .now() + 1) == .success)
-        #expect(completed.wait(timeout: .now()) == .timedOut)
+        #expect(completed.wait(timeout: .now() + .milliseconds(200)) == .timedOut)
         whileBlocked()
     }
     try #require(completed.wait(timeout: .now() + 1) == .success)

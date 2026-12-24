@@ -341,6 +341,14 @@ struct UpgradeSafetyIntegrationTests {
         #expect(try detector.runningBundleIdentifiers(identifiers) == (same ? [identifiers[0]] : identifiers))
     }
 
+    @Test("upgrade detection keeps both bundle spellings in the process sample")
+    func processSampleBundleKeys() throws {
+        let bundles = ["/K.app", "/\u{212A}.app", "/\u{301}Tools/Editor.app"]
+        let paths = (bundles + bundles).map { $0 + "/Contents/MacOS/tool" }
+        let candidates = try DarwinUpgradeSafetyBlockingProcessDetector.bundlePaths(in: paths)
+        #expect(candidates.map { Data($0.utf8) } == bundles.map { Data($0.utf8) })
+    }
+
     @Test("losing the running app's bundle metadata blocks a deadline start until observation recovers")
     func unreadableRunningBundleBlocksDeadlineStart() async throws {
         let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)

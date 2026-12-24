@@ -13,17 +13,19 @@ struct PendingAppRunningStateObserverTests {
         let first = "/Applications/K.app"
         let second = "/Applications/\u{212A}.app"
         let mixed = "/Applications/Editor.APP"
-        let sample = [first, second, mixed].map { $0 + "/Contents/MacOS/Tool" }.joined(separator: "\n")
+        let marked = "/\u{301}Tools/App.app"
+        let sample = [first, second, mixed, marked].map { $0 + "/Contents/MacOS/Tool" }.joined(separator: "\n")
         let runner = FixtureProcessRunner(result: .init(exitStatus: 0, stdout: Data(sample.utf8)))
         let observer = DarwinPendingAppRunningStateObserver(
             processRunner: runner,
             bundleIdentifierReader: { path, _ in
                 if path.utf8.elementsEqual(second.utf8) { return .identifier("example.invalid.second") }
+                if path == marked { return .identifier("example.invalid.marked") }
                 if path == mixed { return .identifier("example.invalid.editor") }
                 return .identifier("example.invalid.first")
             }
         ).observationPass()
-        for identifier in ["example.invalid.second", "example.invalid.editor"] {
+        for identifier in ["example.invalid.second", "example.invalid.editor", "example.invalid.marked"] {
             #expect(observer.observeRunningState(bundleIdentifier: identifier, sampledAt: sampledAt) == .init(
                 result: .observed, observedAt: sampledAt, runningState: .running
             ))

@@ -2201,6 +2201,26 @@ struct HomebrewContainmentCoordinatorTests {
         #expect((observer.observe(target: target) != .unavailable) == exists)
     }
 
+    @Test("manifest keys preserve directory entry bytes independently of the volume")
+    func manifestPathKeys() {
+        typealias Observer = DarwinHomebrewGreedyCaskArtifactObserver
+        let names = ["Contents/K", "Contents/\u{212A}"]
+        #expect(Set(names.map(Observer.manifestKey)).count == 2)
+        #expect(!Observer.safeGreedyCaskArtifactName("Contents/\u{301}tool"))
+        #expect(Observer.safeGreedyCaskArtifactName("\u{301}tool"))
+    }
+
+    @Test("a combining mark begins a new component in a contained relative link")
+    func greedyCaskArtifactLeadingMark() throws {
+        let fixture = try GreedyCaskFilesystemFixture(cask: "latest")
+        defer { fixture.remove() }
+        let file = fixture.appBundle.appendingPathComponent("Contents/\u{301}tool")
+        try Data("test".utf8).write(to: file)
+        try fixture.addLink("Contents/MacOS/tool", target: "../\u{301}tool")
+        let observer = DarwinHomebrewGreedyCaskArtifactObserver(prefix: fixture.root)
+        #expect(observer.observe(target: reference(.cask, "homebrew/cask/latest")) != .unavailable)
+    }
+
     @Test("greedy cask observer requires a canonical absolute staging link")
     func greedyCaskArtifactObserverRequiresCanonicalAbsoluteStagingLink() throws {
         let target = reference(.cask, "homebrew/cask/latest")

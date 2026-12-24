@@ -80,12 +80,13 @@ struct BrewCommandObservationRuntimeTests {
     let owner = try BrewCommandObservationSocket(
       path: path,
       pathLock: pathLock,
-      afterCloseIdentityCheck: {
+      unlinkOnClose: { socketPath in
         // Attempt the replacement on a separate open file description at
         // the exact point where close has checked the old socket's identity.
         if flock(contender, LOCK_EX | LOCK_NB) == -1, errno == EWOULDBLOCK {
           blocked.signal()
         }
+        return Darwin.unlink(socketPath)
       }
     )
     owner.close()
