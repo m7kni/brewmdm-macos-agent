@@ -10,6 +10,7 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
   private static let temporaryName = ".runtime-surface-status.v1.tmp"
   private static let lockName = ".runtime-surface-status.v1.lock"
   private let directory: String
+  private let onLock: (@Sendable (Int32) -> Void)?
   private let expectedOwnerID: uid_t
   private let expectedGroupID: gid_t
   private let synchronizeDirectory: @Sendable (Int32) -> Int32
@@ -18,11 +19,13 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
     directory: String = "/private/var/db/brewmdm",
     expectedOwnerID: uid_t = geteuid(),
     expectedGroupID: gid_t = getegid(),
+    onLock: (@Sendable (Int32) -> Void)? = nil,
     synchronizeDirectory: @escaping @Sendable (Int32) -> Int32 = Darwin.fsync
   ) {
     self.directory = directory
     self.expectedOwnerID = expectedOwnerID
     self.expectedGroupID = expectedGroupID
+    self.onLock = onLock
     self.synchronizeDirectory = synchronizeDirectory
   }
 
@@ -172,6 +175,7 @@ package actor DarwinRuntimeSurfaceStatusJournal: RuntimeSurfaceStatusJournal {
       fchmod(lock, S_IRUSR | S_IWUSR) == 0,
       flock(lock, LOCK_EX) == 0
     else { throw RuntimeSurfaceStatusReporterError.unavailable }
+    onLock?(lock)
     return try body(directoryDescriptor)
   }
 }

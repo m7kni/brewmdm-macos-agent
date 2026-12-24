@@ -35,11 +35,13 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     private static let processLock = Mutex(())
 
     private let directory: String
+    private let onLock: (@Sendable (Int32) -> Void)?
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
     private let systemCalls: DarwinAtomicPolicyTrustStoreSystemCalls
 
     package init() {
+        onLock = nil
         directory = Self.productionDirectory
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
@@ -49,8 +51,10 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
     package init(
         testDirectory: String,
         expectedOwnerID: uid_t,
-        expectedGroupID: gid_t
+        expectedGroupID: gid_t,
+        onLock: (@Sendable (Int32) -> Void)? = nil
     ) {
+        self.onLock = onLock
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
@@ -66,6 +70,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        onLock = nil
         self.systemCalls = systemCalls
     }
 
@@ -243,6 +248,7 @@ package final class DarwinAtomicPolicyTrustStore: PolicyTrustStore, Sendable {
             else {
                 throw PolicyTrustStoreError.persistenceFailure
             }
+            onLock?(descriptor)
             return try body()
         }
     }

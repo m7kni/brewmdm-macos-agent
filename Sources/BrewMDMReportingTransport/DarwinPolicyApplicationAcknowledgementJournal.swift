@@ -32,16 +32,19 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   private static let processLock = Mutex(())
 
   private let directory: String
+  private let onLock: (@Sendable (Int32) -> Void)?
   private let expectedOwnerID: uid_t
   private let expectedGroupID: gid_t
 
   private init() {
+    onLock = nil
     directory = Self.productionDirectory
     expectedOwnerID = geteuid()
     expectedGroupID = getegid()
   }
 
-  package init(testDirectory: URL) {
+  package init(testDirectory: URL, onLock: (@Sendable (Int32) -> Void)? = nil) {
+    self.onLock = onLock
     directory = testDirectory.path
     expectedOwnerID = geteuid()
     expectedGroupID = getegid()
@@ -215,6 +218,7 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
         (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
         flock(descriptor, LOCK_EX) == 0
       else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
+      onLock?(descriptor)
       return try body()
     }
   }
