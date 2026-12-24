@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Testing
 
 @testable import BrewMDMEndpointLogStreaming
 
@@ -80,4 +82,41 @@ final class DelayedFailingRecorderFactory: @unchecked Sendable {
         _ = DispatchSemaphore(value: 0).wait(timeout: .now() + delay)
         throw EndpointLogStreamError.persistence
     }
+}
+
+func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
+    try data.withUnsafeBytes { raw in
+        guard let baseAddress = raw.baseAddress else { throw EndpointLogStreamError.persistence }
+        var offset = 0
+        while offset < raw.count {
+            let count = Darwin.write(
+                descriptor,
+                baseAddress.advanced(by: offset),
+                raw.count - offset
+            )
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw EndpointLogStreamError.persistence }
+            offset += count
+        }
+    }
+}
+
+func constructionDeadlinePolicy(for factory: DelayedFailingRecorderFactory) -> ContainmentEndpointLogRetryPolicy {
+    // Hold time at admission until construction starts. A late dispatch
+    // otherwise correctly skips construction and exercises a different path.
+    let start = ContinuousClock.now
+    var policy = ContainmentEndpointLogRetryPolicy.testing(
+        maximumAttempts: 1,
+        wallClockBudget: .milliseconds(30),
+        attemptTimeout: .milliseconds(20)
+    )
+    policy.now = { factory.attempts == 0 ? start : .now }
+    policy.waitUntil = { deadline in
+        #expect(deadline == start + .milliseconds(20))
+        while factory.attempts == 0, ContinuousClock.now - start < .milliseconds(500) {
+            await Task.yield()
+        }
+        try? await Task.sleep(until: deadline, clock: .continuous)
+    }
+    return policy
 }

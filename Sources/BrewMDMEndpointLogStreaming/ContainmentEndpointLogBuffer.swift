@@ -9,6 +9,10 @@ package struct ContainmentEndpointLogRetryPolicy: Sendable {
     package let wallClockBudget: Duration
     package let attemptTimeout: Duration
     package let retryDelay: Duration
+    package var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    package var waitUntil: @Sendable (ContinuousClock.Instant) async -> Void = { deadline in
+        try? await Task.sleep(until: deadline, clock: .continuous)
+    }
 
     package static let production = Self(
         maximumAttempts: ContainmentEndpointLogBuffer.maximumFlushAttempts,
@@ -224,8 +228,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     }
 
     package func flush() async {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: retryPolicy.wallClockBudget)
+        let deadline = retryPolicy.now().advanced(by: retryPolicy.wallClockBudget)
         guard await beginFlushSession(deadline: deadline) else { return }
         var cutoff: UInt64?
         var fallbackMarkers: [ContainmentEndpointLogDiscardMarker] = []
@@ -244,15 +247,14 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         _ work: FlushWork,
         deadline: ContinuousClock.Instant
     ) async -> ContainmentEndpointLogDiscardMarker? {
-        let clock = ContinuousClock()
         var attempts = 0
         var completed = false
         var reason = "unconfirmed"
         while attempts < retryPolicy.maximumAttempts,
-              clock.now < deadline
+              retryPolicy.now() < deadline
         {
             attempts += 1
-            let attemptDeadline = min(deadline, clock.now.advanced(by: retryPolicy.attemptTimeout))
+            let attemptDeadline = min(deadline, retryPolicy.now().advanced(by: retryPolicy.attemptTimeout))
             let result = await attempt(work.operation, deadline: attemptDeadline)
             switch result {
             case .completed:
@@ -270,8 +272,8 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             }
             if completed { break }
             guard attempts < retryPolicy.maximumAttempts else { break }
-            guard clock.now < deadline else { break }
-            let delay = min(retryPolicy.retryDelay, clock.now.duration(to: deadline))
+            guard retryPolicy.now() < deadline else { break }
+            let delay = min(retryPolicy.retryDelay, retryPolicy.now().duration(to: deadline))
             try? await Task.sleep(for: delay)
         }
 
@@ -387,7 +389,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
                 // A synchronous factory can ignore cancellation. Do not let
                 // one that completes after this attempt's deadline admit or
                 // persist an operation after the fallback has been emitted.
-                guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                guard !Task.isCancelled, self.retryPolicy.now() < deadline else { return }
                 do {
                     try await recorder.recordContainment(operation)
                     continuation.yield(.completed)
@@ -399,7 +401,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
             }
         }
         let timeoutTask = Task {
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            await self.retryPolicy.waitUntil(deadline)
             guard !Task.isCancelled else { return }
             continuation.yield(.timedOut)
         }
@@ -444,8 +446,7 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
     }
 
     private func beginFlushSession(deadline: ContinuousClock.Instant) async -> Bool {
-        let clock = ContinuousClock()
-        while clock.now < deadline {
+        while retryPolicy.now() < deadline {
             if let started = tryBeginFlushSession() {
                 return started
             }
@@ -504,11 +505,11 @@ package final class ContainmentEndpointLogBuffer: BrewMDMEndpointLogging,
         // cooperative executor available to enforce the original deadline.
         let built: (any EndpointLogStreamRecording)? = await withCheckedContinuation { continuation in
             DispatchQueue(label: "app.brewmdm.endpoint-log-construction").async {
-                guard ContinuousClock.now < deadline else { return continuation.resume(returning: nil) }
+                guard self.retryPolicy.now() < deadline else { return continuation.resume(returning: nil) }
                 continuation.resume(returning: try? recorderFactory())
             }
         }
-        guard let built, !Task.isCancelled, ContinuousClock.now < deadline else { return .factoryFailed }
+        guard let built, !Task.isCancelled, self.retryPolicy.now() < deadline else { return .factoryFailed }
         return lock.withLock {
             if let recorder { return .recorder(recorder) }
             recorder = built

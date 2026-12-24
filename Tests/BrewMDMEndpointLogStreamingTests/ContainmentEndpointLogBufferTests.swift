@@ -281,11 +281,7 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
         base: BrewMDMDiscardingEndpointLogger(),
         recorder: nil,
         recorderFactory: { try factory.makeRecorder() },
-        retryPolicy: .testing(
-            maximumAttempts: 1,
-            wallClockBudget: .milliseconds(30),
-            attemptTimeout: .milliseconds(20)
-        ),
+        retryPolicy: constructionDeadlinePolicy(for: factory),
         fallbackLossMarker: { fallback.record($0) }
     )
     buffer.record(containmentRecord("bounded-construction"))
@@ -1085,22 +1081,5 @@ private final class FailingContainmentCommitBoundary: @unchecked Sendable {
             lock: { flock($0, LOCK_EX | LOCK_NB) },
             fsync: { Darwin.fsync($0) }
         )
-    }
-}
-
-func writeContainmentTestData(_ data: Data, to descriptor: Int32) throws {
-    try data.withUnsafeBytes { raw in
-        guard let baseAddress = raw.baseAddress else { throw EndpointLogStreamError.persistence }
-        var offset = 0
-        while offset < raw.count {
-            let count = Darwin.write(
-                descriptor,
-                baseAddress.advanced(by: offset),
-                raw.count - offset
-            )
-            if count < 0, errno == EINTR { continue }
-            guard count > 0 else { throw EndpointLogStreamError.persistence }
-            offset += count
-        }
     }
 }
