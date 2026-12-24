@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import BrewMDMMacOSProcess
@@ -5,7 +6,20 @@ import Testing
 func packageHomeFactory(
     directory: URL = FileManager.default.temporaryDirectory
 ) -> @Sendable () throws -> HomebrewPackageExecutionHome {
-    { try HomebrewPackageExecutionHome(parentPath: directory.path) }
+    let parent = PackageHomeParent(directory: directory)
+    return { try HomebrewPackageExecutionHome(parentPath: parent.path) }
+}
+
+// IsolatedExecutionHome creates the parent with mode 0700 on first use.
+// Keep it for the runner's lifetime and remove only the empty directory.
+private final class PackageHomeParent: Sendable {
+    let path: String
+
+    init(directory: URL) {
+        path = directory.appendingPathComponent(UUID().uuidString, isDirectory: true).path
+    }
+
+    deinit { _ = rmdir(path) }
 }
 
 @Test("package runners get a private parent even when the temporary directory is shared")
@@ -16,8 +30,7 @@ func packageHomeUnderSharedTemporaryDirectory() throws {
     defer { try? files.removeItem(at: shared) }
     try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
 
-    do {
-        let makeHome = packageHomeFactory(directory: shared)
+    try withExtendedLifetime(packageHomeFactory(directory: shared)) { makeHome in
         let first = try makeHome()
         let second = try makeHome()
         try first.validateImmediatelyBeforeSpawn()
