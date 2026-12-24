@@ -980,6 +980,57 @@ struct BrewMDMEnrollmentCustodianTests {
         #expect(await fixture.custodian.hasActiveSession())
     }
 
+    @Test("an inherited binding descriptor does not delay an acknowledged publication", arguments: [false, true])
+    func passiveBootstrapWithInheritedBinding(_ lostReply: Bool) async throws {
+        let fixture = try await ScriptBootstrapFixture()
+        let key = try await fixture.signingKey.publicKeyX963()
+        let inherited = Mutex<Int32>(-1)
+        defer { inherited.withLock { if $0 >= 0 { _ = close($0) } } }
+        let reader = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: fixture.directory.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            onBindingLock: { descriptor in
+                inherited.withLock { $0 = fcntl(descriptor, F_DUPFD_CLOEXEC, 0) }
+            }
+        )
+        let transport = try await fixture.makeTransport(dropFirstAcknowledgementReply: lostReply) {
+            // Another read ends after the server commits but before its answer reaches the daemon.
+            do {
+                try reader.withScriptBootstrapBinding(verifyingWith: key) { _, _ in }
+            } catch {
+                Issue.record(error)
+            }
+        }
+        let ready = try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        #expect(inherited.withLock { $0 >= 0 })
+        #expect(await transport.acknowledgeCount == 1)
+        #expect(await transport.inspectCount == (lostReply ? 2 : 1))
+        #expect(await fixture.custodian.hasActiveSession())
+        try fixture.ledger(expected: ready.publicationID).validateExisting()
+    }
+
+    @Test("a busy binding defers scripts until a later cycle without losing enrolment")
+    func passiveBootstrapRecoversAfterBindingContention() async throws {
+        let fixture = try await ScriptBootstrapFixture()
+        let url = fixture.directory.directory.appending(path: ".enrollment-binding.v4.lock")
+        let held = open(url.path, O_RDWR | O_CLOEXEC)
+        try #require(held >= 0)
+        defer { _ = close(held) }
+        let transport = try await fixture.makeTransport(onAcknowledgement: {
+            #expect(flock(held, LOCK_EX | LOCK_NB) == 0)
+        })
+        await #expect(throws: ScriptReplayBootstrapError.retry) {
+            try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        }
+        #expect(await transport.acknowledgeCount == 1)
+        #expect(await fixture.custodian.hasActiveSession())
+
+        try #require(flock(held, LOCK_UN) == 0)
+        let ready = try await fixture.custodian.reconcileScriptReplayBootstrap(using: transport)
+        #expect(await transport.acknowledgeCount == 1)
+        #expect(await transport.inspectCount == 2)
+        try fixture.ledger(expected: ready.publicationID).validateExisting()
+    }
+
     @Test("a session that moves after acknowledgement requires a new inspection")
     func passiveScriptBootstrapRechecksGeneration() async throws {
         let fixture = try await ScriptBootstrapFixture()
