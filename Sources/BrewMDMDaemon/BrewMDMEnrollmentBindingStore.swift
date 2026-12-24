@@ -346,6 +346,9 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
             else {
                 throw BrewMDMEnrollmentBindingError.unsafeRecord
             }
+            // A child between fork and exec may still have a copy when the next
+            // bootstrap check tries to take the lock without waiting.
+            defer { _ = flock(descriptor, LOCK_UN) }
             onBindingLock?(descriptor)
             return try body()
         }
