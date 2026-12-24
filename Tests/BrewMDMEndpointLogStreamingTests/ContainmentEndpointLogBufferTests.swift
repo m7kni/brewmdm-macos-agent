@@ -275,6 +275,7 @@ func containmentFactoryFailureIsDistinctFromConfiguredAbsence() async {
 
 @Test("recorder construction is bounded by the original flush deadline")
 func containmentRecorderConstructionSharesFlushDeadline() async {
+    let fallback = CapturingFallbackLossMarker()
     let factory = DelayedFailingRecorderFactory(delay: .seconds(1))
     let buffer = ContainmentEndpointLogBuffer(
         base: BrewMDMDiscardingEndpointLogger(),
@@ -284,7 +285,8 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
             maximumAttempts: 1,
             wallClockBudget: .milliseconds(30),
             attemptTimeout: .milliseconds(20)
-        )
+        ),
+        fallbackLossMarker: { fallback.record($0) }
     )
     buffer.record(containmentRecord("bounded-construction"))
     let clock = ContinuousClock()
@@ -294,6 +296,7 @@ func containmentRecorderConstructionSharesFlushDeadline() async {
 
     #expect(started.duration(to: clock.now) < .milliseconds(500))
     #expect(factory.attempts == 1)
+    #expect(fallback.markers.map(\.recordCount) == [1])
 }
 
 @Test("exhausted marker admission makes a best-effort structured marker attempt")
