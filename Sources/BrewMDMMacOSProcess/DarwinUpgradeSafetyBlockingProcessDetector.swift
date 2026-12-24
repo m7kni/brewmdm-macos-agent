@@ -1,6 +1,7 @@
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Darwin
+import Foundation
 
 /// Reads apps in all user sessions from Darwin's process table, not the daemon's
 /// Launch Services session. PIDs and paths stay local to the probe. It cannot
@@ -28,7 +29,7 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
         guard let paths = executablePaths(), !paths.isEmpty else {
             throw UpgradeSafetyDeferralError.detectionUnavailable
         }
-        var bundles: Set<String> = []
+        var bundles: Set<Data> = []
         var running: Set<String> = []
         for path in paths {
             let components = path.split(separator: "/")
@@ -37,7 +38,7 @@ package struct DarwinUpgradeSafetyBlockingProcessDetector:
             }
             for index in components.indices.dropLast() where components[index].lowercased().hasSuffix(".app") {
                 let bundle = "/" + components[...index].joined(separator: "/")
-                guard bundles.insert(bundle).inserted else { continue }
+                guard bundles.insert(Data(bundle.utf8)).inserted else { continue }
                 guard bundles.count <= DarwinPendingAppRunningStateObserver.defaultMaximumCandidateBundles else {
                     throw UpgradeSafetyDeferralError.detectionUnavailable
                 }
