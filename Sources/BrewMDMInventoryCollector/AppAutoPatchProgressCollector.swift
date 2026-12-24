@@ -903,7 +903,7 @@ package struct DarwinAppAutoPatchStateReader: AppAutoPatchStateReading {
         var sawPath = false
         var incomplete = false
         for path in executablePaths {
-            guard let path, path.hasPrefix("/") else {
+            guard let path, path.utf8.first == 0x2F else {
                 incomplete = true
                 continue
             }

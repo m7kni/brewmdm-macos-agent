@@ -634,19 +634,19 @@ private func splitCustodyPath(_ path: String) -> (String, String) {
 }
 
 private func openCustodyDirectory(_ path: String) throws -> Int32 {
-    guard path.first == "/", !path.contains("//") else {
+    guard path.utf8.first == 0x2F, !path.utf8.contains([0x2F, 0x2F]) else {
         throw BrewMDMPreauthorisationCustodyError.unsafeRecord
     }
     var descriptor = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard descriptor >= 0 else {
         throw BrewMDMPreauthorisationCustodyError.unsafeRecord
     }
-    for component in path.split(separator: "/") {
+    for component in path.unicodeScalars.split(separator: "/").map(String.init) {
         guard component != ".", component != ".." else {
             _ = close(descriptor)
             throw BrewMDMPreauthorisationCustodyError.unsafeRecord
         }
-        let next = openCustodyDirectoryEntry(descriptor, String(component))
+        let next = openCustodyDirectoryEntry(descriptor, component)
         let savedErrno = errno
         _ = close(descriptor)
         guard next >= 0 else {

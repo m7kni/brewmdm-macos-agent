@@ -552,7 +552,7 @@ package enum BrewMDMServiceHomeDirectory {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed
             }
             if entryName == "." || entryName == ".." { continue }
-            guard !entryName.isEmpty, !entryName.contains("/") else {
+            guard !entryName.isEmpty, !entryName.utf8.contains(0x2F) else {
                 throw BrewMDMServiceAccountLifecycleError.readbackFailed
             }
             try budget.consume()

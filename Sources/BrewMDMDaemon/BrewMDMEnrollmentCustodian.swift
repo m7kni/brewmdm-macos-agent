@@ -431,9 +431,9 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
               let projected = try? BrewMDMDaemonStatusSnapshot.status(
                 state: stored.state,
                 blockingReason: stored.blockingReason,
-                lastCheckInAt: [stored.lastCheckInAt, operations?.lastCheckInAt]
-                    .compactMap { $0 }
-                    .max(),
+                // The journal is a restart fallback. A live check-in can have
+                // an earlier wall time after the Mac corrects its clock.
+                lastCheckInAt: stored.lastCheckInAt ?? operations?.lastCheckInAt,
                 compliance: stored.compliance,
                 complianceOutcome: stored.complianceOutcome,
                 activeOperation: operations != nil ? operations?.active : stored.activeOperation,
@@ -559,16 +559,16 @@ package struct BrewMDMDaemonOperationProjection: Sendable {
             } else {
                 state = .failed
             }
-            finishedAt = try envelope.result.map(decodeOperationResultV1)?.completedAt
-                ?? envelope.resultReceipt.map(decodeOperationResultReceiptV1)?.acceptedAt
-                ?? record.updatedAt
+            // The agent stamps both the result and journal locally. Receipt
+            // acceptance belongs to the server clock and may describe a replay.
+            finishedAt = try envelope.result.map(decodeOperationResultV1)?.completedAt ?? record.updatedAt
         case "prelaunch-failed", "post-start-failed":
-            guard let receipt = try envelope.failureReceipt.map(decodeOperationFailureReceiptV1)
+            guard try envelope.failureReceipt.map(decodeOperationFailureReceiptV1) != nil
             else {
                 return nil
             }
             state = .failed
-            finishedAt = receipt.acceptedAt
+            finishedAt = record.updatedAt
         default:
             return nil
         }

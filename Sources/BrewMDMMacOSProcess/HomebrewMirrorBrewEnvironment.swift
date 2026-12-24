@@ -240,7 +240,7 @@ package enum HomebrewMirrorBrewEnvironment {
         }
         // `cd -- -` is the previous directory, not one named "-".
         guard targetDirectory != "-" else { return nil }
-        if !targetDirectory.hasPrefix("/") {
+        if targetDirectory.utf8.first != 0x2F {
             targetDirectory = (link as NSString).deletingLastPathComponent + "/" + targetDirectory
         }
         var repositories: Set<FileIdentity> = []
@@ -252,9 +252,9 @@ package enum HomebrewMirrorBrewEnvironment {
     }
 
     /// An absolute path with `.` and `..` removed by text alone.
-    private static func textuallyResolved(_ path: String) -> String {
-        var components: [Substring] = []
-        for component in path.split(separator: "/") where component != "." {
+    static func textuallyResolved(_ path: String) -> String {
+        var components: [String] = []
+        for component in path.unicodeScalars.split(separator: "/").map(String.init) where component != "." {
             if component == ".." {
                 _ = components.popLast()
             } else {

@@ -36,7 +36,7 @@ enum HomebrewTapReference {
         if let scheme = remote.range(of: "^[a-z][a-z0-9+.-]*://", options: .regularExpression) {
             rest = remote[scheme.upperBound...]
         }
-        if let at = rest.firstIndex(of: "@"), at != rest.startIndex, !rest[..<at].contains("/") {
+        if let at = rest.firstIndex(of: "@"), at != rest.startIndex, !rest[..<at].utf8.contains(0x2F) {
             rest = rest[rest.index(after: at)...]
         }
         return String(rest.prefix { $0 != "/" && $0 != ":" })
@@ -60,7 +60,7 @@ struct HomebrewInstalledTapRemoteReader: Sendable {
 
     func remote(ofTap identity: String) -> HomebrewInstalledTapRemote {
         guard HomebrewProcessSpecification.isCanonicalTapName(identity) else { return .unknown }
-        let parts = identity.split(separator: "/")
+        let parts = identity.unicodeScalars.split(separator: "/").map(String.init)
         let tap = "\(tapsDirectory)/\(parts[0])/homebrew-\(parts[1])"
         var status = stat()
         guard lstat(tap, &status) == 0 else { return errno == ENOENT ? .notInstalled : .unknown }

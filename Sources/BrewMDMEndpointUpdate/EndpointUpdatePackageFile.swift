@@ -25,7 +25,7 @@ package struct EndpointUpdatePackageFile: Sendable {
         guard !component.isEmpty,
               component != ".",
               component != "..",
-              !component.contains("/"),
+              !component.utf8.contains(0x2F),
               let directory = canonicalDirectory(url.deletingLastPathComponent().path)
         else {
             throw EndpointUpdatePackageDownloadError.rejected

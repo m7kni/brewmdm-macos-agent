@@ -378,7 +378,7 @@ package final class DarwinManagedScriptRunLedger: ManagedScriptRunLedger, @unche
     private func withDirectory<Value>(_ body: (Int32) throws -> Value) throws -> Value {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        guard geteuid() != 0, directory.hasPrefix("/"), !directory.utf8.contains(0) else { throw Failure.historyInvalid }
+        guard geteuid() != 0, directory.utf8.first == 0x2F, !directory.utf8.contains(0) else { throw Failure.historyInvalid }
         let parent = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard parent >= 0 else {
             if errno == ELOOP || errno == ENOTDIR { throw Failure.historyInvalid }

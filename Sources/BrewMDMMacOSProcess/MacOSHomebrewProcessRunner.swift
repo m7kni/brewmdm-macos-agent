@@ -564,7 +564,7 @@ package struct TapRepositoryConfiguration: Sendable {
     }
 
     package func validate(tapName: String) throws {
-        let components = tapName.split(separator: "/", omittingEmptySubsequences: false)
+        let components = tapName.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard components.count == 2,
               !components[0].isEmpty,
               !components[1].isEmpty

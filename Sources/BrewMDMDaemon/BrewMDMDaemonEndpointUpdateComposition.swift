@@ -482,8 +482,8 @@ struct BrewMDMDaemonEndpointUpdateTransport:
         body: Data?
     ) throws -> URLRequest {
         guard let url = URL(string: path, relativeTo: baseOrigin)?.absoluteURL,
-              path.hasPrefix("/"),
-              url.path == path,
+              path.utf8.first == 0x2F,
+              url.path.utf8.elementsEqual(path.utf8),
               url.query == nil,
               url.fragment == nil,
               url.scheme == baseOrigin.scheme,
