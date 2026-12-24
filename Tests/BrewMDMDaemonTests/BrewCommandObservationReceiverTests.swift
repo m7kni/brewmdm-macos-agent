@@ -330,7 +330,12 @@ struct BrewCommandObservationReceiverTests {
     )
 
     let task = Task { await runtime.run() }
-    for _ in 0..<200 where recorder.snapshot().counters.isEmpty { await Task.yield() }
+    // The socket and report tasks run independently. Cancelling as soon as
+    // one completes can prevent the other from getting its first turn.
+    let deadline = ContinuousClock.now + .seconds(5)
+    while (recorder.snapshot().counters.isEmpty || state.sleeps.isEmpty) && ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(1))
+    }
     task.cancel()
     await task.value
 
