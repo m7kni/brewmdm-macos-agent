@@ -4,7 +4,7 @@ import Foundation
 import Synchronization
 import Testing
 
-@testable import BrewMDMDaemonExecutable
+@testable import BrewMDMDaemon
 
 @Test("Recorder retries cap, recover on durable progress and log only transitions", .timeLimit(.minutes(1)))
 func recorderRetryTransitions() async throws {
