@@ -144,6 +144,75 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(mac.custodyHolds("pre-authorisation.v1") == (firstSource == profileSource))
     }
 
+    @Test("sharing the initial token read does not block proof of the claim")
+    func inheritedTokenReadAllowsProof() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport()
+        let inherited = Mutex<Int32?>(nil)
+        defer { inherited.withLock { if let copy = $0 { _ = close(copy) } } }
+        let custodian = mac.custodian(transport, beforeTokenLock: { descriptor in
+            try inherited.withLock { copy in
+                guard copy == nil else { return }
+                let duplicate = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+                try #require(duplicate >= 0)
+                copy = duplicate
+            }
+        })
+
+        try await custodian.establishSession()
+
+        #expect(await transport.steps == ["claim", "proof", "challenge", "completion"])
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
+    @Test("an inherited proof descriptor cannot block the next token", arguments: [tokenSource, profileSource])
+    func inheritedProofDescriptorAllowsReplacement(_ replacement: String) async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        if replacement == tokenSource { try mac.stage(newerToken) }
+        let transport = ClaimRouteTransport(proofFailures: 5, tokens: [stagedToken, newerToken])
+        let opens = Mutex(0)
+        let inherited = Mutex<Int32?>(nil)
+        @Sendable func closeCopy() {
+            inherited.withLock { copy in
+                if let descriptor = copy { _ = close(descriptor) }
+                copy = nil
+            }
+        }
+        defer { closeCopy() }
+        let custodian = mac.custodian(
+            transport, sleep: { _ in }, profileToken: { newerToken },
+            whenInteractive: {
+                // Proof retries have ended, but a child has yet to exec.
+                guard inherited.withLock({ $0 != nil }) else {
+                    Issue.record("Expected the first proof descriptor to be shared")
+                    throw CancellationError()
+                }
+                if replacement == tokenSource {
+                    let outcome = try mac.handoff.install()
+                    closeCopy()
+                    #expect(outcome == .replaced)
+                } else {
+                    try mac.configure(tokenKeys: profileSource)
+                }
+            },
+            beforeTokenLock: { descriptor in
+                // The first open reads the token. The second holds it through proof.
+                let isProof = opens.withLock { count in count += 1; return count == 2 }
+                if isProof {
+                    let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+                    try #require(copy >= 0)
+                    inherited.withLock { $0 = copy }
+                }
+            }
+        )
+
+        try await custodian.establishSession()
+
+        #expect(await transport.claimedTokens == [stagedToken, newerToken])
+        #expect(await custodian.hasActiveSession())
+        #expect(!mac.custodyHolds("pre-authorisation.v1"))
+    }
+
     @Test("a newer profile token ends the approval wait that followed an unanswered claim")
     func newerProfileTokenEndsTheApprovalWait() async throws {
         let mac = try EnrollingMac(tokenKeys: profileSource)
