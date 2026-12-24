@@ -7,7 +7,7 @@ import Testing
 @Test("a failed script state replacement releases its temporary file and can be retried")
 func failedScriptStateReplacement() throws {
     // Foundation leaves /var in the path, which is a symbolic link the runner refuses.
-    let temporary = try #require(Darwin.realpath(NSTemporaryDirectory(), nil))
+    let temporary = try #require(realpath(NSTemporaryDirectory(), nil))
     defer { free(temporary) }
     let root = URL(filePath: String(cString: temporary)).appending(path: UUID().uuidString)
     let owner = ScriptRunnerOwner(userID: geteuid(), groupID: getegid())
