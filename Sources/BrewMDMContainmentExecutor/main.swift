@@ -6,6 +6,7 @@ import BrewMDMInventoryCollector
 import BrewMDMLogging
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
+import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
