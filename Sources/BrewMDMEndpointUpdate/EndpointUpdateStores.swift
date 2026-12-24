@@ -8,6 +8,21 @@ package enum EndpointUpdateStoreError: Error, Equatable, Sendable {
     case persistence
 }
 
+/// Called under the writer lock. A process can die between exclusive
+/// creation and rename. Only reclaim a private, single-link staging file.
+private func removeInterruptedWrite(_ name: String, in directory: Int32, owner: uid_t, group: gid_t) throws {
+    var status = stat()
+    guard fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+        if errno == ENOENT { return }
+        throw EndpointUpdateStoreError.persistence
+    }
+    guard (status.st_mode & S_IFMT) == S_IFREG,
+          status.st_mode & 0o7777 == 0o600,
+          status.st_uid == owner, status.st_gid == group,
+          status.st_nlink == 1, unlinkat(directory, name, 0) == 0
+    else { throw EndpointUpdateStoreError.persistence }
+}
+
 package protocol EndpointUpdateStagedPackageReading: Sendable {
     func read() throws -> EndpointUpdateStagedPackage?
 }
@@ -103,6 +118,9 @@ package final class DarwinEndpointUpdateStore: EndpointUpdateStagingStore, Senda
                   ) == staged.manifest.packageSha256
             else {
                 throw EndpointUpdateStoreError.persistence
+            }
+            for name in [Self.packageTemporaryName, Self.recordTemporaryName] {
+                try removeInterruptedWrite(name, in: directoryDescriptor, owner: expectedOwnerID, group: expectedGroupID)
             }
             try writeAtomically(
                 staged.packageData,
@@ -495,6 +513,7 @@ package final class DarwinEndpointUpdateRollbackFloorStore: EndpointUpdateRollba
     }
 
     private func write(_ floor: UInt64, directoryDescriptor: Int32) throws {
+        try removeInterruptedWrite(Self.temporaryName, in: directoryDescriptor, owner: expectedOwnerID, group: expectedGroupID)
         let descriptor = openat(
             directoryDescriptor,
             Self.temporaryName,
