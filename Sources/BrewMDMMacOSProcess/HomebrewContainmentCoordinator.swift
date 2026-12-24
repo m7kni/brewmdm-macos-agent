@@ -592,13 +592,26 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         let payload: Data
     }
 
+    private struct EntryLocation: Hashable {
+        let parent: Data
+        let device: UInt64
+        let inode: UInt64
+
+        init(parent: String, identity: FileIdentity) {
+            self.parent = Data(parent.utf8)
+            device = identity.device
+            inode = identity.inode
+        }
+    }
+
     private struct ManifestInventory {
         let rootIdentity: FileIdentity
-        let records: [String: ManifestRecord]
+        let records: [Data: ManifestRecord]
+        let locations: [EntryLocation: ManifestRecord]
     }
 
     private struct ManifestState {
-        var records: [String: ManifestRecord] = [:]
+        var records: [Data: ManifestRecord] = [:]
         var entries = 0
         var bytes = 0
         var relativePathBytes = 0
@@ -618,14 +631,14 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         mutating func append(_ record: ManifestRecord) throws {
             let pathBytes = record.path.lengthOfBytes(using: .utf8)
             try validate(path: record.path)
-            guard records[record.path] == nil,
+            guard records[Data(record.path.utf8)] == nil,
                   relativePathBytes <= DarwinHomebrewGreedyCaskArtifactObserver.maximumAggregateRelativePathBytes
                     - pathBytes
             else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             relativePathBytes += pathBytes
-            records[record.path] = record
+            records[Data(record.path.utf8)] = record
         }
     }
 
@@ -637,7 +650,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
     private struct FinalValidationState {
         let inventory: ManifestInventory
         let deadline: Date
-        var visited = Set<String>()
+        var visited = Set<Data>()
     }
 
     private func manifest(root: Descriptor, deadline: Date) throws -> ManifestInventory {
@@ -647,7 +660,12 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         guard try identity(of: root.rawValue) == rootIdentity else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        return ManifestInventory(rootIdentity: rootIdentity, records: state.records)
+        var locations: [EntryLocation: ManifestRecord] = [:]
+        for record in state.records.values {
+            let parent = record.path.split(separator: "/").dropLast().joined(separator: "/")
+            locations[EntryLocation(parent: parent, identity: record.identity)] = record
+        }
+        return ManifestInventory(rootIdentity: rootIdentity, records: state.records, locations: locations)
     }
 
     private func manifestBytes(_ inventory: ManifestInventory, deadline: Date) throws -> Data {
@@ -761,7 +779,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         guard !stack.isEmpty else { throw HomebrewContainmentCoordinatorError.invalidState }
         _ = stack.popLast()
         var pending = try Self.linkTargetComponents(from: link.payload)
-        var expandedLinks: Set<String> = [link.path]
+        var expandedLinks: Set<Data> = [Data(link.path.utf8)]
         var expansions = 1
         while !pending.isEmpty {
             try consumeResolutionWork(&resolution)
@@ -776,8 +794,13 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
             }
             let candidateComponents = stack + [component]
             let candidate = candidateComponents.joined(separator: "/")
-            guard let record = inventory.records[candidate] else {
-                throw HomebrewContainmentCoordinatorError.invalidState
+            let record: ManifestRecord
+            if let exact = inventory.records[Data(candidate.utf8)] {
+                record = exact
+            } else {
+                record = try alternateEntry(
+                    component, in: stack, inventory: inventory, root: root, resolution: &resolution
+                )
             }
             try validateRecord(
                 record, components: candidateComponents, inventory: inventory, root: root,
@@ -785,7 +808,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
             )
             if record.kind == .link {
                 expansions += 1
-                guard expansions <= 64, expandedLinks.insert(candidate).inserted else {
+                guard expansions <= 64, expandedLinks.insert(Data(record.path.utf8)).inserted else {
                     throw HomebrewContainmentCoordinatorError.invalidState
                 }
                 pending = try Self.linkTargetComponents(from: record.payload) + pending
@@ -794,12 +817,30 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
             if !pending.isEmpty, record.kind != .directory {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
-            stack.append(component)
+            // Continue with the enumerated spelling after validating the link's spelling.
+            stack = Self.greedyCaskPathComponents(of: record.path)
         }
-        guard let final = inventory.records[stack.joined(separator: "/")],
+        guard let final = inventory.records[Data(stack.joined(separator: "/").utf8)],
               final.kind == .directory || final.kind == .file else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
+    }
+
+    // Let the same directory decide whether the spelling names an inventoried
+    // entry. A link remains a link here and still pays the normal expansion cost.
+    private func alternateEntry(
+        _ name: String, in stack: [String], inventory: ManifestInventory, root: Descriptor,
+        resolution: inout ResolutionState
+    ) throws -> ManifestRecord {
+        let parent = try anchoredDirectory(stack, inventory: inventory, root: root, resolution: &resolution)
+        try consumeResolutionWork(&resolution)
+        var status = stat()
+        guard fstatat(parent.rawValue, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let key = EntryLocation(parent: stack.joined(separator: "/"), identity: identity(status))
+        guard let record = inventory.locations[key] else { throw HomebrewContainmentCoordinatorError.invalidState }
+        return record
     }
 
     private func validateInventory(
@@ -850,7 +891,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
                   path.lengthOfBytes(using: .utf8) <= Self.maximumRelativePathBytes else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
-            guard let record = state.inventory.records[path], state.visited.insert(path).inserted else {
+            guard let record = state.inventory.records[Data(path.utf8)], state.visited.insert(Data(path.utf8)).inserted else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             var listed = stat()
@@ -884,7 +925,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
                 }
                 guard Date() <= state.deadline else { throw HomebrewContainmentCoordinatorError.invalidState }
                 let current = try readLink(name, from: directory)
-                guard current.identity == record.identity, current.target == target else {
+                guard current.identity == record.identity, current.target.utf8.elementsEqual(target.utf8) else {
                     throw HomebrewContainmentCoordinatorError.invalidState
                 }
             }
@@ -939,7 +980,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         for component in components {
             path.append(component)
             let key = path.joined(separator: "/")
-            guard let expected = inventory.records[key], expected.kind == .directory else {
+            guard let expected = inventory.records[Data(key.utf8)], expected.kind == .directory else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             try consumeResolutionWork(&resolution)
@@ -1197,7 +1238,7 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
 
     private func stableLink(named name: String, from parent: Descriptor, expected: LinkObservation) throws {
         let current = try readLink(name, from: parent)
-        guard current.identity == expected.identity, current.target == expected.target else {
+        guard current.identity == expected.identity, current.target.utf8.elementsEqual(expected.target.utf8) else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
     }
