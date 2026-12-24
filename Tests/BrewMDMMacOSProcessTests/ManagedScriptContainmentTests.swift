@@ -215,6 +215,44 @@ struct ManagedScriptContainmentTests {
         #expect(await fixture.runner.ran == [first, second])
     }
 
+    @Test("a pass that ages while waiting for policy leaves the script due for the next pass")
+    func agedPassCannotReserve() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14)
+        let clock = AdvancingClock(start)
+        let adapter = fixture.online(original, now: {
+            if FixturePolicyStore.inTransaction, clock.now == start { clock.advance(by: 300) }
+            return clock.now
+        })
+
+        try await adapter.runAndDeliver { _ in Issue.record("the old pass produced a result") }
+
+        #expect(clock.now == start + 300)
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.records().isEmpty)
+        let sent = Evidence()
+        try await adapter.runAndDeliver { await sent.append($0) }
+        #expect(await fixture.runner.ran.count == 1)
+        #expect(await sent.values.count == 1)
+    }
+
+    @Test("a pass that ages after reservation stops before launch and keeps its once record")
+    func agedPassCannotLaunch() async throws {
+        let fixture = try await Fixture(scripts: [])
+        let start = UInt64(Date().timeIntervalSince1970)
+        let original = try await fixture.policyStore.publishOnline(issued: start, revision: 14)
+        let adapter = fixture.online(original, now: {
+            (try? fixture.ledger.records().isEmpty) == true ? start : start + 300
+        })
+
+        try await adapter.runAndDeliver { _ in Issue.record("the old pass produced a result") }
+
+        #expect(await fixture.runner.ran.isEmpty)
+        #expect(try fixture.ledger.records().values.first?.once == true)
+        #expect(try fixture.ledger.pendingResult() == nil)
+    }
+
     @Test("a script withdrawn while another runs does not start")
     func withdrawnScriptDoesNotStart() async throws {
         let fixture = try await Fixture(scripts: [
