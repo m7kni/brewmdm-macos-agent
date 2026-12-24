@@ -737,7 +737,7 @@ struct BrewMDMMainView: View {
       }
       GroupBox("Notifications") {
         VStack(alignment: .leading, spacing: 8) {
-          Toggle("Install and removal completion", isOn: $operationNotifications)
+          Toggle("Software changes and upgrade reminders", isOn: $operationNotifications)
           Toggle("Software request decisions", isOn: $requestNotifications)
           Toggle("Agent updates", isOn: $updateNotifications)
         }
