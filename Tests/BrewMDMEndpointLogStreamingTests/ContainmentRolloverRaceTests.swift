@@ -5,9 +5,12 @@ import Dispatch
 import Foundation
 import Testing
 
-@Test("a rollover marker starts before a concurrent flush returns within its deadline")
-func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn() async throws {
-    let recorder = ContainmentRaceRecorder()
+@Test(
+    "a rollover marker starts before a concurrent flush returns within its deadline",
+    .timeLimit(.minutes(1)), arguments: [false, true]
+)
+func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn(failRecording: Bool) async throws {
+    let recorder = ContainmentRaceRecorder(failRecording: failRecording)
     let fallback = BlockingFallbackLossMarker()
     let clock = ContainmentTestClock()
     let times = ContainmentRaceClock([1, 2, 3])
@@ -41,7 +44,11 @@ func containmentRolloverMarkerPrecedesBoundedConcurrentFlushReturn() async throw
     #expect(operation.records.map(\.digest) == ["retained"])
     #expect(operation.losses.map(\.count) == [1])
 
-    #expect(fallback.markers.map(\.recordCount) == [1])
+    if failRecording {
+        #expect(fallback.markers.map(\.recordCount) == [1, 2])
+    } else {
+        #expect(fallback.markers.map(\.recordCount) == [1])
+    }
 }
 
 private func containmentRaceRecord(_ identifier: String) -> BrewMDMEndpointLogRecord {
@@ -51,8 +58,13 @@ private func containmentRaceRecord(_ identifier: String) -> BrewMDMEndpointLogRe
 private actor ContainmentRaceRecorder: EndpointLogStreamRecording {
     private(set) var operations: [ContainmentEndpointLogOperation] = []
 
+    private let failRecording: Bool
+
+    init(failRecording: Bool) { self.failRecording = failRecording }
+
     func recordContainment(_ operation: ContainmentEndpointLogOperation) async throws {
         operations.append(operation)
+        if failRecording { throw EndpointLogStreamError.persistence }
     }
 
     func record(_: BrewMDMEndpointLogRecord) throws {}
