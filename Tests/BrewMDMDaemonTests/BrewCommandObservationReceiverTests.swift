@@ -244,6 +244,7 @@ struct BrewCommandObservationReceiverTests {
   @Test("an idle receiver sleeps only for its report deadline")
   func idleReceiverHasNoDrainTimer() async {
     let state = RuntimeState()
+    let events = AsyncStream.makeStream(of: Void.self)
     let runtime = BrewCommandObservationRuntime(
       makeReceiver: { BrewCommandObservationReceiver(receive: { _ in -1 }) },
       recorder: BrewCommandTelemetryRecorder.userOrigin(directory: FileManager.default.temporaryDirectory),
@@ -251,12 +252,15 @@ struct BrewCommandObservationReceiverTests {
       report: { _ in nil },
       sleep: { delay in
         state.record(sleep: delay)
-        try await Task.sleep(for: .milliseconds(1))
+        events.continuation.yield()
+        if state.sleeps.count >= 5 { try await Task.sleep(for: delay) }
       })
     let task = Task { await runtime.run() }
-    let deadline = ContinuousClock.now + .seconds(5)
-    while state.sleeps.count < 5 && ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(1))
+    let timeout = finishAfterFiveSeconds(events.continuation)
+    defer { timeout.cancel() }
+    var sleeps = events.stream.makeAsyncIterator()
+    for _ in 0..<5 {
+      guard await sleeps.next() != nil else { break }
     }
     task.cancel()
     await task.value
@@ -274,26 +278,32 @@ struct BrewCommandObservationReceiverTests {
     try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
     let input = pair[0]
     defer { Darwin.close(input); Darwin.close(pair[1]) }
+    let events = AsyncStream.makeStream(of: ReceiverEvent.self)
     let receiver = BrewCommandObservationReceiver(
       readDescriptor: input,
-      receive: { buffer in Darwin.recv(input, buffer.baseAddress, buffer.count, MSG_DONTWAIT) })
+      receive: { buffer in
+        let count = Darwin.recv(input, buffer.baseAddress, buffer.count, MSG_DONTWAIT)
+        if count > 0 { events.continuation.yield(.received) }
+        return count
+      })
     let runtime = BrewCommandObservationRuntime(
       makeReceiver: { receiver }, recorder: recorder, status: .available, report: { _ in nil },
       sleep: { delay in
         state.record(sleep: delay)
+        events.continuation.yield(.sleeping)
         try await Task.sleep(for: delay)
       })
     let task = Task { await runtime.run() }
-    defer { task.cancel() }
-    let deadline = ContinuousClock.now + .seconds(5)
-    while state.sleeps.isEmpty && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(1))
-    }
+    let timeout = finishAfterFiveSeconds(events.continuation)
+    defer { timeout.cancel() }
+    var iterator = events.stream.makeAsyncIterator()
+    let first = await iterator.next()
+    #expect(first == .sleeping)
     let bytes: [UInt8] = [1, 0, 0]
     #expect(bytes.withUnsafeBytes { Darwin.send(pair[1], $0.baseAddress, $0.count, 0) } == 3)
-    while recorder.snapshot().counters.isEmpty && ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(1))
-    }
+    let second = await iterator.next()
+    #expect(second == .received)
+    // Joining the runtime also joins the synchronous drain and recorder write.
     task.cancel()
     await task.value
     #expect(state.sleeps == [.seconds(300)])
@@ -633,6 +643,17 @@ private final class RuntimeSurfaceDeclineState: @unchecked Sendable {
   var statuses: [BrewCommandUserOriginStatus] {
     lock.lock(); defer { lock.unlock() }
     return recordedStatuses
+  }
+}
+
+private enum ReceiverEvent: Sendable { case sleeping, received }
+
+private func finishAfterFiveSeconds<Event: Sendable>(
+  _ continuation: AsyncStream<Event>.Continuation
+) -> Task<Void, Never> {
+  Task {
+    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+    continuation.finish()
   }
 }
 
