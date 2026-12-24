@@ -409,7 +409,7 @@ struct OfflinePolicyEvaluatorTests {
             envelope: envelope
         )
         let lastKnownGood = try #require(state.lastKnownGood)
-        return OfflinePolicyEvaluator(lastKnownGood: lastKnownGood)
+        return try OfflinePolicyEvaluator(lastKnownGood: lastKnownGood)
     }
 
     private func rules(
