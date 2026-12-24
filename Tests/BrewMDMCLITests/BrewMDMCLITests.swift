@@ -319,6 +319,21 @@ struct BrewMDMCLITests {
         #expect(client.callCount == 1)
     }
 
+    @Test("status never offers an expired code or its verification link")
+    func expiredEnrollmentLocator() async throws {
+        let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
+            verificationURI: "https://brewmdm.uk/activate-device?code=01HJKMNP",
+            locatorCode: "01HJKMNP",
+            expiresAt: 1,
+            locatorRotated: false
+        )
+        let result = await BrewMDMEnrollmentStatusCLI(client: DaemonStatusClientFixture(snapshot)).run()
+        #expect(result.exitStatus != 0)
+        #expect(result.standardOutput.contains("expired"))
+        #expect(!result.standardOutput.contains("01HJKMNP"))
+        #expect(!result.standardOutput.contains("https://"))
+    }
+
     @Test("enrollment status presents the current locator and warns that restart replaces it")
     func presentsCurrentEnrollmentLocator() async throws {
         let snapshot = try BrewMDMDaemonStatusSnapshot.awaitingApproval(
