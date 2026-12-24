@@ -1146,6 +1146,53 @@ struct BrewMDMInstallLifecycleTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
     }
 
+    @Test("a cache left by the installer account is removed before switching to the probe account")
+    func probeHomeClearsInstallerCache() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let leftover = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
+        try fixture.makeDirectory(leftover, mode: 0o700)
+        try ShimProbeHomeParentFixture.makeStaleHomebrewCacheContent(in: leftover)
+        let probeOwner: uid_t = geteuid() == 0 ? 65534 : 0
+        let authority = DarwinBrewCommandPathShimProbeHome(
+            parent: fixture.parent, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            leafIdentity: { (probeOwner, getegid()) }
+        )
+        do {
+            let owner = try authority.withInitiallyEmptyHome { home in
+                #expect(try FileManager.default.contentsOfDirectory(atPath: home).isEmpty)
+                return try fixture.owner(at: URL(fileURLWithPath: home))
+            }
+            #expect(owner == probeOwner)
+        } catch let error as BrewCommandPathShimProbeHomeError where geteuid() != 0 {
+            // An unprivileged runner cannot assign the new directory to another uid.
+            // It must have removed the entire old tree and created a fresh leaf first.
+            #expect(error == BrewCommandPathShimProbeHomeError(.setLeafOwner, .permissionDenied))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: leftover.path).isEmpty)
+            try fixture.authority().withInitiallyEmptyHome { _ in }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parent.path).isEmpty)
+    }
+
+    @Test("the cache cleanup budget applies across sibling directories")
+    func probeHomeBoundsCacheEntries() throws {
+        let fixture = try ShimProbeHomeParentFixture()
+        let leftover = fixture.parent.appendingPathComponent(DarwinBrewCommandPathShimProbeHome.leafName)
+        try fixture.makeDirectory(leftover, mode: 0o700)
+        try ShimProbeHomeParentFixture.makeHomebrewCacheChain(in: leftover)
+        let cache = leftover.appendingPathComponent("Library/Caches/Homebrew")
+        for branch in ["first", "second"] {
+            let child = cache.appendingPathComponent(branch)
+            try fixture.makeDirectory(child, mode: 0o755)
+            for index in 0..<128 {
+                try Data().write(to: child.appendingPathComponent(String(index)))
+            }
+        }
+        #expect(throws: BrewCommandPathShimProbeHomeError(.createLeaf, .alreadyExists)) {
+            try fixture.authority().withInitiallyEmptyHome { _ in Issue.record("Oversized cache admitted") }
+        }
+        #expect(FileManager.default.fileExists(atPath: cache.path))
+    }
+
     @Test("Homebrew's cache content the native child leaves is removed after the probe")
     func probeHomeRemovesChildCacheContent() throws {
         let fixture = try ShimProbeHomeParentFixture()

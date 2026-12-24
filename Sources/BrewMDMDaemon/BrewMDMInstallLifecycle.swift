@@ -291,30 +291,7 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
               (openedParent.st_mode & 0o7777) == 0o755
         else { throw BrewCommandPathShimProbeHomeError(.verifyParent, .metadataMismatch) }
 
-        // An earlier probe that stopped before its cleanup left the leaf behind,
-        // usually holding Homebrew's empty cache chain. That leftover used to
-        // refuse every later probe, and the uninstaller keeps it, so one failed
-        // probe left the shim unavailable for good. Only root can change entries
-        // in the verified parent; the Homebrew cache tree is cleared (entries
-        // owned by the probe account only, links unlinked and never followed),
-        // then the emptied chain and the leaf are removed. Anything else stays
-        // in place, and the create below refuses it.
-        let stale = openat(
-            parentDescriptor,
-            Self.leafName,
-            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        if stale >= 0 {
-            Self.removeHomebrewCacheChain(from: stale, owner: leaf.owner)
-            _ = Darwin.close(stale)
-        }
-        if unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) != 0 {
-            let removalError = errno
-            guard [ENOENT, ENOTEMPTY, EEXIST, ENOTDIR].contains(removalError) else {
-                throw BrewCommandPathShimProbeHomeError(.clearStaleLeaf, errno: removalError)
-            }
-        }
-
+        try clearStaleHome(in: parentDescriptor, leaf: leaf)
         guard mkdirat(parentDescriptor, Self.leafName, 0o700) == 0 else {
             throw BrewCommandPathShimProbeHomeError(.createLeaf, errno: errno)
         }
@@ -388,6 +365,40 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
         return try result.get()
     }
 
+    private func clearStaleHome(
+        in parentDescriptor: Int32,
+        leaf: (owner: uid_t, group: gid_t)
+    ) throws {
+        // An interrupted probe can leave a cache under the fixed name.
+        // Older installers created that HOME as root. Only clear the known
+        // cache chain under a verified installer or probe HOME, and require
+        // its entries to belong to that same owner.
+        let stale = openat(
+            parentDescriptor,
+            Self.leafName,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        )
+        if stale >= 0 {
+            defer { _ = Darwin.close(stale) }
+            var metadata = stat()
+            guard fstat(stale, &metadata) == 0 else {
+                throw BrewCommandPathShimProbeHomeError(.clearStaleLeaf, errno: errno)
+            }
+            let installerOwned = metadata.st_uid == expectedOwnerID && metadata.st_gid == expectedGroupID
+            let probeOwned = metadata.st_uid == leaf.owner && metadata.st_gid == leaf.group
+            guard installerOwned || probeOwned, (metadata.st_mode & 0o7777) == 0o700 else {
+                throw BrewCommandPathShimProbeHomeError(.clearStaleLeaf, .metadataMismatch)
+            }
+            Self.removeHomebrewCacheChain(from: stale, owner: metadata.st_uid)
+        }
+        if unlinkat(parentDescriptor, Self.leafName, AT_REMOVEDIR) != 0 {
+            let removalError = errno
+            guard [ENOENT, ENOTEMPTY, EEXIST, ENOTDIR].contains(removalError) else {
+                throw BrewCommandPathShimProbeHomeError(.clearStaleLeaf, errno: removalError)
+            }
+        }
+    }
+
     /// The native child creates Homebrew's default cache directory,
     /// HOME/Library/Caches/Homebrew, even for `--version`, and may leave files
     /// in it (for example `tool-selection/git`). Clear that directory's
@@ -395,7 +406,7 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
     /// component relative to an already opened directory, never following a
     /// link, and a level an interrupted cleanup already removed is skipped. It
     /// stops at the first thing it may not remove (a link or non-directory in
-    /// the chain, an entry the probe account does not own), so that stays for
+    /// the chain, an entry the leaf owner does not own), so that stays for
     /// the emptiness checks to refuse.
     private static func removeHomebrewCacheChain(from home: Int32, owner: uid_t) {
         let chain = ["Library", "Caches", "Homebrew"]
@@ -412,9 +423,14 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
                 break
             }
             directories.append(next)
+            var metadata = stat()
+            guard fstat(next, &metadata) == 0, metadata.st_uid == owner else { return }
         }
         if directories.count == chain.count + 1 {
-            removeContents(of: directories[chain.count], owner: owner, depth: 0)
+            // A version probe leaves only a few files. Bound the whole walk,
+            // including names buffered before unlinking from each directory.
+            var remaining = 256
+            removeContents(of: directories[chain.count], owner: owner, depth: 0, remaining: &remaining)
         }
         for depth in (0..<min(directories.count, chain.count)).reversed() {
             guard unlinkat(directories[depth], chain[depth], AT_REMOVEDIR) == 0 || errno == ENOENT else { return }
@@ -423,8 +439,8 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
 
     /// Removes the entries below an opened directory. Links and files are
     /// unlinked themselves; directories are entered through no link and removed
-    /// once empty. An entry the probe account does not own is left in place.
-    private static func removeContents(of directory: Int32, owner: uid_t, depth: Int) {
+    /// once empty. An entry the leaf owner does not own is left in place.
+    private static func removeContents(of directory: Int32, owner: uid_t, depth: Int, remaining: inout Int) {
         guard depth < 32 else { return }
         let streamDescriptor = openat(
             directory,
@@ -438,7 +454,13 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
         var names: [String] = []
         while let entry = readdir(stream) {
             guard let name = directoryEntryName(entry) else { _ = closedir(stream); return }
-            if name != "." && name != ".." { names.append(name) }
+            if name == "." || name == ".." { continue }
+            guard remaining > 0 else {
+                _ = closedir(stream)
+                return
+            }
+            remaining -= 1
+            names.append(name)
         }
         _ = closedir(stream)
         for name in names {
@@ -454,7 +476,7 @@ package final class DarwinBrewCommandPathShimProbeHome: Sendable {
                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
             guard child >= 0 else { continue }
-            removeContents(of: child, owner: owner, depth: depth + 1)
+            removeContents(of: child, owner: owner, depth: depth + 1, remaining: &remaining)
             _ = Darwin.close(child)
             _ = unlinkat(directory, name, AT_REMOVEDIR)
         }
