@@ -213,6 +213,8 @@ private func readJournalEntries(_ directory: URL) throws -> [PolicyAcknowledgeme
 }
 
 private struct RefusingJournal: PolicyApplicationAcknowledgementJournal {
+  let backoff = PolicyAcknowledgementBackoff()
+
   func enqueue(_: PolicyAcknowledgementReport) throws -> PolicyAcknowledgementReport? {
     throw PolicyApplicationAcknowledgementDeliveryError.unavailable
   }
