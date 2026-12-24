@@ -78,17 +78,20 @@ package struct RuntimeSurfaceStatusReporter: Sendable {
   private let transport: any AgentHTTPTransport
   private let journal: any RuntimeSurfaceStatusJournal
   private let now: @Sendable () -> UInt64
+  private let monotonicNow: @Sendable () -> ContinuousClock.Instant
   private let pause: RecoveryPause
 
   package init(
     sessionAcquirer: any DeviceSessionAcquiring, transport: any AgentHTTPTransport,
     journal: any RuntimeSurfaceStatusJournal, now: @escaping @Sendable () -> UInt64,
+    monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
     pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(30)) }
   ) {
     self.sessionAcquirer = sessionAcquirer
     self.transport = transport
     self.journal = journal
     self.now = now
+    self.monotonicNow = monotonicNow
     self.pause = pause
   }
 
@@ -107,15 +110,20 @@ package struct RuntimeSurfaceStatusReporter: Sendable {
     await deliver(value, retry: false)
   }
 
-  // Only reconsider a rejected timestamp once the local clock has moved
-  // back beyond the server's tolerance. Do not poll the server on a 400.
-  private func corrected(_ value: RuntimeSurfaceStatusV1) async throws -> RuntimeSurfaceStatusV1? {
+  // Compare the two clocks so time spent awaiting a response, sleeping or
+  // waiting for the next check cannot hide a backwards wall-clock adjustment.
+  private func corrected(
+    _ value: RuntimeSurfaceStatusV1, since recordedAt: ContinuousClock.Instant
+  ) async throws -> RuntimeSurfaceStatusV1? {
     while !Task.isCancelled {
       let current = try await withStorageRecovery(pause) { try await journal.current() }
       guard current == value else { return nil }
+      let elapsed = recordedAt.duration(to: monotonicNow())
       let time = now()
-      let stamp = value.reportedAtUnixMilliseconds
-      if time > 0, stamp > time, stamp - time > RuntimeSurfaceStatusProtocolV1.maximumFutureSkewMilliseconds {
+      let wallElapsed = Duration.milliseconds(time) - .milliseconds(value.reportedAtUnixMilliseconds)
+      // Ignore small sampling differences between the two readings. Until the
+      // clock changes, check locally without sending the refused report again.
+      if time > 0, wallElapsed != .zero, elapsed - wallElapsed >= .seconds(1) {
         let replacement = RuntimeSurfaceStatusV1(state: value.state, reportedAtUnixMilliseconds: time)
         let stored = try await withStorageRecovery(pause) {
           try await journal.replace(replacement, ifCurrent: value)
@@ -135,6 +143,7 @@ package struct RuntimeSurfaceStatusReporter: Sendable {
   }
 
   private func deliver(_ initial: RuntimeSurfaceStatusV1, retry: Bool) async {
+    var recordedAt = monotonicNow()
     var value = initial
     guard var body = encoded(value) else { return }
     let storagePause = retry ? pause : nil
@@ -154,7 +163,9 @@ package struct RuntimeSurfaceStatusReporter: Sendable {
           return
         }
         if response.statusCode == 400, retry {
-          guard let replacement = try await corrected(value), let data = encoded(replacement) else { return }
+          guard let replacement = try await corrected(value, since: recordedAt),
+            let data = encoded(replacement) else { return }
+          recordedAt = monotonicNow()
           value = replacement
           body = data
           continue

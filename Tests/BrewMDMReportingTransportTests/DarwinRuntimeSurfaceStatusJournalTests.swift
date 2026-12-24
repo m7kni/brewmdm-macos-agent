@@ -99,7 +99,7 @@ struct DarwinRuntimeSurfaceStatusJournalTests {
   }
 }
 
-private final class RuntimeSurfaceStatusJournalFixture {
+final class RuntimeSurfaceStatusJournalFixture {
   let directory: URL
   let journal: DarwinRuntimeSurfaceStatusJournal
 

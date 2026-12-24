@@ -118,18 +118,22 @@ struct RuntimeSurfaceStatusReporterTests {
     #expect(await journal.current() == nil)
   }
 
-  @Test("a clock corrected two seconds after a refusal just beyond the skew limit restores readiness")
-  func correctionNearSkewLimit() async {
+  @Test("a clock correction after a refusal just beyond the skew limit restores readiness",
+    arguments: [2_000, 600_000])
+  func correctionNearSkewLimit(after delay: UInt64) async {
     let journal = InMemoryRuntimeSurfaceStatusJournal()
     let transport = RuntimeSurfaceStatusTestTransport(
       journal: journal, outcome: .response(200), firstOutcome: .response(400))
     let serverTime: UInt64 = 1_000_000
     let refused = serverTime + RuntimeSurfaceStatusProtocolV1.maximumFutureSkewMilliseconds + 1_000
-    let corrected = serverTime + 2_000
+    let corrected = serverTime + delay
+    let start = ContinuousClock.now
     let wall = Mutex(refused)
     let reporter = RuntimeSurfaceStatusReporter(
       sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
-      journal: journal, now: { wall.withLock { $0 } }, pause: {
+      journal: journal, now: { wall.withLock { $0 } },
+      monotonicNow: { wall.withLock { $0 == refused ? start : start + .milliseconds(delay) } },
+      pause: {
         #expect(await transport.attempts.count == 1)
         try wall.withLock { time in
           guard time == refused else { throw CancellationError() }
@@ -142,6 +146,31 @@ struct RuntimeSurfaceStatusReporterTests {
     #expect(await transport.attempts.map(\.reportedAtUnixMilliseconds) == [refused, corrected])
     #expect(await transport.observedPersistedRecord())
     #expect(await journal.current() == nil)
+  }
+
+  @Test("a clock still in error does not cause repeated HTTP requests", arguments: [true, false])
+  func uncorrectedClockDoesNotPollServer(frozen: Bool) async {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(journal: journal, outcome: .response(400))
+    let start = ContinuousClock.now
+    let elapsed = Mutex<UInt64>(0)
+    let stamp: UInt64 = 172_801_000
+    let reporter = RuntimeSurfaceStatusReporter(
+      sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
+      journal: journal, now: { frozen ? stamp : stamp + elapsed.withLock { $0 } },
+      monotonicNow: { start + .milliseconds(elapsed.withLock { $0 }) },
+      pause: {
+        try elapsed.withLock { time in
+          guard time < 600_000 else { throw CancellationError() }
+          time += 30_000
+        }
+      })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    #expect(elapsed.withLock { $0 } == 600_000)
+    #expect(await transport.attempts.map(\.reportedAtUnixMilliseconds) == [stamp])
+    #expect(await journal.current()?.reportedAtUnixMilliseconds == stamp)
   }
 
   @Test("a report replaced during clock recovery is left to its new writer")
@@ -164,23 +193,18 @@ struct RuntimeSurfaceStatusReporterTests {
 
   @Test("ready recovers after a failed journal sync without another daemon start")
   func readyAfterStorageRecovery() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: directory) }
-    try #require(chown(directory.path, geteuid(), getegid()) == 0)
+    let fixture = try RuntimeSurfaceStatusJournalFixture()
+    defer { withExtendedLifetime(fixture) {} }
     let pauses = Mutex(0)
     let failOnce = Mutex(true)
-    let journal = DarwinRuntimeSurfaceStatusJournal(
-      directory: directory.resolvingSymlinksInPath().path,
-      synchronizeDirectory: { fd in
-        let fail = failOnce.withLock { value in
-          defer { value = false }
-          return value
-        }
-        if fail { return -1 }
-        return fsync(fd)
-      })
+    let journal = fixture.makeJournal { fd in
+      let fail = failOnce.withLock { value in
+        defer { value = false }
+        return value
+      }
+      if fail { return -1 }
+      return fsync(fd)
+    }
     let transport = RuntimeSurfaceStatusTestTransport(journal: journal, outcome: .response(200))
     let reporter = RuntimeSurfaceStatusReporter(
       sessionAcquirer: RuntimeSurfaceStatusTestSessions(), transport: transport,
@@ -190,10 +214,14 @@ struct RuntimeSurfaceStatusReporterTests {
           return value
         }
         try #require(count == 1)
+        // A failed post-rename sync leaves the new record visible to readers.
+        let visible = try await journal.current()
+        #expect(visible == RuntimeSurfaceStatusV1(state: .surfacesReady, reportedAtUnixMilliseconds: 1_000))
       })
 
     await reporter.recordAndDeliver(.surfacesReady)
 
+    #expect(!failOnce.withLock { $0 })
     #expect(pauses.withLock { $0 } == 1)
     #expect(await transport.attempts.map(\.state) == [.surfacesReady])
     #expect(await transport.observedPersistedRecord())
