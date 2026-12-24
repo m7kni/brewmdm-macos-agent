@@ -55,7 +55,7 @@ struct HomebrewVersionCeilingTests {
         )
         let runner = MacOSHomebrewProcessRunner(
             executor: process,
-            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) }
+            makePackageExecutionHome: packageHomeFactory()
         )
         let receipt = try await MacOSHomebrewDependencyPlanPredictor(runner: runner).predict(
             operation: .upgrade, target: target
@@ -118,7 +118,7 @@ struct HomebrewVersionCeilingTests {
         let root = NSTemporaryDirectory() + UUID().uuidString
         return MacOSHomebrewFixedOperationExecutor(runner: MacOSHomebrewProcessRunner(
             executor: process,
-            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
+            makePackageExecutionHome: packageHomeFactory(),
             brewEnvironment: HomebrewMirrorBrewEnvironmentCheck(
                 locations: .init(systemFile: root + "/brew.env", prefix: root, usrLocalBrew: root + "/brew"),
                 reporter: RecordingBrewEnvironmentRefusals()

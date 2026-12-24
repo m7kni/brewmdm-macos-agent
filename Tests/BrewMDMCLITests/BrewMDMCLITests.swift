@@ -109,7 +109,7 @@ struct BrewMDMCLITests {
                 cliVersion: "0.3.0-wave67.test",
                 appVersion: "0.3.0-wave67.test",
                 daemonVersion: "0.3.0-wave67.test",
-                protocolRevision: "protocol-test",
+                protocolRevision: "abc0123456789",
                 operatingSystem: "macOS 26.0"
             )
         ).run()
@@ -123,7 +123,7 @@ struct BrewMDMCLITests {
         #expect(result.standardOutput.contains("[applied policy]"))
         #expect(result.standardOutput.contains("revision-id: 42"))
         #expect(result.standardOutput.contains("[versions]"))
-        #expect(result.standardOutput.contains("protocol-revision: protocol-test"))
+        #expect(result.standardOutput.contains("protocol-revision: abc0123456789"))
         #expect(result.standardOutput.contains("[recent agent logs]"))
         #expect(result.standardOutput.contains("event=policy-converged"))
         #expect(!result.standardOutput.contains("secret=token"))

@@ -210,11 +210,25 @@ struct ScriptRunnerPass: Sendable {
         // The start is on disk before anything runs. A failure here means the script does not run.
         try state.save(history, as: ScriptRunnerPaths.history)
 
+        // The advisory lock dies with this process, even if cleanup never runs.
+        // Display failures must not change admission or the durable run record.
+        var activity: Int32?
+        defer {
+            if let activity {
+                try? results.directory.remove("running.v1")
+                _ = Darwin.close(activity)
+            }
+        }
         let ended = ScriptRunnerRun(
             configuration: configuration, runs: runs, entry: entry, identity: identity, user: user
         ).execute { process in
             history.running?.process = process
             try state.save(history, as: ScriptRunnerPaths.history)
+            let marker = Darwin.openat(
+                results.directory.descriptor, "running.v1",
+                O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_EXLOCK, 0o640
+            )
+            if marker >= 0 { activity = marker }
         }
         // The script is gone with the directory, so this start can never run it. Only then does the
         // entry wait again as if it had not been chosen. A crash before the save leaves it spent.

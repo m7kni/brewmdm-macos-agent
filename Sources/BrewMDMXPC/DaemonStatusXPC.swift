@@ -194,6 +194,9 @@ public struct BrewMDMDaemonStatusSnapshot: Equatable, Sendable {
   public let administratorContact: BrewMDMDaemonAdministratorContact?
   public let endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
   public let enrollmentApprovalSource: BrewMDMEnrollmentApprovalSource?
+  /// Local observations only. Neither is an input to a policy decision.
+  public package(set) var scriptRunning = false
+  public package(set) var daemonVersion: String?
   public let upgradeDeferrals: [BrewMDMDaemonUpgradeDeferralSummary]
 
   public init(
@@ -960,7 +963,7 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       BrewMDMEnrollmentApprovalSource.init(rawValue:)
     )
     guard rawEnrollmentApprovalSource == nil || enrollmentApprovalSource != nil else { return nil }
-    let decoded: BrewMDMDaemonStatusSnapshot
+    var decoded: BrewMDMDaemonStatusSnapshot
     if state == .awaitingApproval {
       guard
         let uri = coder.decodeObject(
@@ -1033,6 +1036,13 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
       policyState = nil
     }
     requestIdentifier = identifier
+    decoded.scriptRunning = coder.containsValue(forKey: "scriptRunning") && coder.decodeBool(forKey: "scriptRunning")
+    if coder.containsValue(forKey: "daemonVersion"),
+      let version = coder.decodeObject(of: NSString.self, forKey: "daemonVersion") as String?,
+      BrewMDMDiagnosticMetadata.isVersion(version)
+    {
+      decoded.daemonVersion = version
+    }
     snapshot = decoded
     diagnosticsLog = diagnostics.log
     appliedPolicyRevision = diagnostics.appliedPolicyRevision
@@ -1063,6 +1073,10 @@ public final class BrewMDMDaemonStatusXPCReply: NSObject, NSSecureCoding {
     Self.encodeOperationHistory(snapshot.operationHistory, coder: coder)
     Self.encodeInstalledVersions(snapshot.installedVersions, coder: coder)
     Self.encodeUpgradeDeferrals(snapshot.upgradeDeferrals, coder: coder)
+    if snapshot.scriptRunning { coder.encode(true, forKey: "scriptRunning") }
+    if let version = snapshot.daemonVersion, BrewMDMDiagnosticMetadata.isVersion(version) {
+      coder.encode(version as NSString, forKey: "daemonVersion")
+    }
     coder.encode(snapshot.administratorContact?.email as NSString?, forKey: "administratorContact.email")
     coder.encode(
       snapshot.endpointLogStream.state.rawValue as NSString,
@@ -1447,7 +1461,7 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
     // Only diagnostics requests read the applied revision or run the bounded
     // log read, off the XPC delivery thread. The excerpt and revision are read-only and convey no policy authority.
     guard request.includeDiagnosticsLog,
-      diagnosticsLogProvider != nil || diagnosticsPolicyRevision != nil
+      diagnosticsLogProvider != nil || diagnosticsPolicyRevision != nil || readPolicyState != nil
     else {
       reply(
         BrewMDMDaemonStatusXPCReply(
@@ -1457,13 +1471,14 @@ public final class BrewMDMDaemonStatusService: NSObject, BrewMDMDaemonStatusXPCP
       return
     }
     let replySink = BrewMDMDaemonStatusReplySink(reply)
-    DispatchQueue.global(qos: .utility).async { [diagnosticsLogProvider, diagnosticsPolicyRevision] in
+    DispatchQueue.global(qos: .utility).async { [diagnosticsLogProvider, diagnosticsPolicyRevision, readPolicyState] in
       replySink.send(
         BrewMDMDaemonStatusXPCReply(
           requestIdentifier: requestIdentifier,
           snapshot: snapshot,
           diagnosticsLog: diagnosticsLogProvider?.diagnosticsLog(),
-          appliedPolicyRevision: diagnosticsPolicyRevision?()
+          appliedPolicyRevision: diagnosticsPolicyRevision?(),
+          policyState: readPolicyState?()
         ))
     }
   }

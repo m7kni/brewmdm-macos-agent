@@ -229,7 +229,7 @@ struct BrewMDMFirstRunView: View {
           )
           reassurance(BrewMDMFirstRunCopy.readOnlyCommands)
           reassurance(
-            "There is no remote shell. Your administrator cannot run arbitrary commands on this Mac through BrewMDM."
+            "Your organisation can send managed scripts. You can check Activity while a script runs."
           )
           reassurance("Software you installed yourself that policy permits is left alone.")
         }

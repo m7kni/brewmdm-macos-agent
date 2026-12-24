@@ -981,7 +981,7 @@ private struct BoundaryRoot: Sendable {
         // The host's own Homebrew and brew.env files are not part of these tests.
         MacOSHomebrewProcessRunner(
             executor: executor,
-            makePackageExecutionHome: { try HomebrewPackageExecutionHome(parentPath: NSTemporaryDirectory()) },
+            makePackageExecutionHome: packageHomeFactory(),
             networkBoundary: StoredHomebrewNetworkBoundary(store: store),
             mirrorBoundaryRoot: path,
             launchConfigurationStore: configuration,

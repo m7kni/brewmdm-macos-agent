@@ -15,13 +15,30 @@ struct BrewMDMCLIDiagnosticsLogTests {
         operatingSystem: "macOS 26.0"
     )
 
+    @Test("Support exports admit version metadata only in its expected format")
+    func privateVersionValues() {
+        let versions = BrewMDMDiagnosticsBundleVersions(
+            agentVersion: "/Users/example/tool", cliVersion: "0.3.0-wave67.test",
+            appVersion: "internal.example.invalid", daemonVersion: "Bearer opaqueValue",
+            protocolRevision: "private.example.invalid", operatingSystem: "Version 26.0 (Build 25A123)"
+        )
+        let text = BrewMDMDiagnosticsBundle(
+            snapshot: nil, diagnosticsLevel: .info, recentAgentLogs: "", appliedPolicyRevisionID: nil,
+            generatedAt: 1, versions: versions
+        ).artifact
+        #expect(!text.contains("example"))
+        #expect(!text.contains("opaqueValue"))
+        #expect(text.contains("cli-version: 0.3.0-wave67.test"))
+        #expect(text.contains("operating-system: Version 26.0 (Build 25A123)"))
+    }
+
     @Test("the revision, log section and level come from the daemon diagnostics reply")
     func bundleUsesDaemonExcerpt() async throws {
         let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(
             level: .debug,
             text: "event=policy-converged\nevent=daemon-started protocol-revision=abc"
         )
-        let client = DaemonClientFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42)))
+        let client = DaemonClientFixture(.success(.init(log: excerpt, appliedPolicyRevision: 42, policyState: .active)))
         let result = await BrewMDMDiagnosticsBundleCLI(
             client: client,
             now: { 1_785_751_801 },
@@ -30,6 +47,8 @@ struct BrewMDMCLIDiagnosticsLogTests {
 
         #expect(result.exitStatus == 0)
         #expect(result.standardOutput.contains("diagnostics-level: debug"))
+        #expect(result.standardOutput.contains("policy-state: active"))
+        #expect(result.standardOutput.contains("server-reachability: not-tested"))
         #expect(result.standardOutput.contains("[applied policy]\nrevision-id: 42\n"))
         #expect(
             result.standardOutput.contains(

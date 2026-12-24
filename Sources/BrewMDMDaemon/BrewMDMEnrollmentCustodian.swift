@@ -7,6 +7,7 @@ import BrewMDMProtocol
 import BrewMDMReportingTransport
 import BrewMDMXPC
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 
@@ -31,14 +32,18 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
     /// Why policy is blocked. It outlives a runtime start and ends with the next answered refresh.
     private var policyBlock: BrewMDMDaemonBlockingReason?
     private var reportWaiting = false
+    private var policyScriptsRunning = 0
+    private let runnerActive: @Sendable () -> Bool
 
     package init(
         operationProjection: @escaping @Sendable () -> BrewMDMDaemonOperationProjection?
             = BrewMDMDaemonOperationProjection.readFromJournal,
         upgradeDeferralProjection: @escaping @Sendable () -> [BrewMDMDaemonUpgradeDeferralSummary]
             = BrewMDMDaemonUpgradeDeferralProjection.readFromStore,
-        endpointLogStatusStore: BrewMDMEndpointLogStatusStore? = nil
+        endpointLogStatusStore: BrewMDMEndpointLogStatusStore? = nil,
+        runnerActive: @escaping @Sendable () -> Bool = BrewMDMDaemonStatusStore.runnerHasActivity
     ) {
+        self.runnerActive = runnerActive
         self.operationProjection = operationProjection
         self.upgradeDeferralProjection = upgradeDeferralProjection
         self.endpointLogStatusStore = endpointLogStatusStore
@@ -396,8 +401,29 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
         )
     }
 
+    package func policyScriptActivityChanged(_ started: Bool) {
+        lock.withLock { policyScriptsRunning = max(0, policyScriptsRunning + (started ? 1 : -1)) }
+    }
+
+    package static func runnerHasActivity() -> Bool {
+        let file = Darwin.open(
+            "/private/var/db/brewmdm-scripts/results/running.v1",
+            O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC | O_SHLOCK
+        )
+        if file < 0 { return errno == EWOULDBLOCK }
+        _ = Darwin.close(file)
+        return false
+    }
+
     package func daemonStatus() -> BrewMDMDaemonStatusSnapshot {
-        let stored = lock.withLock { snapshot }
+        let (stored, policyActive) = lock.withLock { (snapshot, policyScriptsRunning > 0) }
+        var result = projectedStatus(stored)
+        result.scriptRunning = policyActive || runnerActive()
+        result.daemonVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return result
+    }
+
+    private func projectedStatus(_ stored: BrewMDMDaemonStatusSnapshot) -> BrewMDMDaemonStatusSnapshot {
         guard stored.state != .awaitingApproval else { return stored }
         let operations = operationProjection()
         let deferrals = upgradeDeferralProjection()

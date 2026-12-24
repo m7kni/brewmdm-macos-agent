@@ -485,7 +485,9 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         beforeManifest: @escaping @Sendable () -> Void = {},
         beforeFinalStabilityCheck: @escaping @Sendable () -> Void = {}
     ) {
-        self.prefix = prefix.standardizedFileURL
+        // Standardisation can turn /private/tmp into the symlink /tmp.
+        // Walk the supplied components and let openDirectory reject aliases.
+        self.prefix = prefix
         self.beforeManifest = beforeManifest
         self.beforeFinalStabilityCheck = beforeFinalStabilityCheck
     }
@@ -539,7 +541,7 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         let stagingLink = try readLink(appName, from: versionDirectory)
         let linkTarget = stagingLink.target
         let expectedBundle = URL(fileURLWithPath: appDirectoryPath, isDirectory: true)
-            .appendingPathComponent(appName, isDirectory: true).standardizedFileURL.path
+            .appendingPathComponent(appName, isDirectory: true).path
         guard receiptShape.wrapperExecutables.allSatisfy({ executable in
             (try? validateWrapperExecutable(executable, expectedBundle: expectedBundle, bundle: bundle)) != nil
         }), Self.isCanonicalAbsoluteStagingLink(linkTarget, expectedBundle: expectedBundle) else {
