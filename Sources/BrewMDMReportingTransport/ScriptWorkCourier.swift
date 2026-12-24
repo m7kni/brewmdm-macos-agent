@@ -178,7 +178,8 @@ package struct ScriptWorkCourier: Sendable {
   }
 
   private func sendResults(_ journal: inout Journal) async throws {
-    let names = resultNames()
+    // Prune sent names only when the directory listing confirms their removal.
+    let names = try resultNames()
     let known = journal.sentResults
     journal.sentResults.formIntersection(names)
     if journal.sentResults != known { try save(journal) }
@@ -201,8 +202,8 @@ package struct ScriptWorkCourier: Sendable {
   }
 
   /// Oldest first: a result's name starts with its time.
-  private func resultNames() -> [String] {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: resultsDirectory)) ?? []
+  private func resultNames() throws -> [String] {
+    let names = try FileManager.default.contentsOfDirectory(atPath: resultsDirectory)
     return names.filter { $0.hasSuffix(".json") && !$0.hasPrefix(".") && $0 != Self.statusFile }.sorted()
   }
 
