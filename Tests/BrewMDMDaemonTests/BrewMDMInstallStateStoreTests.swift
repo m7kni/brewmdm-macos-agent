@@ -7,6 +7,32 @@ import Testing
 
 @Suite("BrewMDM install-state store")
 struct BrewMDMInstallStateStoreTests {
+    @Test("The install record shared by 0.3.62 and 0.3.63 survives a full disk and a later upgrade")
+    func upgradeAfterDiskFull() throws {
+        let fixture = try InstallStateFixture()
+        let prior = fixture.state(suffix: "prior")
+        try fixture.writeLegacy(prior)
+        // Both releases use BMIS version 2, with the volume identity after the account flag.
+        var bytes = try Data(contentsOf: fixture.stateURL)
+        bytes[4] = 2
+        bytes.insert(contentsOf: UInt8(1)...UInt8(16), at: 6)
+        try bytes.write(to: fixture.stateURL)
+        try fixture.secureStateFile()
+        #expect(try fixture.store().read() == prior)
+
+        let replacement = fixture.state(suffix: "next")
+        let full = fixture.systemCalls(write: { _, _, _ in
+            errno = ENOSPC
+            return -1
+        })
+        #expect(throws: BrewMDMInstallStateError.persistence) {
+            try fixture.store(systemCalls: full).write(replacement)
+        }
+        #expect(try Data(contentsOf: fixture.stateURL) == bytes)
+        try fixture.store().write(replacement)
+        #expect(try fixture.store().read() == replacement)
+    }
+
     @Test("writes atomically and reads its exact provenance back")
     func writesAndReadsBack() throws {
         let fixture = try InstallStateFixture()

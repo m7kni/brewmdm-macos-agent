@@ -1,11 +1,37 @@
 import BrewMDMDaemon
 import Foundation
 import Testing
+import Synchronization
 
 @testable import BrewMDMDaemonExecutable
 
 @Suite("Daemon startup recovery", .serialized)
 struct DaemonStartupRecoveryTests {
+  @Test("An offline first start still acquires the runtime when the network returns a week later")
+  func offlineFirstStart() async {
+    let elapsed = Mutex(Duration.zero)
+    let week = Duration.seconds(7 * 24 * 3600)
+    let recovery = DaemonStartupRecovery(sleep: { delay in
+      try elapsed.withLock { time in
+        guard delay > .zero, time < week else { throw CancellationError() }
+        time += delay
+      }
+    })
+    let probe = StartupRecoveryProbe(outcomes: [])
+    let started: Bool? = await recovery.acquire(
+      attempt: {
+        guard elapsed.withLock({ $0 >= week }) else { throw URLError(.notConnectedToInternet) }
+        return true
+      },
+      updateHealth: { health in await probe.recordHealth(health) }
+    )
+    #expect(started == true)
+    let states = await probe.healthStates()
+    #expect(states.first == .runtimeNotStarted)
+    #expect(states.last == .runtimeStarted)
+    #expect(states.dropLast().allSatisfy { $0 == .runtimeNotStarted })
+  }
+
   @Test("a failed startup retries once the dependency becomes available")
   func retriesAfterDependencyRecovery() async {
     let probe = StartupRecoveryProbe(outcomes: [.failure, .success])
