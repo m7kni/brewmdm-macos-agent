@@ -574,6 +574,41 @@ func signedGzipIngressBoundaryPreservesBatch() async throws {
     }
 }
 
+@Test("inactive daemon records and loss counts need no outbox write")
+func inactiveRecordsDoNotRequireDiskSpace() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let location = directory.appendingPathComponent("outbox.json")
+    let owner = try EndpointLogStreamOutbox(location: location, signingKey: TestKey())
+    let box = try EndpointLogStreamOutbox(
+        location: location,
+        signingKey: TestKey(),
+        fileOperations: .init(
+            write: { _, _ in throw EndpointLogStreamError.persistence },
+            rename: { renameat($0, $1, $2, $3) },
+            lock: { flock($0, LOCK_EX | LOCK_NB) },
+            fsync: { Darwin.fsync($0) }
+        )
+    )
+    let recorder = await box.makeRecorder(now: { 10 }, unixNanoseconds: { 7 })
+    let event = record(.daemonStarted)
+    try await recorder.record(event)
+    try await owner.apply(configuration: enabled(until: 10), now: 1)
+    try await recorder.recordLoss(event, count: 3)
+    try await owner.apply(
+        configuration: .init(state: .disabled, issuedAt: 9, expiresAt: 20, retentionClass: .diagnostic),
+        now: 10
+    )
+    try await recorder.record(event)
+    try await recorder.recordLoss(event, count: 2)
+
+    try await owner.apply(configuration: enabled(until: 20), now: 10)
+    await #expect(throws: EndpointLogStreamError.persistence) { try await recorder.record(event) }
+    await #expect(throws: EndpointLogStreamError.persistence) { try await recorder.recordLoss(event, count: 1) }
+    #expect(try await owner.retainedRecordCount() == 0)
+    #expect(try await owner.losses().isEmpty)
+}
+
 @Test("write rename fsync and lock failures preserve prior durable state")
 func injectedPersistenceFailuresPreserveState() async throws {
     let directory = try temporaryDirectory()
