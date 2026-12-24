@@ -217,6 +217,8 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
             operationDepth -= 1
             if operationDepth == 0, let descriptor = operationDescriptor {
                 operationDescriptor = nil
+                // End the outer operation even if a child still shares the descriptor.
+                _ = flock(descriptor, LOCK_UN)
                 _ = close(descriptor)
             }
         }
@@ -320,8 +322,11 @@ package final class DarwinBrewMDMInstallStateStore: BrewMDMInstallStateStoring, 
                   (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
             else { throw BrewMDMInstallStateError.unsafePath }
             beforeOperationLock?(descriptor)
-            guard flock(descriptor, LOCK_EX) == 0,
-                  fstat(descriptor, &status) == 0,
+            guard flock(descriptor, LOCK_EX) == 0 else { throw BrewMDMInstallStateError.unsafePath }
+            defer {
+                if !retainDescriptor { _ = flock(descriptor, LOCK_UN) }
+            }
+            guard fstat(descriptor, &status) == 0,
                   (status.st_mode & S_IFMT) == S_IFREG,
                   status.st_uid == expectedStateOwnerID,
                   status.st_gid == expectedStateGroupID,

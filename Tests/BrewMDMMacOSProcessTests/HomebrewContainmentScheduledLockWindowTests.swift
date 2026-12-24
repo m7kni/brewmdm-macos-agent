@@ -59,9 +59,7 @@ struct HomebrewContainmentScheduledLockWindowTests {
     func waitingLocalChangeRunsAfterTheLockIsReleased() throws {
         let directory = try LockWindowDirectory()
         let held = try directory.gate().acquire()
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(300)) {
-            held.release()
-        }
+        defer { held.release() }
         let local = DarwinHomebrewContainmentInvocationGate(
             testDirectory: directory.path,
             expectedOwnerID: geteuid(),
@@ -70,7 +68,11 @@ struct HomebrewContainmentScheduledLockWindowTests {
         )
 
         let started = ContinuousClock.now
-        let lease = try local.acquire()
+        // Release from a real refused probe. A queued timer can be starved
+        // while other tests are blocking the dispatch pool.
+        let lease = try local.acquire {
+            if ContinuousClock.now - started >= .milliseconds(300) { held.release() }
+        }
         lease.release()
 
         #expect(ContinuousClock.now - started >= .milliseconds(250))

@@ -24,11 +24,13 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   private static let processLock = Mutex(())
 
   private let directory: String
+  private let onLock: (@Sendable (Int32) -> Void)?
   private let owner: uid_t
   private let group: gid_t
   private let synchronize: @Sendable (Int32) -> Int32
 
   private init() {
+    onLock = nil
     directory = Self.directory
     owner = geteuid()
     group = getegid()
@@ -36,11 +38,13 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   }
   package init(
     testDirectory: URL,
+    onLock: (@Sendable (Int32) -> Void)? = nil,
     synchronize: @escaping @Sendable (Int32) -> Int32 = Darwin.fsync
   ) {
     directory = testDirectory.path
     owner = geteuid()
     group = getegid()
+    self.onLock = onLock
     self.synchronize = synchronize
   }
 
@@ -105,6 +109,8 @@ package final class DarwinVersionLockApplicationReceiptJournal:
         (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
         flock(descriptor, LOCK_EX) == 0
       else { throw AgentHTTPTransportError.transportFailed }
+      defer { _ = flock(descriptor, LOCK_UN) }
+      onLock?(descriptor)
       return try body()
     }
   }

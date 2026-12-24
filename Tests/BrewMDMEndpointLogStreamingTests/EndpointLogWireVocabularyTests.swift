@@ -76,7 +76,7 @@ func signedLocalHomebrewOutcomesPreserveCommandKind() async throws {
         recorderFactory: {
             try EndpointLogStreamOutbox.makeRecorder(location: location, now: { 1 }, unixNanoseconds: { 1 })
         },
-        retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(2), attemptTimeout: .seconds(1)),
+        retryPolicy: .controlled(maximumAttempts: 3, wallClockBudget: .seconds(2), attemptTimeout: .seconds(1)),
         unixNanoseconds: { 1 }
     )
     let denial = BrewMDMEndpointLogRecord(

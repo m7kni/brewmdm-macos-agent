@@ -155,14 +155,16 @@ struct BrewMDMXPCTests {
 
 @Suite("root-helper device-identity XPC contract")
 struct BrewMDMRootHelperDeviceIdentityXPCTests {
-    @Test("a cancelled root-helper identity request resolves without a reply and rejects a late reply")
+    @Test("a cancelled root-helper identity request resolves without a reply and rejects a late reply", .timeLimit(.minutes(1)))
     func cancellationResolvesNeverReplyingRequestAndRejectsLateReply() async {
         let resolver = BrewMDMRootHelperDeviceIdentityContinuationResolver<Int>(
             connection: NSXPCConnection(machServiceName: "uk.brewmdm.test.root-helper")
         )
         let request = NeverReplyingIdentityRequest()
         let outcome = IdentityRequestOutcome()
+        let resolved = AsyncStream<Void>.makeStream()
         let task = Task {
+            defer { resolved.continuation.finish() }
             do {
                 let value = try await resolver.waitForReply {
                     request.recordRequest()
@@ -177,7 +179,7 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
 
         await request.waitUntilRequested()
         task.cancel()
-        try? await Task.sleep(for: .milliseconds(80))
+        for await _ in resolved.stream {}
         #expect(await outcome.cancelled)
         #expect(await outcome.installations == 0)
 
@@ -399,18 +401,13 @@ private final class ResolutionOutcomes: @unchecked Sendable {
     }
 }
 
-private final class NeverReplyingIdentityRequest: @unchecked Sendable {
-    private let requested = DispatchSemaphore(value: 0)
+private final class NeverReplyingIdentityRequest: Sendable {
+    private let requested = AsyncStream<Void>.makeStream()
 
-    func recordRequest() { requested.signal() }
+    func recordRequest() { requested.continuation.finish() }
 
     func waitUntilRequested() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async { [requested] in
-                requested.wait()
-                continuation.resume()
-            }
-        }
+        for await _ in requested.stream {}
     }
 }
 

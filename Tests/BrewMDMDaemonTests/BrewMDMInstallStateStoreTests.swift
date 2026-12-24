@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 @testable import BrewMDMDaemon
 @testable import BrewMDMHomebrewOwnership
@@ -31,6 +32,35 @@ struct BrewMDMInstallStateStoreTests {
         #expect(try Data(contentsOf: fixture.stateURL) == bytes)
         try fixture.store().write(replacement)
         #expect(try fixture.store().read() == replacement)
+    }
+
+    @Test("an inherited descriptor holds the install lock only through the outer operation", arguments: [false, true])
+    func inheritedInstallLockIsReleased(_ invalidate: Bool) throws {
+        let fixture = try InstallStateFixture()
+        let inherited = Mutex<Int32>(-1)
+        defer { inherited.withLock { if $0 >= 0 { _ = close($0) } } }
+        let store = DarwinBrewMDMInstallStateStore(testDirectory: fixture.directory.path, beforeOperationLock: { descriptor in
+            inherited.withLock { $0 = fcntl(descriptor, F_DUPFD_CLOEXEC, 0) }
+            if invalidate { #expect(fchmod(descriptor, S_IRUSR) == 0) }
+        })
+        let url = fixture.directory.appending(path: ".install-state.v1.lock")
+        let other = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        try #require(other >= 0)
+        defer { _ = close(other) }
+        if invalidate {
+            #expect(throws: BrewMDMInstallStateError.unsafePath) {
+                try store.withExclusiveOperation { Issue.record("Lock changed before acquisition") }
+            }
+        } else {
+            try store.withExclusiveOperation {
+                try store.withExclusiveOperation {}
+                let result = flock(other, LOCK_EX | LOCK_NB)
+                let code = errno
+                #expect(result == -1 && code == EWOULDBLOCK)
+            }
+        }
+        #expect(inherited.withLock { $0 >= 0 })
+        #expect(flock(other, LOCK_EX | LOCK_NB) == 0)
     }
 
     @Test("writes atomically and reads its exact provenance back")

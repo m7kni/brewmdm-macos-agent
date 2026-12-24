@@ -6,6 +6,8 @@ import BrewMDMProtocol
 
 @testable import BrewMDMMacOSProcess
 
+// The report latch serialises all directories on one process lock. Give each
+// timed latch probe its own process so another fixture's fsync cannot delay the read.
 @Suite("operation durable FIFO rejection")
 struct DurableReadFIFOTests {
     @Test("remote operation journal rejects a FIFO without a peer")
@@ -21,31 +23,35 @@ struct DurableReadFIFOTests {
     }
 
     @Test("containment report read rejects a FIFO without a peer")
-    func containmentReportReadRejectsFIFO() throws {
-        let fixture = try ProcessFIFOFixture()
-        let fifo = try fixture.makeFIFO(named: "homebrew-containment-report.v1.pending")
-        let latch = fixture.latch()
+    func containmentReportReadRejectsFIFO() async {
+        await #expect(processExitsWith: .success) {
+            let fixture = try ProcessFIFOFixture()
+            let fifo = try fixture.makeFIFO(named: "homebrew-containment-report.v1.pending")
+            let latch = fixture.latch()
 
-        let result = try probeProcessFIFO(fifo) { _ = try latch.pendingReport() }
+            let result = try probeProcessFIFO(fifo) { _ = try latch.pendingReport() }
 
-        expectProcessFIFO(result, rejects: HomebrewContainmentReportLatchError.invalidState)
-        try fixture.expectFIFO(at: fifo)
+            expectProcessFIFO(result, rejects: HomebrewContainmentReportLatchError.invalidState)
+            try fixture.expectFIFO(at: fifo)
+        }
     }
 
     @Test("containment temporary cleanup rejects a FIFO without a peer")
-    func containmentTemporaryCleanupRejectsFIFO() throws {
-        let fixture = try ProcessFIFOFixture()
-        let fifo = try fixture.makeFIFO(named: ".homebrew-containment-report.v1.pending.tmp")
-        let latch = fixture.latch()
+    func containmentTemporaryCleanupRejectsFIFO() async {
+        await #expect(processExitsWith: .success) {
+            let fixture = try ProcessFIFOFixture()
+            let fifo = try fixture.makeFIFO(named: ".homebrew-containment-report.v1.pending.tmp")
+            let latch = fixture.latch()
 
-        let result = try probeProcessFIFO(fifo) {
-            try latch.retain(try fifoContainmentReport(
-                executionID: "20000000-0000-4000-8000-000000000099"
-            ))
+            let result = try probeProcessFIFO(fifo) {
+                try latch.retain(try fifoContainmentReport(
+                    executionID: "20000000-0000-4000-8000-000000000099"
+                ))
+            }
+
+            expectProcessFIFO(result, rejects: HomebrewContainmentReportLatchError.invalidState)
+            try fixture.expectFIFO(at: fifo)
         }
-
-        expectProcessFIFO(result, rejects: HomebrewContainmentReportLatchError.invalidState)
-        try fixture.expectFIFO(at: fifo)
     }
 }
 
@@ -74,7 +80,7 @@ private func probeProcessFIFO(
     operation: @escaping @Sendable () throws -> Void
 ) throws -> Result<Void, Error> {
     let probe = ProcessFIFOProbe()
-    Task.detached {
+    Thread.detachNewThread {
         probe.started.signal()
         probe.finish(Result(catching: operation))
     }

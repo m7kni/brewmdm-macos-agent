@@ -635,7 +635,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(try await outbox.pendingBatch(now: 10) == pending)
     }
 
-    @Test("saturated admission returns promptly and records durable buffer loss")
+    @Test("saturated admission returns promptly and records durable buffer loss", .timeLimit(.minutes(1)))
     func saturatedAdmissionIsDurableAndNonblocking() async throws {
         let fsync = BlockingFsync()
         let outbox = try EndpointLogStreamOutbox(
@@ -652,7 +652,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
         fsync.block()
         logger.record(.init(component: .daemon, event: .daemonStarted))
-        #expect(fsync.waitUntilBlocked())
+        #expect(await fsync.waitUntilBlocked())
 
         let started = Date()
         logger.record(.init(component: .daemon, event: .daemonStarted))
@@ -671,7 +671,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(foundLoss)
     }
 
-    @Test("recorder failure requeues admitted records and saturation loss until retry succeeds")
+    @Test("recorder failure requeues admitted records and saturation loss until retry succeeds", .timeLimit(.minutes(1)))
     func recorderFailureRequeuesUntilDurableSuccess() async throws {
         let recorder = FlakyEndpointLogStreamRecorder(failures: 1)
         let cell = BrewMDMEndpointLogStreamRecorderCell(admissionCapacity: 1)
@@ -682,7 +682,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
 
         logger.record(.init(component: .daemon, event: .daemonStarted))
-        #expect(recorder.waitUntilFirstCall())
+        #expect(await recorder.waitUntilFirstCall())
         logger.record(.init(component: .daemon, event: .daemonStarted))
         logger.record(.init(component: .daemon, event: .daemonStarted))
 
@@ -697,7 +697,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(snapshot.records + Int(snapshot.losses.reduce(0, +)) == 3)
     }
 
-    @Test("a slow recorder failure never grows admission past the aggregate capacity")
+    @Test("a slow recorder failure never grows admission past the aggregate capacity", .timeLimit(.minutes(1)))
     func slowRecorderFailureKeepsAdmissionBounded() async throws {
         // The growth window is the IN-FLIGHT window, not the retry backoff.
         // `requeue` runs before the 50 ms sleep and clears `inFlight`, so during
@@ -719,7 +719,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
 
         logger.record(.init(component: .daemon, event: .daemonStarted))
-        #expect(recorder.waitUntilArrived())
+        #expect(await recorder.waitUntilArrived())
 
         // The drain is now suspended mid-record with `records` empty. Fill it past
         // capacity; the excess must land in the loss ledger, not in `records`.
@@ -742,7 +742,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(maximumDepth <= capacity)
     }
 
-    @Test("record-loss drain failure requeues loss after the record succeeds")
+    @Test("record-loss drain failure requeues loss after the record succeeds", .timeLimit(.minutes(1)))
     func recorderLossFailureRequeuesUntilDurableSuccess() async throws {
         let recorder = RecordLossFailingEndpointLogStreamRecorder()
         let cell = BrewMDMEndpointLogStreamRecorderCell(admissionCapacity: 1)
@@ -753,7 +753,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         )
 
         logger.record(.init(component: .daemon, event: .daemonStarted))
-        #expect(recorder.waitUntilFirstRecordCall())
+        #expect(await recorder.waitUntilFirstRecordCall())
         logger.record(.init(component: .daemon, event: .daemonStarted))
         logger.record(.init(component: .daemon, event: .daemonStarted))
         await recorder.releaseFirstRecord()
@@ -856,7 +856,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
         #expect(started.duration(to: clock.now) < .seconds(1))
     }
 
-    @Test("optional endpoint-log retry returns when cancellation interrupts backoff")
+    @Test("optional endpoint-log retry returns when cancellation interrupts backoff", .timeLimit(.minutes(1)))
     func optionalEndpointLogRetryReturnsOnCancellation() async {
         let operation = OptionalEndpointLogOperationProbe(failures: Int.max)
         let sleep = OptionalEndpointLogCancellationSleepProbe()
@@ -873,7 +873,7 @@ extension BrewMDMDaemonEndpointLogStreamCompositionTests {
             )
         }
 
-        #expect(sleep.waitUntilStarted())
+        #expect(await sleep.waitUntilStarted())
         task.cancel()
         await task.value
         #expect(await operation.attempts() == 1)
@@ -955,7 +955,7 @@ private actor OptionalEndpointLogSuspendedOperationProbe {
 
 private final class OptionalEndpointLogCancellationSleepProbe: @unchecked Sendable {
     private let lock = NSLock()
-    private let started = DispatchSemaphore(value: 0)
+    private let started = DaemonTestSignal()
     private var continuation: CheckedContinuation<Void, Error>?
     private var calls = 0
 
@@ -965,7 +965,7 @@ private final class OptionalEndpointLogCancellationSleepProbe: @unchecked Sendab
                 lock.withLock {
                     self.continuation = continuation
                     calls += 1
-                    started.signal()
+                    started.send()
                 }
             }
         } onCancel: {
@@ -973,8 +973,8 @@ private final class OptionalEndpointLogCancellationSleepProbe: @unchecked Sendab
         }
     }
 
-    func waitUntilStarted() -> Bool {
-        started.wait(timeout: .now() + 1) == .success
+    func waitUntilStarted() async -> Bool {
+        await started.received()
     }
 
     func callCount() -> Int {
@@ -1068,7 +1068,7 @@ private final class EndpointLogCompositionTestClock: @unchecked Sendable {
 
 private final class BlockingFsync: @unchecked Sendable {
     private let lock = NSLock()
-    private let entered = DispatchSemaphore(value: 0)
+    private let entered = DaemonTestSignal()
     private let releaseSignal = DispatchSemaphore(value: 0)
     private var blocked = false
 
@@ -1079,15 +1079,15 @@ private final class BlockingFsync: @unchecked Sendable {
     func call(_ descriptor: Int32) -> Int32 {
         let shouldBlock = lock.withLock { blocked }
         if shouldBlock {
-            entered.signal()
+            entered.send()
             releaseSignal.wait()
             lock.withLock { blocked = false }
         }
         return Darwin.fsync(descriptor)
     }
 
-    func waitUntilBlocked() -> Bool {
-        entered.wait(timeout: .now() + 1) == .success
+    func waitUntilBlocked() async -> Bool {
+        await entered.received()
     }
 
     func release() {
@@ -1232,8 +1232,8 @@ private final class EndpointLogCompositionLock: @unchecked Sendable {
 private final class GatedFailingEndpointLogStreamRecorder: EndpointLogStreamRecording,
     @unchecked Sendable
 {
-    private let arrived = DispatchSemaphore(value: 0)
-    private let proceed = DispatchSemaphore(value: 0)
+    private let arrived = DaemonTestSignal()
+    private let proceed = DaemonTestSignal()
     private let lock = NSLock()
     private var signalledArrival = false
 
@@ -1244,13 +1244,8 @@ private final class GatedFailingEndpointLogStreamRecorder: EndpointLogStreamReco
             return true
         }
         if shouldSignal {
-            arrived.signal()
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { [proceed] in
-                    proceed.wait()
-                    continuation.resume()
-                }
-            }
+            arrived.send()
+            await proceed.wait()
         }
         throw EndpointLogStreamError.persistence
     }
@@ -1263,12 +1258,12 @@ private final class GatedFailingEndpointLogStreamRecorder: EndpointLogStreamReco
         throw EndpointLogStreamError.persistence
     }
 
-    func waitUntilArrived() -> Bool {
-        arrived.wait(timeout: .now() + 2) == .success
+    func waitUntilArrived() async -> Bool {
+        await arrived.received()
     }
 
     func release() {
-        proceed.signal()
+        proceed.send()
     }
 }
 
@@ -1276,7 +1271,7 @@ private actor FlakyEndpointLogStreamRecorder: EndpointLogStreamRecording {
     private var remainingFailures: Int
     private var records = 0
     private var losses: [UInt64] = []
-    private let firstCallSignal = DispatchSemaphore(value: 0)
+    private let firstCallSignal = DaemonTestSignal()
     private var signalledFirstCall = false
 
     init(failures: Int) { remainingFailures = failures }
@@ -1284,7 +1279,7 @@ private actor FlakyEndpointLogStreamRecorder: EndpointLogStreamRecording {
     func record(_ source: BrewMDMEndpointLogRecord) async throws {
         if !signalledFirstCall {
             signalledFirstCall = true
-            firstCallSignal.signal()
+            firstCallSignal.send()
         }
         if remainingFailures > 0 {
             remainingFailures -= 1
@@ -1309,8 +1304,8 @@ private actor FlakyEndpointLogStreamRecorder: EndpointLogStreamRecording {
         (records, losses)
     }
 
-    nonisolated func waitUntilFirstCall() -> Bool {
-        firstCallSignal.wait(timeout: .now() + 1) == .success
+    nonisolated func waitUntilFirstCall() async -> Bool {
+        await firstCallSignal.received()
     }
 }
 
@@ -1320,12 +1315,12 @@ private actor RecordLossFailingEndpointLogStreamRecorder: EndpointLogStreamRecor
     private var lossAttempts = 0
     private var firstRecordCall = true
     private var firstRecordRelease: CheckedContinuation<Void, Never>?
-    private let firstRecordSignal = DispatchSemaphore(value: 0)
+    private let firstRecordSignal = DaemonTestSignal()
 
     func record(_ source: BrewMDMEndpointLogRecord) async throws {
         if firstRecordCall {
             firstRecordCall = false
-            firstRecordSignal.signal()
+            firstRecordSignal.send()
             await withCheckedContinuation { continuation in
                 firstRecordRelease = continuation
             }
@@ -1347,8 +1342,8 @@ private actor RecordLossFailingEndpointLogStreamRecorder: EndpointLogStreamRecor
         (records, losses, lossAttempts)
     }
 
-    nonisolated func waitUntilFirstRecordCall() -> Bool {
-        firstRecordSignal.wait(timeout: .now() + 1) == .success
+    nonisolated func waitUntilFirstRecordCall() async -> Bool {
+        await firstRecordSignal.received()
     }
 
     func releaseFirstRecord() {

@@ -126,7 +126,6 @@ func executorRejectsExactLimitPlusOne(_ mode: FixtureHomebrewSpawner.Mode) async
 func executorTimeoutKillsGroupAndReaps() async throws {
     let spawner = FixtureHomebrewSpawner(mode: .timeoutWithDescendant)
     let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
-    let startedAt = DispatchTime.now().uptimeNanoseconds
 
     await #expect(throws: MacOSHomebrewProcessError.timedOut) {
         try await executor.execute(
@@ -135,7 +134,10 @@ func executorTimeoutKillsGroupAndReaps() async throws {
         )
     }
 
-    let elapsed = DispatchTime.now().uptimeNanoseconds - startedAt
+    // The command budget starts after spawn. A queued executor has no child to time out.
+    let endedAt = DispatchTime.now().uptimeNanoseconds
+    let startedAt = try #require(spawner.spawnTime)
+    let elapsed = endedAt - startedAt
     #expect(elapsed >= 20_000_000_000)
     #expect(elapsed < 25_000_000_000)
     try expectDirectChildReaped(spawner.processIdentifier)
@@ -147,12 +149,15 @@ func executorPropagatesCancellation() async throws {
     let spawner = FixtureHomebrewSpawner(mode: .cancellableWait)
     let executor = POSIXHomebrewProcessExecutor(spawner: spawner)
     let task = Task {
-        try await executor.execute(
+        defer { spawner.spawned.continuation.finish() }
+        return try await executor.execute(
             specification: HomebrewProcessSpecification(command: .version),
             environment: [:]
         )
     }
-    try await Task.sleep(for: .milliseconds(100))
+    var events = spawner.spawned.stream.makeAsyncIterator()
+    let spawned = await events.next()
+    let child = try #require(spawned)
     let cancellationStartedAt = DispatchTime.now().uptimeNanoseconds
     task.cancel()
 
@@ -160,7 +165,7 @@ func executorPropagatesCancellation() async throws {
         try await task.value
     }
     #expect(DispatchTime.now().uptimeNanoseconds - cancellationStartedAt < cleanupCeilingNanoseconds)
-    try expectDirectChildReaped(spawner.processIdentifier)
+    try expectDirectChildReaped(child)
 }
 
 @Test("pre-cancelled execution never spawns")
@@ -226,6 +231,9 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
     private let mode: Mode
     private let lock = NSLock()
     private var watchdog: DispatchWorkItem?
+    let spawned = AsyncStream<pid_t>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var recordedSpawnTime: UInt64?
+    var spawnTime: UInt64? { lock.withLock { recordedSpawnTime } }
     private var recordedProcessIdentifier: pid_t?
     private var descendantPIDFile: URL?
     private var recordedEnvironment: [String: String] = [:]
@@ -325,11 +333,13 @@ final class FixtureHomebrewSpawner: HomebrewProcessSpawning, @unchecked Sendable
         close(descriptors.stderrWrite)
         descriptors.stderrWrite = -1
         lock.withLock {
+            recordedSpawnTime = DispatchTime.now().uptimeNanoseconds
             recordedProcessIdentifier = processIdentifier
             descendantPIDFile = fixture.descendantPIDFile
             recordedEnvironment = environment
         }
 
+        spawned.continuation.yield(processIdentifier)
         if mode == .continuousOutputIgnoringTermination {
             let processGroup = processIdentifier
             let item = DispatchWorkItem { _ = kill(-processGroup, SIGKILL) }
@@ -419,10 +429,13 @@ private final class RejectingHomebrewSpawner: HomebrewProcessSpawning, @unchecke
 }
 
 private func expectDirectChildReaped(_ processIdentifier: pid_t) throws {
+    // A missing fixture PID (-1) would reap any child, including a concurrent script.
+    try #require(processIdentifier > 0)
     var status: Int32 = 0
-    errno = 0
-    #expect(waitpid(processIdentifier, &status, WNOHANG) == -1)
-    #expect(errno == ECHILD)
+    let waited = waitpid(processIdentifier, &status, WNOHANG)
+    let code = errno
+    #expect(waited == -1)
+    #expect(code == ECHILD)
 }
 
 private func expectProcessGone(_ processIdentifier: pid_t) async throws {

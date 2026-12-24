@@ -523,11 +523,12 @@ struct ScriptRunnerRunTests {
     @Test("a script that runs too long is asked to stop")
     func timeoutAsksFirst() async throws {
         let (mac, server) = try await ScriptRunnerFixture.enrolled()
-        let body = "trap \"touch '\(mac.path)/asked'; exit 0\" TERM; while :; do sleep 0.1; done"
+        // Cleanup also signals newly launched children. The trap must write its own marker.
+        let body = "trap \"printf asked > '\(mac.path)/asked'; exit 0\" TERM; while :; do sleep 0.1; done"
         let run = try #require(try await mac.run(mac.entry(body: body, timeoutMilliseconds: 2_000), from: server).first)
         #expect(run.outcome == Vocabulary.outcomeTimedOut)
         #expect(!run.mayStillBeRunning)
-        #expect(mac.text("asked") != nil)
+        #expect(mac.text("asked") == "asked")
     }
 
     @Test("a script that ignores the request is killed, with everything it started")

@@ -31,7 +31,7 @@ func containmentTerminalSurvivesExit() async throws {
                 location: location, now: { 2 }, unixNanoseconds: { 250_000_002 }
             )
         },
-        retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(5), attemptTimeout: .seconds(1)),
+        retryPolicy: .controlled(maximumAttempts: 3, wallClockBudget: .seconds(5), attemptTimeout: .seconds(1)),
         unixNanoseconds: { observations.next() },
         fallbackLossMarker: { fallback.record($0) }
     )

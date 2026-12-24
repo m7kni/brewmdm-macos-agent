@@ -141,6 +141,17 @@ struct BrewMDMDaemonStatusStoreTests {
         #expect(store.daemonStatus().lastCheckInAt == 1_785_751_800)
     }
 
+    @Test("a live check-in after a clock correction supersedes the retained operation")
+    func liveCheckInAfterClockCorrection() throws {
+        let store = BrewMDMDaemonStatusStore(operationProjection: {
+            BrewMDMDaemonOperationProjection(active: nil, recent: nil, lastCheckInAt: 1_785_838_200)
+        }, upgradeDeferralProjection: { [] })
+        store.update(BrewMDMDaemonStatusSnapshot(state: .enrolled))
+        #expect(store.daemonStatus().lastCheckInAt == 1_785_838_200)
+        try store.recordCheckIn(at: 1_785_751_800)
+        #expect(store.daemonStatus().lastCheckInAt == 1_785_751_800)
+    }
+
     @Test("keeps the active operation out of completed history")
     func excludesActiveOperationFromHistory() throws {
         let active = try BrewMDMDaemonOperationSummary(

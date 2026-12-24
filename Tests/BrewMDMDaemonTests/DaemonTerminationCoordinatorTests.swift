@@ -25,8 +25,8 @@ struct DaemonTerminationCoordinatorTests {
     let events = TerminationEventLog()
     let observationTermination = DaemonObservationRuntimeTermination()
     let blockedDaemon = DaemonRuntimeBlocker()
-    let observationSuspended = TerminationSignal()
-    let observationCancelled = TerminationSignal()
+    let observationSuspended = DaemonTestSignal()
+    let observationCancelled = DaemonTestSignal()
     let observationCleanup = DaemonRuntimeBlocker()
     let socket = try BrewCommandObservationSocket(path: path)
     defer { socket.close() }
@@ -88,8 +88,8 @@ struct DaemonTerminationCoordinatorTests {
     cancelRuntime: @escaping DaemonTerminationCoordinator.RuntimeCancellation,
     gracefulShutdown: @escaping DaemonTerminationCoordinator.GracefulShutdown,
     complete: @escaping DaemonTerminationCoordinator.CompletionAction
-  ) -> TerminationSignal {
-    let finished = TerminationSignal()
+  ) -> DaemonTestSignal {
+    let finished = DaemonTestSignal()
     let lifetime = TerminationLifetime(ended: finished)
     let coordinator = DaemonTerminationCoordinator(
       cancelRuntime: cancelRuntime,
@@ -103,16 +103,16 @@ struct DaemonTerminationCoordinatorTests {
 }
 
 private final class TerminationLifetime: Sendable {
-  private let ended: TerminationSignal
+  private let ended: DaemonTestSignal
 
-  init(ended: TerminationSignal) { self.ended = ended }
+  init(ended: DaemonTestSignal) { self.ended = ended }
 
   deinit { ended.send() }
 }
 
 /// A one-shot signal for a single waiter. Cancelling the waiter, as the time
 /// limit does, also ends the wait, so a missing signal fails instead of hanging.
-private struct TerminationSignal: Sendable {
+struct DaemonTestSignal: Sendable {
   private let stream: AsyncStream<Void>
   private let continuation: AsyncStream<Void>.Continuation
 
@@ -122,6 +122,11 @@ private struct TerminationSignal: Sendable {
 
   func wait() async {
     for await _ in stream {}
+  }
+
+  func received() async -> Bool {
+    await wait()
+    return !Task.isCancelled
   }
 }
 

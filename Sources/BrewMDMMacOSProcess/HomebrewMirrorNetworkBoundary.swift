@@ -95,7 +95,7 @@ package struct HomebrewMirrorNetworkBoundary: Equatable, Sendable {
     /// containing it, and an IPv6 literal without brackets.
     package func curlConfiguration(scopeDirectory: String) -> Data? {
         let socket = deniedEgressSocketPath(scopeDirectory: scopeDirectory)
-        guard socket.hasPrefix("/"), socket.utf8.count <= Self.maximumSocketPathBytes,
+        guard socket.utf8.first == 0x2F, socket.utf8.count <= Self.maximumSocketPathBytes,
               socket.unicodeScalars.allSatisfy(Self.isQuotableScalar)
         else { return nil }
         let lines = [
@@ -218,7 +218,7 @@ package struct HomebrewMirrorNetworkBoundary: Equatable, Sendable {
     static func host(of url: String) -> String? {
         guard url.hasPrefix("https://") else { return nil }
         let remainder = url.dropFirst("https://".count)
-        let authority = remainder.prefix { $0 != "/" }
+        let authority = String(remainder.unicodeScalars.prefix { $0 != "/" })
         let host: Substring
         if authority.hasPrefix("[") {
             guard let closing = authority.firstIndex(of: "]") else { return nil }

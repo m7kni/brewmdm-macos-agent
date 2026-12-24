@@ -7,14 +7,12 @@ import Testing
 @Test("blocked containment write diagnostics report the observed synchronous write count")
 func containmentBlockedWriteDiagnosticReportsObservedWriteCount() async {
     let boundary = BlockingContainmentWriteBoundary(blockingWriteOrdinal: 3)
-    let clock = ContinuousClock()
-    let started = clock.now
+    boundary.endWait()
 
     do {
-        try await boundary.waitUntilBlocked(timeout: .milliseconds(20))
+        try await boundary.waitUntilBlocked()
         #expect(Bool(false))
     } catch {
-        #expect(started.duration(to: clock.now) < .seconds(1))
         #expect(
             String(describing: error)
                 == "timed out waiting for synchronous write ordinal 3; observed synchronous write count: 0"
@@ -27,6 +25,7 @@ final class BlockingContainmentWriteBoundary: @unchecked Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private let blockingWriteOrdinal: Int
     private var writeCount = 0
+    private let arrival = AsyncStream<Void>.makeStream()
     private var blocked = false
     private var released = false
 
@@ -42,6 +41,7 @@ final class BlockingContainmentWriteBoundary: @unchecked Sendable {
                     writeCount += 1
                     if writeCount == blockingWriteOrdinal {
                         blocked = true
+                        endWait()
                         return !released
                     }
                     return false
@@ -56,20 +56,17 @@ final class BlockingContainmentWriteBoundary: @unchecked Sendable {
         )
     }
 
-    func waitUntilBlocked(timeout: Duration = .seconds(1)) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
+    // Either the requested write arrived or the flush ended without it.
+    func endWait() { arrival.continuation.finish() }
 
-        while true {
-            let state = lock.withLock { (blocked, writeCount) }
-            if state.0 { return }
-            guard clock.now < deadline else {
-                throw BlockingContainmentWriteBoundaryWaitError.timedOut(
-                    waitingForWriteOrdinal: blockingWriteOrdinal,
-                    observedWriteCount: state.1
-                )
-            }
-            try await Task.sleep(for: .milliseconds(1))
+    func waitUntilBlocked() async throws {
+        for await _ in arrival.stream {}
+        let state = lock.withLock { (blocked, writeCount) }
+        guard state.0 else {
+            throw BlockingContainmentWriteBoundaryWaitError.timedOut(
+                waitingForWriteOrdinal: blockingWriteOrdinal,
+                observedWriteCount: state.1
+            )
         }
     }
 

@@ -73,8 +73,9 @@ public struct HomebrewDependencyEdgeCollector: Sendable {
 
     /// Splits a name that carries its tap.
     private func identity(_ name: String) throws -> HomebrewFormulaIdentityV1 {
-        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
-        return try decode(HomebrewFormulaIdentityV1.self, object: ["tap": "\(parts[0])/\(parts[1])", "token": String(parts[2])])
+        let parts = name.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3 else { throw HomebrewDependencyEdgeCollectorError.invalidDependencyOutput }
+        return try decode(HomebrewFormulaIdentityV1.self, object: ["tap": "\(parts[0])/\(parts[1])", "token": parts[2]])
     }
 
     private func package(identity: HomebrewFormulaIdentityV1, declared: [HomebrewFormulaIdentityV1], installed: [HomebrewFormulaIdentityV1]) throws -> HomebrewDependencyPackageV1 {

@@ -99,6 +99,11 @@ struct BrewMDMEndpointLogStatusStoreTests {
 
         try store.persist(enabled)
 
+        // A child between fork and exec can still hold the open file description.
+        let inherited = try store.withExclusiveLock { _, descriptor in dup(descriptor) }
+        defer { _ = close(inherited) }
+        try #require(inherited >= 0)
+
         #expect(try store.read() == enabled)
     }
 

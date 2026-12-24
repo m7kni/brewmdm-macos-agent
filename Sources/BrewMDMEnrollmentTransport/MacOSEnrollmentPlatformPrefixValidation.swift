@@ -113,7 +113,7 @@ final class DarwinMacOSHomebrewPrefixTopology: Sendable {
   private let brewIdentity: Identity
 
   init(absolutePrefix: String) throws {
-    guard absolutePrefix.hasPrefix("/"), !absolutePrefix.hasSuffix("/") else {
+    guard absolutePrefix.utf8.first == 0x2F, absolutePrefix.utf8.last != 0x2F else {
       throw EnrollmentTransportError.terminal
     }
     self.absolutePrefix = absolutePrefix
