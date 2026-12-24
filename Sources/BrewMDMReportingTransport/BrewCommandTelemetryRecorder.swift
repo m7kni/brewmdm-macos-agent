@@ -19,6 +19,7 @@ public final class BrewCommandTelemetryRecorder: Sendable {
 
   private struct State: Sendable {
     var window: Window
+    var generation: UInt64 = 0
     var mutationVersion: UInt64 = 0
     var lastTruncationVersion: UInt64?
   }
@@ -29,6 +30,7 @@ public final class BrewCommandTelemetryRecorder: Sendable {
 
   fileprivate struct ReportSnapshot: Sendable {
     fileprivate let telemetry: BrewCommandTelemetryV1
+    fileprivate let generation: UInt64
     fileprivate let version: UInt64
     fileprivate let endedAt: Date
   }
@@ -65,6 +67,7 @@ public final class BrewCommandTelemetryRecorder: Sendable {
       let shape = Self.argumentShape(arguments)
       let key = "\(subcommand.rawValue)|\(shape.rawValue)"
       let current = now()
+      _ = prepareWindow(&state, at: current, appending: true)
       if var counter = state.window.counters[key] {
         counter.invocationCount &+= 1
         counter.lastRunAt = current
@@ -100,18 +103,38 @@ public final class BrewCommandTelemetryRecorder: Sendable {
   }
 
   public func snapshot() -> BrewCommandTelemetryV1 {
-    state.withLock { Self.snapshot(window: $0.window, endedAt: now()) }
+    reportSnapshot().telemetry
   }
 
   fileprivate func reportSnapshot() -> ReportSnapshot {
     state.withLock { state in
-      let endedAt = now()
+      let endedAt = prepareWindow(&state, at: now(), appending: false)
       return ReportSnapshot(
         telemetry: Self.snapshot(window: state.window, endedAt: endedAt),
+        generation: state.generation,
         version: state.mutationVersion,
         endedAt: endedAt
       )
     }
+  }
+
+  /// Keep a completed interval retryable while its counters still fit. Once
+  /// commands span two intervals, aggregate counts cannot be split reliably.
+  /// Start again and tell the receiver that observations were dropped.
+  private func prepareWindow(_ state: inout State, at current: Date, appending: Bool) -> Date {
+    let start = state.window.windowStartedAt
+    let end = min(current, start.addingTimeInterval(Double(BrewCommandTelemetryLimitsV1.maximumWindowSeconds)))
+    if start <= end, !appending || current == end,
+      state.window.counters.values.allSatisfy({ (start...end).contains($0.lastRunAt) }) {
+      return end
+    }
+
+    let truncated = state.window.truncated || !state.window.counters.isEmpty
+    state.window = Window(windowStartedAt: current, truncated: truncated, counters: [:])
+    state.generation &+= 1
+    state.lastTruncationVersion = truncated ? state.mutationVersion : nil
+    if !appending { try? persist(state.window) }
+    return current
   }
 
   private static func snapshot(window: Window, endedAt: Date) -> BrewCommandTelemetryV1 {
@@ -136,6 +159,7 @@ public final class BrewCommandTelemetryRecorder: Sendable {
     try state.withLock { state in
       let empty = Window(windowStartedAt: now(), truncated: false, counters: [:])
       try persist(empty)
+      state.generation &+= 1
       state.window = empty
       state.mutationVersion &+= 1
       state.lastTruncationVersion = nil
@@ -146,6 +170,7 @@ public final class BrewCommandTelemetryRecorder: Sendable {
   /// appended while the request was in flight remain in the active window.
   fileprivate func acknowledge(_ report: ReportSnapshot) throws {
     try state.withLock { state in
+      guard state.generation == report.generation else { return }
       var window = state.window
       for acknowledged in report.telemetry.counters {
         let key = "\(acknowledged.subcommand.rawValue)|\(acknowledged.argumentShape.rawValue)"
