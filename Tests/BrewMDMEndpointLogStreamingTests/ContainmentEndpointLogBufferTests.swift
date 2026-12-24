@@ -321,6 +321,37 @@ func containmentPermanentLockContentionAttemptsFallbackMarker() async throws {
     #expect(marker.lastObservedAtUnixNanoseconds == 88)
 }
 
+@Test("an enabled containment stream commits both observation windows before exit")
+func containmentTerminalSurvivesExit() async throws {
+    let (outbox, _, location) = try await persistentRecorder()
+    defer { try? FileManager.default.removeItem(at: location.deletingLastPathComponent()) }
+    let observations = LockedContainmentClock([1, 250_000_002])
+    let fallback = CapturingFallbackLossMarker()
+    let buffer = ContainmentEndpointLogBuffer(
+        base: BrewMDMDiscardingEndpointLogger(),
+        recorder: nil,
+        recorderFactory: {
+            try EndpointLogStreamOutbox.makeRecorder(
+                location: location, now: { 2 }, unixNanoseconds: { 250_000_002 }
+            )
+        },
+        retryPolicy: .testing(maximumAttempts: 3, wallClockBudget: .seconds(5), attemptTimeout: .seconds(1)),
+        unixNanoseconds: { observations.next() },
+        fallbackLossMarker: { fallback.record($0) }
+    )
+    buffer.record(.init(component: .containment, event: .containmentStarted))
+    buffer.record(.init(component: .containment, event: .containmentTerminal, disposition: .failed))
+    await buffer.flush()
+
+    #expect(fallback.markers.isEmpty)
+    #expect(try await outbox.containmentDiscardMarkers().isEmpty)
+    let reopened = try EndpointLogStreamOutbox(location: location, signingKey: ContainmentTestKey())
+    let batch = try #require(await reopened.pendingBatch(now: 2))
+    #expect(batch.firstSequence == 1)
+    #expect(batch.lastSequence == 2)
+    #expect(batch.lossIntervals.isEmpty)
+}
+
 @Test("inactive containment streaming checks policy once per observation window")
 func containmentInactiveStreamDoesNotRetry() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
