@@ -1,6 +1,8 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
+import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMReportingTransport
@@ -84,6 +86,48 @@ struct RuntimeSurfaceStatusReporterTests {
 
     #expect(await transport.attempts.map(\.state) == [.surfacesReady])
     #expect(await journal.current() == replacement)
+  }
+
+  @Test("ready is published after the clock is corrected following a future timestamp refusal")
+  func readyAfterClockCorrection() async throws {
+    let journal = InMemoryRuntimeSurfaceStatusJournal()
+    let transport = RuntimeSurfaceStatusTestTransport(
+      journal: journal, outcome: .response(200), firstOutcome: .response(400))
+    let clock = RuntimeSurfaceStatusTestClock([172_801_000, 1_000])
+    let reporter = makeReporter(journal: journal, transport: transport, now: clock.now)
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    #expect(await transport.attempts.map(\.reportedAtUnixMilliseconds) == [172_801_000, 1_000])
+    #expect(await transport.observedPersistedRecord())
+    #expect(await journal.current() == nil)
+  }
+
+  @Test("ready recovers after a failed journal sync without another daemon start")
+  func readyAfterStorageRecovery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let failOnce = Mutex(true)
+    let journal = DarwinRuntimeSurfaceStatusJournal(
+      directory: directory.resolvingSymlinksInPath().path,
+      synchronizeDirectory: { fd in
+        let fail = failOnce.withLock { value in
+          defer { value = false }
+          return value
+        }
+        if fail { return -1 }
+        return fsync(fd)
+      })
+    let transport = RuntimeSurfaceStatusTestTransport(journal: journal, outcome: .response(200))
+    let reporter = makeReporter(journal: journal, transport: transport, now: { 1_000 })
+
+    await reporter.recordAndDeliver(.surfacesReady)
+
+    #expect(await transport.attempts.map(\.state) == [.surfacesReady])
+    #expect(await transport.observedPersistedRecord())
+    #expect(try await journal.current() == nil)
   }
 
   @Test("exactly 200 clears the delivered record")
