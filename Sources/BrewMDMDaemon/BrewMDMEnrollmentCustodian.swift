@@ -1376,6 +1376,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             }
 
             guard try await provePreapproval(pending) else {
+                statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
                 errorFailures += 1
                 try await errorRetryDelay(failureOrdinal: errorFailures)
                 continue
@@ -1407,11 +1408,16 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
                     ))
                     errorFailures += 1
                     try await errorRetryDelay(failureOrdinal: errorFailures)
-                    if await !pending.completionWasSent(), hasUnofferedToken(configuration) { break }
+                    if await !pending.completionWasSent(), hasUnofferedToken(configuration) {
+                        statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
+                        break
+                    }
                     continue
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
+                    // This claim is over. A replacement may take several attempts.
+                    statusUpdater.update(BrewMDMDaemonStatusSnapshot(state: .starting))
                     logger.record(.init(
                         component: .daemon,
                         event: .enrollmentRefused,
