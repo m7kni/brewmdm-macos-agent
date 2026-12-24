@@ -28,7 +28,7 @@ test -f "$preinstall" || fail "$LINENO"
 LC_ALL=C /usr/bin/awk 'index($0, "\r") { exit 1 }' "$workflow" || fail "$LINENO"
 
 protocol_revision='6db5c3cda055ebb513e7e8233df8672ff34fd1dc'
-core_revision='d64a973ca163494e697c2ee3536a162507b94033'
+core_revision='560cd1b3a2796a99c6873e8e93cc6937fff2c9bb'
 checkout_pin='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
 checkout_action=${checkout_pin% #*}
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2

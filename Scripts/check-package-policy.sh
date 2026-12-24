@@ -29,8 +29,8 @@ fi
 
 revision='6db5c3cda055ebb513e7e8233df8672ff34fd1dc'
 url='https://github.com/m7kni/brewmdm-protocol.git'
-core_revision='d64a973ca163494e697c2ee3536a162507b94033'
-core_tag='v0.1.43'
+core_revision='560cd1b3a2796a99c6873e8e93cc6937fff2c9bb'
+core_tag='v0.1.44'
 core_url='https://github.com/m7kni/brewmdm-agent-core.git'
 
 count=$(grep -Fxc '        .macOS("27.0"),' "$manifest" || true)

@@ -147,7 +147,7 @@ fi
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-pool|ci-fleet-|macos-26-(arm64|intel)|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
 revision='6db5c3cda055ebb513e7e8233df8672ff34fd1dc'
-core_revision='d64a973ca163494e697c2ee3536a162507b94033'
+core_revision='560cd1b3a2796a99c6873e8e93cc6937fff2c9bb'
 
 # Every job names a GitHub-hosted image, never a private runner. The assertions below also pin which
 # of the two images each job uses.
