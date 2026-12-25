@@ -620,7 +620,7 @@ private final class SyscallFaultInjector: Sendable {
                         return -1
                     }
                 }
-                return Darwin.flock(descriptor, operation)
+                return flock(descriptor, operation)
             },
             read: { [self] descriptor, buffer, count in
                 let decision = state.withLock { state -> SyscallStepDecision in

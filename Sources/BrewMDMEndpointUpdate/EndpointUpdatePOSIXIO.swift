@@ -7,13 +7,17 @@ enum EndpointUpdatePOSIXIOError: Error, Equatable, Sendable {
     case lockAbsent
 }
 
+private func posixFlock(_ descriptor: Int32, _ operation: Int32) -> Int32 {
+    flock(descriptor, operation)
+}
+
 struct EndpointUpdatePOSIXSyscalls: Sendable {
     let flock: @Sendable (Int32, Int32) -> Int32
     let read: @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int
     let write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
 
     init(
-        flock: @escaping @Sendable (Int32, Int32) -> Int32 = { Darwin.flock($0, $1) },
+        flock: @escaping @Sendable (Int32, Int32) -> Int32 = { posixFlock($0, $1) },
         read: @escaping @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int = { Darwin.read($0, $1, $2) },
         write: @escaping @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
     ) {
