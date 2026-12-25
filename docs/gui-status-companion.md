@@ -27,6 +27,8 @@ The daemon validates the request, adds the local macOS user it learned from the 
 
 The **Packages and App Store** list works the same way. It shows signed packages, and App Store apps that the organisation has licensed and made optional for this Mac, each with the state of any request. A request names only the item and the offer it was shown, and for a signed package also the revision. The control plane decides it, and any install then reaches the Mac through device management, not through this app or the daemon. The daemon asks for a page that holds both kinds of item. A control plane that does not support App Store items refuses that page, and the daemon then asks again for signed packages alone.
 
+Choose **Refresh** to reload the current search, category and page, including the status of a recorded request. Editing the search field leaves the displayed results in place and cancels any open request confirmation. Choose **Search** or press Return to run the edited search. If the search is invalid, correct it and search again; refreshing instead starts at the beginning of the catalogue.
+
 ## Companion updates
 
 The running companion checks its installed bundle every 10 seconds. When it finds a strictly newer version with a valid matching signature and bundle identity, it tries to open the replacement in the same user session and exits after it opens. It waits for active catalogue requests, notification preparation, notice acknowledgements, modal windows, attached sheets and visible save panels to finish. The replacement does not restore the app windows or open the welcome window during the handoff.
