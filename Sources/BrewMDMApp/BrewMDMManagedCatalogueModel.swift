@@ -79,10 +79,18 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     case failed(String)
   }
 
+  private struct PageQuery: Equatable {
+    let search: String?
+    let category: String?
+    let cursor: String?
+    let lastItemID: String?
+    let version: BrewMDMManagedCatalogueVersion
+  }
+
   @Published private(set) var presentation = Presentation.idle
+  @Published private(set) var pendingConfirmation: Selection?
   private let client: any BrewMDMManagedCatalogueRequesting
-  private var search: String?
-  private var category: String?
+  private var currentQuery: PageQuery?
   private var exchange = UUID()
   // Memory only, for the companion's fixed client, not for an individual pane.
   private var intent: Intent?
@@ -92,11 +100,11 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     self.client = client
   }
 
-  // Leaving the pane or editing search invalidates reads and confirmations, not the send.
+  // Leaving the pane invalidates reads and confirmations, not the send.
   func invalidatePage() {
     exchange = UUID()
-    search = nil
-    category = nil
+    currentQuery = nil
+    pendingConfirmation = nil
     presentation = .idle
   }
 
@@ -109,12 +117,22 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     await load(search: text, category: category, cursor: nil, after: nil)
   }
 
+  /// Reloads the current search, category and page position, or browses from the start when idle.
+  func refresh() async {
+    let target = currentQuery ?? PageQuery(search: nil, category: nil, cursor: nil, lastItemID: nil, version: .storeApps)
+    await load(
+      search: target.search, category: target.category, cursor: target.cursor,
+      after: target.lastItemID, version: target.version)
+  }
+
   func nextPage() async {
     // The server pages both kinds of item as one run in item order.
     guard case .ready(let page) = presentation, let cursor = page.next,
       let last = [page.rows.last?.itemId, page.storeRows.last?.itemId].compactMap(\.self).max()
     else { return }
-    await load(search: search, category: category, cursor: cursor, after: last, version: page.version)
+    await load(
+      search: currentQuery?.search, category: currentQuery?.category,
+      cursor: cursor, after: last, version: page.version)
   }
 
   private func load(
@@ -124,6 +142,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     guard !Task.isCancelled else { return }
     let ticket = UUID()
     exchange = ticket
+    pendingConfirmation = nil
     // Only a deliberate read begun after success can offer a fresh request.
     // Re-entering the pane is not a fresh request or an explicit refresh.
     if clearsRecordedIntent, intent?.phase == .recorded { intent = nil }
@@ -131,11 +150,13 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     guard let query = try? BrewMDMManagedCatalogueQuery(
       search: search, category: category, cursor: cursor, version: version)
     else {
+      currentQuery = nil
       presentation = .failed("The search is too long or the category is not valid. Change it and try again.")
       return
     }
-    self.search = query.search
-    self.category = query.category
+    currentQuery = PageQuery(
+      search: query.search, category: query.category, cursor: query.cursor,
+      lastItemID: lastItemID, version: query.version)
     do {
       let reply = try await client.managedCatalogue(query)
       guard exchange == ticket else { return }
@@ -173,6 +194,23 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     return selection(Target(row), title: row.displayName, in: page)
   }
 
+  func beginConfirmation(for row: ManagedCatalogueItemV2) {
+    pendingConfirmation = selection(for: row)
+  }
+
+  func beginConfirmation(for row: ManagedCatalogueStoreItemV3) {
+    pendingConfirmation = selection(for: row)
+  }
+
+  func cancelConfirmation() {
+    pendingConfirmation = nil
+  }
+
+  /// Editing the search text leaves visible results in place while cancelling any pending confirmation.
+  func searchTextDidChange() {
+    pendingConfirmation = nil
+  }
+
   private func selection(_ target: Target?, title: String, in page: Page) -> Selection? {
     guard let target, selectable(target, in: page) else { return nil }
     return Selection(pageID: page.id, key: UUID(), target: target, title: title)
@@ -187,6 +225,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   }
 
   func request(_ selection: Selection) async {
+    if pendingConfirmation?.key == selection.key { pendingConfirmation = nil }
     let sending = Intent(target: selection.target, key: selection.key)
     guard !Task.isCancelled, case .ready(let page) = presentation, page.id == selection.pageID,
       offer(for: sending.target, in: page)?.requestAvailable == true
