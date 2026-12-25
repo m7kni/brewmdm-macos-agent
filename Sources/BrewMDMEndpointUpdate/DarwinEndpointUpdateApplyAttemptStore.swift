@@ -38,17 +38,32 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let syscalls: EndpointUpdatePOSIXSyscalls
 
     package init() {
         directory = "/private/var/db/brewmdm-installer"
         expectedOwnerID = 0
         expectedGroupID = 0
+        syscalls = .live
     }
 
     package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        syscalls = .live
+    }
+
+    init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        syscalls: EndpointUpdatePOSIXSyscalls
+    ) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+        self.syscalls = syscalls
     }
 
     package func consumeAttempt(
@@ -98,77 +113,34 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         _ body: @Sendable (Int32) throws -> Result
     ) throws -> Result {
         try Self.processLock.withLock { _ in
-            let directoryDescriptor = open(
-                directory,
-                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
-            )
-            guard directoryDescriptor >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
-            defer { _ = close(directoryDescriptor) }
-            var directoryStatus = stat()
-            guard fstat(directoryDescriptor, &directoryStatus) == 0,
-                  (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
-                  directoryStatus.st_uid == expectedOwnerID,
-                  directoryStatus.st_gid == expectedGroupID,
-                  (directoryStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
-            else {
-                throw EndpointUpdateApplyAttemptStoreError.persistence
-            }
-            var createdLock = false
-            var lockDescriptor = openat(
-                directoryDescriptor,
-                Self.lockName,
-                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-                S_IRUSR | S_IWUSR
-            )
-            if lockDescriptor >= 0 {
-                createdLock = true
-            } else if errno == EEXIST {
-                lockDescriptor = openat(
-                    directoryDescriptor,
-                    Self.lockName,
-                    O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            do {
+                return try EndpointUpdatePOSIXIO.withExclusiveDirectoryLock(
+                    configuration: EndpointUpdateDirectoryLockConfiguration(
+                        directory: directory,
+                        lockName: Self.lockName,
+                        expectedOwnerID: expectedOwnerID,
+                        expectedGroupID: expectedGroupID,
+                        directoryMode: .ownerOnly,
+                        lockFile: .createOrValidateExisting(filePolicy(size: .empty))
+                    ),
+                    syscalls: syscalls,
+                    body
                 )
-            }
-            guard lockDescriptor >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
-            defer { _ = close(lockDescriptor) }
-            guard (!createdLock
-                    || (fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0
-                        && fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0)),
-                  try isSafeFile(lockDescriptor, allowsEmpty: true, requiresEmpty: true),
-                  flock(lockDescriptor, LOCK_EX) == 0
-            else {
+            } catch is EndpointUpdatePOSIXIOError {
                 throw EndpointUpdateApplyAttemptStoreError.persistence
             }
-            defer { _ = flock(lockDescriptor, LOCK_UN) }
-            return try body(directoryDescriptor)
         }
     }
 
     private func read(directoryDescriptor: Int32) throws -> Record? {
-        let descriptor = openat(
-            directoryDescriptor,
-            Self.recordName,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return nil }
-            throw EndpointUpdateApplyAttemptStoreError.persistence
-        }
-        defer { _ = close(descriptor) }
-        guard try isSafeFile(descriptor, allowsEmpty: false) else {
-            throw EndpointUpdateApplyAttemptStoreError.persistence
-        }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: EndpointUpdateLimitsV1.outerIngressBytes)
-        while true {
-            let count = Darwin.read(descriptor, &buffer, buffer.count)
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
-            if count == 0 { break }
-            guard data.count <= EndpointUpdateLimitsV1.outerIngressBytes - count else {
-                throw EndpointUpdateApplyAttemptStoreError.persistence
-            }
-            data.append(buffer, count: count)
+        guard let data = try EndpointUpdatePOSIXIO.readOptionalFile(
+            named: Self.recordName,
+            in: directoryDescriptor,
+            policy: filePolicy(size: .nonEmptyAtMost(EndpointUpdateLimitsV1.outerIngressBytes)),
+            maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes,
+            syscalls: syscalls
+        ) else {
+            return nil
         }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == ["attemptsByManifest"],
@@ -192,7 +164,12 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
 
     private func write(_ record: Record, directoryDescriptor: Int32) throws {
         let data = try encode(record)
-        try removeSafeTemporaryRecord(directoryDescriptor: directoryDescriptor)
+        let temporaryPolicy = filePolicy(size: .atMost(EndpointUpdateLimitsV1.outerIngressBytes))
+        try EndpointUpdatePOSIXIO.removeSafeTemporaryByOpening(
+            Self.temporaryName,
+            in: directoryDescriptor,
+            policy: temporaryPolicy
+        )
         let descriptor = openat(
             directoryDescriptor,
             Self.temporaryName,
@@ -207,26 +184,11 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         }
         guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
               fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-              try isSafeFile(descriptor, allowsEmpty: true)
+              try EndpointUpdatePOSIXIO.isSafeFile(descriptor, policy: temporaryPolicy)
         else {
             throw EndpointUpdateApplyAttemptStoreError.persistence
         }
-        try data.withUnsafeBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else {
-                throw EndpointUpdateApplyAttemptStoreError.persistence
-            }
-            var offset = 0
-            while offset < bytes.count {
-                let count = Darwin.write(
-                    descriptor,
-                    baseAddress.advanced(by: offset),
-                    bytes.count - offset
-                )
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw EndpointUpdateApplyAttemptStoreError.persistence }
-                offset += count
-            }
-        }
+        try EndpointUpdatePOSIXIO.writeAll(data, to: descriptor, syscalls: syscalls)
         guard fsync(descriptor) == 0,
               renameat(
                 directoryDescriptor,
@@ -241,42 +203,12 @@ package final class DarwinEndpointUpdateApplyAttemptStore:
         published = true
     }
 
-    private func removeSafeTemporaryRecord(directoryDescriptor: Int32) throws {
-        let descriptor = openat(
-            directoryDescriptor,
-            Self.temporaryName,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+    private func filePolicy(size: EndpointUpdateFileSizePolicy) -> EndpointUpdateFileSafetyPolicy {
+        EndpointUpdateFileSafetyPolicy(
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            size: size
         )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return }
-            throw EndpointUpdateApplyAttemptStoreError.persistence
-        }
-        defer { _ = close(descriptor) }
-        guard try isSafeFile(descriptor, allowsEmpty: true),
-              unlinkat(directoryDescriptor, Self.temporaryName, 0) == 0,
-              fsync(directoryDescriptor) == 0
-        else {
-            throw EndpointUpdateApplyAttemptStoreError.persistence
-        }
-    }
-
-    private func isSafeFile(
-        _ descriptor: Int32,
-        allowsEmpty: Bool,
-        requiresEmpty: Bool = false
-    ) throws -> Bool {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
-            throw EndpointUpdateApplyAttemptStoreError.persistence
-        }
-        return (status.st_mode & S_IFMT) == S_IFREG
-            && status.st_uid == expectedOwnerID
-            && status.st_gid == expectedGroupID
-            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
-            && status.st_nlink == 1
-            && status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
-            && (allowsEmpty || status.st_size > 0)
-            && (!requiresEmpty || status.st_size == 0)
     }
 
     private func encode(_ record: Record) throws -> Data {

@@ -134,17 +134,37 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let syscalls: EndpointUpdatePOSIXSyscalls
+    private let evaluatePackage: @Sendable (URL) throws -> EndpointUpdateGatekeeperAssessment
 
     package init() {
         directory = "/private/var/db/brewmdm"
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        syscalls = .live
+        evaluatePackage = Self.evaluateWithSecAssessment
     }
 
     package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        syscalls = .live
+        evaluatePackage = Self.evaluateWithSecAssessment
+    }
+
+    init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        syscalls: EndpointUpdatePOSIXSyscalls,
+        evaluatePackage: (@Sendable (URL) throws -> EndpointUpdateGatekeeperAssessment)? = nil
+    ) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+        self.syscalls = syscalls
+        self.evaluatePackage = evaluatePackage ?? Self.evaluateWithSecAssessment
     }
 
     package func assessInstallerPackage(
@@ -163,43 +183,49 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
         }
 
         return try withTemporaryPackage(packageData) { packageURL in
-            let flags = Self.requestOriginFlag | Self.enforceFlag
-                | Self.ignoreCacheFlag | Self.noCacheFlag
-            let context = ["operation": "operation:install"] as CFDictionary
-            var assessmentError: Unmanaged<CFError>?
-            guard let assessmentReference = BrewMDMSecAssessmentCreate(
-                packageURL as CFURL,
-                flags,
-                context,
-                &assessmentError
-            ) else {
-                _ = assessmentError?.takeRetainedValue()
-                throw EndpointUpdatePackageAssessmentError.rejected
-            }
-            let assessment = assessmentReference.takeRetainedValue()
-            assessmentError = nil
-            guard let resultReference = BrewMDMSecAssessmentCopyResult(
-                assessment,
-                0,
-                &assessmentError
-            ) else {
-                _ = assessmentError?.takeRetainedValue()
-                throw EndpointUpdatePackageAssessmentError.rejected
-            }
-            let result = resultReference.takeRetainedValue() as NSDictionary
-            guard result["assessment:verdict"] as? Bool == true,
-                  let authority = result["assessment:authority"] as? NSDictionary,
-                  authority["assessment:authority:source"] as? String
-                    == "Notarized Developer ID",
-                  let originator = result["assessment:originator"] as? String,
-                  let teamIdentifier = Self.developerTeamIdentifier(from: originator)
-            else {
-                throw EndpointUpdatePackageAssessmentError.rejected
-            }
-            return EndpointUpdateGatekeeperAssessment(
-                developerTeamIdentifier: teamIdentifier
-            )
+            try evaluatePackage(packageURL)
         }
+    }
+
+    private static func evaluateWithSecAssessment(
+        _ packageURL: URL
+    ) throws -> EndpointUpdateGatekeeperAssessment {
+        let flags = Self.requestOriginFlag | Self.enforceFlag
+            | Self.ignoreCacheFlag | Self.noCacheFlag
+        let context = ["operation": "operation:install"] as CFDictionary
+        var assessmentError: Unmanaged<CFError>?
+        guard let assessmentReference = BrewMDMSecAssessmentCreate(
+            packageURL as CFURL,
+            flags,
+            context,
+            &assessmentError
+        ) else {
+            _ = assessmentError?.takeRetainedValue()
+            throw EndpointUpdatePackageAssessmentError.rejected
+        }
+        let assessment = assessmentReference.takeRetainedValue()
+        assessmentError = nil
+        guard let resultReference = BrewMDMSecAssessmentCopyResult(
+            assessment,
+            0,
+            &assessmentError
+        ) else {
+            _ = assessmentError?.takeRetainedValue()
+            throw EndpointUpdatePackageAssessmentError.rejected
+        }
+        let result = resultReference.takeRetainedValue() as NSDictionary
+        guard result["assessment:verdict"] as? Bool == true,
+              let authority = result["assessment:authority"] as? NSDictionary,
+              authority["assessment:authority:source"] as? String
+                == "Notarized Developer ID",
+              let originator = result["assessment:originator"] as? String,
+              let teamIdentifier = Self.developerTeamIdentifier(from: originator)
+        else {
+            throw EndpointUpdatePackageAssessmentError.rejected
+        }
+        return EndpointUpdateGatekeeperAssessment(
+            developerTeamIdentifier: teamIdentifier
+        )
     }
 
     private static func developerTeamIdentifier(from originator: String) -> String? {
@@ -236,138 +262,81 @@ package struct DarwinEndpointUpdateGatekeeperAssessor:
         _ packageData: Data,
         body: @Sendable (URL) throws -> Result
     ) throws -> Result {
-
-        let directoryDescriptor = open(
-            directory,
-            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
-        )
-        guard directoryDescriptor >= 0 else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        defer { _ = close(directoryDescriptor) }
-        var directoryStatus = stat()
-        guard fstat(directoryDescriptor, &directoryStatus) == 0,
-              (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
-              directoryStatus.st_uid == expectedOwnerID,
-              directoryStatus.st_gid == expectedGroupID
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-
-        let lockDescriptor = openat(
-            directoryDescriptor,
-            Self.lockName,
-            O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-            S_IRUSR | S_IWUSR
-        )
-        guard lockDescriptor >= 0 else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        defer { _ = close(lockDescriptor) }
-        guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
-              fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0,
-              flock(lockDescriptor, LOCK_EX) == 0
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        defer { _ = flock(lockDescriptor, LOCK_UN) }
-
-        try removeSafeStaleTemporaryPackage(directoryDescriptor: directoryDescriptor)
-        let packageDescriptor = openat(
-            directoryDescriptor,
-            Self.temporaryName,
-            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-            S_IRUSR | S_IWUSR
-        )
-        guard packageDescriptor >= 0 else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        defer {
-            _ = close(packageDescriptor)
-            _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
-        }
-        guard fchown(packageDescriptor, expectedOwnerID, expectedGroupID) == 0,
-              fchmod(packageDescriptor, S_IRUSR | S_IWUSR) == 0
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        try writeAll(packageData, to: packageDescriptor)
-        guard fsync(packageDescriptor) == 0 else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        var originalStatus = stat()
-        guard fstat(packageDescriptor, &originalStatus) == 0,
-              safeTemporaryStatus(originalStatus, expectedSize: packageData.count)
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-
-        let packageURL = URL(fileURLWithPath: directory, isDirectory: true)
-            .appendingPathComponent(Self.temporaryName, isDirectory: false)
-        let result = try body(packageURL)
-        var finalStatus = stat()
-        guard fstatat(
-            directoryDescriptor,
-            Self.temporaryName,
-            &finalStatus,
-            AT_SYMLINK_NOFOLLOW
-        ) == 0,
-            finalStatus.st_dev == originalStatus.st_dev,
-            finalStatus.st_ino == originalStatus.st_ino,
-            safeTemporaryStatus(finalStatus, expectedSize: packageData.count)
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        return result
-    }
-
-    private func removeSafeStaleTemporaryPackage(directoryDescriptor: Int32) throws {
-        var status = stat()
-        guard fstatat(
-            directoryDescriptor,
-            Self.temporaryName,
-            &status,
-            AT_SYMLINK_NOFOLLOW
-        ) == 0 else {
-            if errno == ENOENT { return }
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-        guard safeTemporaryStatus(status, expectedSize: nil),
-              unlinkat(directoryDescriptor, Self.temporaryName, 0) == 0
-        else {
-            throw EndpointUpdatePackageAssessmentError.persistence
-        }
-    }
-
-    private func safeTemporaryStatus(_ status: stat, expectedSize: Int?) -> Bool {
-        (status.st_mode & S_IFMT) == S_IFREG
-            && status.st_uid == expectedOwnerID
-            && status.st_gid == expectedGroupID
-            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
-            && status.st_nlink == 1
-            && (expectedSize == nil || status.st_size > 0)
-            && status.st_size <= EndpointUpdateLimitsV1.maximumPackageSizeBytes
-            && (expectedSize.map { status.st_size == $0 } ?? true)
-    }
-
-    private func writeAll(_ data: Data, to descriptor: Int32) throws {
-        try data.withUnsafeBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else {
-                throw EndpointUpdatePackageAssessmentError.persistence
-            }
-            var written = 0
-            while written < bytes.count {
-                let count = Darwin.write(
-                    descriptor,
-                    baseAddress.advanced(by: written),
-                    bytes.count - written
+        do {
+            return try EndpointUpdatePOSIXIO.withExclusiveDirectoryLock(
+                configuration: EndpointUpdateDirectoryLockConfiguration(
+                    directory: directory,
+                    lockName: Self.lockName,
+                    expectedOwnerID: expectedOwnerID,
+                    expectedGroupID: expectedGroupID,
+                    directoryMode: .ownerAndGroupOnly,
+                    lockFile: .createOrEnsureOwnership
+                ),
+                syscalls: syscalls
+            ) { directoryDescriptor in
+                try EndpointUpdatePOSIXIO.removeSafeTemporaryByStat(
+                    Self.temporaryName,
+                    in: directoryDescriptor,
+                    policy: temporaryFilePolicy(
+                        size: .atMost(EndpointUpdateLimitsV1.maximumPackageSizeBytes)
+                    )
                 )
-                guard count > 0 else {
+                let packageDescriptor = openat(
+                    directoryDescriptor,
+                    Self.temporaryName,
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
+                    S_IRUSR | S_IWUSR
+                )
+                guard packageDescriptor >= 0 else {
                     throw EndpointUpdatePackageAssessmentError.persistence
                 }
-                written += count
+                defer {
+                    _ = close(packageDescriptor)
+                    _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
+                }
+                guard fchown(packageDescriptor, expectedOwnerID, expectedGroupID) == 0,
+                      fchmod(packageDescriptor, S_IRUSR | S_IWUSR) == 0
+                else {
+                    throw EndpointUpdatePackageAssessmentError.persistence
+                }
+                try EndpointUpdatePOSIXIO.writeAll(packageData, to: packageDescriptor, syscalls: syscalls)
+                guard fsync(packageDescriptor) == 0 else {
+                    throw EndpointUpdatePackageAssessmentError.persistence
+                }
+                let exactPolicy = temporaryFilePolicy(size: .exact(UInt64(packageData.count)))
+                let originalStatus = try EndpointUpdatePOSIXIO.validatedFileStatus(
+                    packageDescriptor,
+                    policy: exactPolicy
+                )
+
+                let packageURL = URL(fileURLWithPath: directory, isDirectory: true)
+                    .appendingPathComponent(Self.temporaryName, isDirectory: false)
+                let result = try body(packageURL)
+                let finalStatus = try EndpointUpdatePOSIXIO.validatedFileStatus(
+                    in: directoryDescriptor,
+                    named: Self.temporaryName,
+                    policy: exactPolicy
+                )
+                guard finalStatus.st_dev == originalStatus.st_dev,
+                      finalStatus.st_ino == originalStatus.st_ino
+                else {
+                    throw EndpointUpdatePackageAssessmentError.persistence
+                }
+                return result
             }
+        } catch is EndpointUpdatePOSIXIOError {
+            throw EndpointUpdatePackageAssessmentError.persistence
         }
+    }
+
+    private func temporaryFilePolicy(
+        size: EndpointUpdateFileSizePolicy
+    ) -> EndpointUpdateFileSafetyPolicy {
+        EndpointUpdateFileSafetyPolicy(
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            size: size
+        )
     }
 }
 
