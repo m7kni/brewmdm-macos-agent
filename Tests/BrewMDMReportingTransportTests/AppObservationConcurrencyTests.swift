@@ -12,7 +12,7 @@ struct AppObservationConcurrencyTests {
     private static let originString = "https://reporting-device.example.test"
     private static let issuedAt: UInt64 = 1_797_140_000
     private static let sampledAt: UInt64 = 1_797_140_120
-    private static let uploadDelay: Duration = .milliseconds(35)
+    private static let uploadDelay: Duration = .milliseconds(100)
 
     @Test("multi-scope reportOnce runs bounded concurrent uploads faster than serial and preserves summary counts")
     func multiScopeReportOnceUploadsConcurrently() async throws {
@@ -100,15 +100,16 @@ struct AppObservationConcurrencyTests {
             "expected bounded upload concurrency, got peakInFlight=\(stats.peakInFlight)"
         )
         #expect(
-            elapsed < .milliseconds(420),
-            "expected pass faster than serial floor (>= 840ms), got elapsed=\(elapsed)"
+            elapsed < .milliseconds(1200),
+            "expected pass faster than serial floor (>= 2400ms), got elapsed=\(elapsed)"
         )
     }
 
     @Test("multi-scope reportDefinitionFilesOnce runs bounded concurrent uploads faster than serial")
     func multiScopeDefinitionFilesUploadConcurrently() async throws {
         let uploadableCount = 24
-        var scopeObjects: [String] = []
+        var pageOneScopes: [String] = []
+        var pageTwoScopes: [String] = []
         var statusOverrides: [String: Int] = [:]
 
         for index in 1 ... uploadableCount {
@@ -120,28 +121,33 @@ struct AppObservationConcurrencyTests {
             } else if index <= 4 {
                 statusOverrides[scopeID] = 422
             }
-            scopeObjects.append("""
+            let entry = """
             {"scopeId":"\(scopeID)","itemId":"\(itemID)","attemptId":"\(attemptID)",\
             "kind":"definition-files","root":"\(DefinitionFileLocations.root)",\
             "paths":["Installomator.sh"],"issuedAt":\(Self.issuedAt)}
-            """)
+            """
+            if index <= 16 {
+                pageOneScopes.append(entry)
+            } else {
+                pageTwoScopes.append(entry)
+            }
         }
         // Refused path, clock skew, and unreadable reading should not consume upload slots.
-        scopeObjects.append("""
+        pageTwoScopes.append("""
         {"scopeId":"\(Self.uuid(prefix: "30000001", index: 1))",\
         "itemId":"\(Self.uuid(prefix: "40000001", index: 1))",\
         "attemptId":"\(Self.uuid(prefix: "50000001", index: 1))",\
         "kind":"definition-files","root":"/private/etc/",\
         "paths":["Installomator.sh"],"issuedAt":\(Self.issuedAt)}
         """)
-        scopeObjects.append("""
+        pageTwoScopes.append("""
         {"scopeId":"\(Self.uuid(prefix: "30000001", index: 2))",\
         "itemId":"\(Self.uuid(prefix: "40000001", index: 2))",\
         "attemptId":"\(Self.uuid(prefix: "50000001", index: 2))",\
         "kind":"definition-files","root":"\(DefinitionFileLocations.root)",\
         "paths":["Installomator.sh"],"issuedAt":\(Self.sampledAt)}
         """)
-        scopeObjects.append("""
+        pageTwoScopes.append("""
         {"scopeId":"\(Self.uuid(prefix: "30000001", index: 3))",\
         "itemId":"\(Self.uuid(prefix: "40000001", index: 3))",\
         "attemptId":"\(Self.uuid(prefix: "50000001", index: 3))",\
@@ -149,13 +155,18 @@ struct AppObservationConcurrencyTests {
         "paths":["LabelVersionHelper.zsh"],"issuedAt":\(Self.issuedAt)}
         """)
 
-        let scopeBody = Data("""
+        let pageOneCursor = Self.uuid(prefix: "40000000", index: 16)
+        let pageOneBody = Data("""
         {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,\
-        "scopes":[\(scopeObjects.joined(separator: ","))],"nextAfter":null}
+        "scopes":[\(pageOneScopes.joined(separator: ","))],"nextAfter":"\(pageOneCursor)"}
+        """.utf8)
+        let pageTwoBody = Data("""
+        {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,\
+        "scopes":[\(pageTwoScopes.joined(separator: ","))],"nextAfter":null}
         """.utf8)
         let transport = DelayedAppReportingTransport(
             uploadDelay: Self.uploadDelay,
-            definitionPages: [Self.jsonResponse(scopeBody)],
+            definitionPages: [Self.jsonResponse(pageOneBody), Self.jsonResponse(pageTwoBody)],
             statusByScopeID: statusOverrides
         )
         let digest = String(repeating: "a", count: 64)
@@ -197,8 +208,8 @@ struct AppObservationConcurrencyTests {
             "expected bounded definition upload concurrency, got peakInFlight=\(stats.peakInFlight)"
         )
         #expect(
-            elapsed < .milliseconds(420),
-            "expected definition pass faster than serial floor (>= 840ms), got elapsed=\(elapsed)"
+            elapsed < .milliseconds(1200),
+            "expected definition pass faster than serial floor (>= 2400ms), got elapsed=\(elapsed)"
         )
     }
 
@@ -324,9 +335,12 @@ struct AppObservationConcurrencyTests {
         )
         let clock = ContinuousClock()
         let appStart = clock.now
-        let appTask = Task { try await appClient.reportOnce() }
+        let appTask = Task {
+            defer { appStarted.finish() }
+            return try await appClient.reportOnce()
+        }
         var appIterator = appStream.makeAsyncIterator()
-        _ = await appIterator.next()
+        #expect(await appIterator.next() != nil)
         appTask.cancel()
         do {
             _ = try await appTask.value
@@ -340,7 +354,7 @@ struct AppObservationConcurrencyTests {
         let (defStream, defStarted) = AsyncStream<Void>.makeStream()
         let defTransport = DelayedAppReportingTransport(
             uploadDelay: .seconds(5),
-            definitionPages: [Self.jsonResponse(Self.definitionScopePageData(count: 24))],
+            definitionPages: Self.definitionScopePages(count: 24).map(Self.jsonResponse),
             onUploadStarted: { defStarted.yield() }
         )
         let digest = String(repeating: "a", count: 64)
@@ -354,9 +368,12 @@ struct AppObservationConcurrencyTests {
             now: { Self.sampledAt }
         )
         let defStart = clock.now
-        let defTask = Task { try await defClient.reportDefinitionFilesOnce() }
+        let defTask = Task {
+            defer { defStarted.finish() }
+            return try await defClient.reportDefinitionFilesOnce()
+        }
         var defIterator = defStream.makeAsyncIterator()
-        _ = await defIterator.next()
+        #expect(await defIterator.next() != nil)
         defTask.cancel()
         do {
             _ = try await defTask.value
@@ -414,8 +431,8 @@ struct AppObservationConcurrencyTests {
             (429, AppObservationReportDisposition.unavailable),
         ] {
             let defTransport = DelayedAppReportingTransport(
-                uploadDelay: .milliseconds(35),
-                definitionPages: [Self.jsonResponse(Self.definitionScopePageData(count: 24))],
+                uploadDelay: .milliseconds(60),
+                definitionPages: Self.definitionScopePages(count: 24).map(Self.jsonResponse),
                 statusByScopeID: [firstDefScope: status]
             )
             let defClient = AppObservationReportClient(
@@ -444,20 +461,29 @@ struct AppObservationConcurrencyTests {
         return Data(#"{"protocolVersion":1,"scopes":[\#(scopes.joined(separator: ","))],"nextAfter":null}"#.utf8)
     }
 
-    private static func definitionScopePageData(count: Int) -> Data {
-        let scopes = (1 ... count).map { index in
-            """
-            {"scopeId":"\(uuid(prefix: "30000000", index: index))",\
-            "itemId":"\(uuid(prefix: "40000000", index: index))",\
-            "attemptId":"\(uuid(prefix: "50000000", index: index))",\
-            "kind":"definition-files","root":"\(DefinitionFileLocations.root)",\
-            "paths":["Installomator.sh"],"issuedAt":\(issuedAt)}
-            """
+    private static func definitionScopePages(count: Int) -> [Data] {
+        let pageSize = 16
+        var pages: [Data] = []
+        var start = 1
+        while start <= count {
+            let end = min(start + pageSize - 1, count)
+            let scopes = (start ... end).map { index in
+                """
+                {"scopeId":"\(uuid(prefix: "30000000", index: index))",\
+                "itemId":"\(uuid(prefix: "40000000", index: index))",\
+                "attemptId":"\(uuid(prefix: "50000000", index: index))",\
+                "kind":"definition-files","root":"\(DefinitionFileLocations.root)",\
+                "paths":["Installomator.sh"],"issuedAt":\(issuedAt)}
+                """
+            }
+            let nextAfter = end < count ? "\"\(uuid(prefix: "40000000", index: end))\"" : "null"
+            pages.append(Data("""
+            {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,\
+            "scopes":[\(scopes.joined(separator: ","))],"nextAfter":\(nextAfter)}
+            """.utf8))
+            start = end + 1
         }
-        return Data("""
-        {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,\
-        "scopes":[\(scopes.joined(separator: ","))],"nextAfter":null}
-        """.utf8)
+        return pages
     }
 
     private static func uuid(prefix: String, index: Int) -> String {
