@@ -10,7 +10,8 @@ import subprocess
 from urllib.parse import urlencode, urlsplit
 
 
-BAO_ADDR = "https://openbao.saga-turtle.ts.net"
+BAO_ADDR_ENV = "BAO_ADDR"
+BAO_ADDR_PATTERN = re.compile(r"https://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 BAO_ROLE = "brewmdm-macos-agent"
 KV_PATH = "brewmdm/macos-agent"
 PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"
@@ -35,7 +36,7 @@ def capture(command, data):
         command, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=True, timeout=20,
         env={key: value for key, value in os.environ.items()
-             if key not in (OIDC_URL, OIDC_TOKEN, "SSLKEYLOGFILE", "QLOGDIR")},
+             if key not in (BAO_ADDR_ENV, OIDC_URL, OIDC_TOKEN, "SSLKEYLOGFILE", "QLOGDIR")},
     ).stdout
 
 
@@ -70,21 +71,29 @@ def credential(value):
     return value
 
 
+def vault_address():
+    address = os.environ.pop(BAO_ADDR_ENV, "")
+    if not BAO_ADDR_PATTERN.fullmatch(address):
+        raise ValueError()
+    return address
+
+
 def read_profile():
+    bao_addr = vault_address()
     oidc_url = os.environ.pop(OIDC_URL)
     oidc_token = credential(os.environ.pop(OIDC_TOKEN))
     oidc = urlsplit(oidc_url)
     if oidc.scheme != "https" or not oidc.hostname or oidc.username is not None or oidc.fragment:
         raise ValueError()
-    audience = urlencode({"audience": BAO_ADDR})
+    audience = urlencode({"audience": bao_addr})
     separator = "&" if oidc.query else "?"
     issued = request(f"{oidc_url}{separator}{audience}", f"Authorization: bearer {oidc_token}")
     jwt = credential(issued["value"])
     login = request(
-        f"{BAO_ADDR}/v1/auth/gha/login", "Content-Type: application/json", {"role": BAO_ROLE, "jwt": jwt},
+        f"{bao_addr}/v1/auth/gha/login", "Content-Type: application/json", {"role": BAO_ROLE, "jwt": jwt},
     )
     bao_token = credential(login["auth"]["client_token"])
-    record = request(f"{BAO_ADDR}/v1/secret/data/{KV_PATH}", f"X-Vault-Token: {bao_token}")["data"]["data"]
+    record = request(f"{bao_addr}/v1/secret/data/{KV_PATH}", f"X-Vault-Token: {bao_token}")["data"]["data"]
     # Match the pinned action's key spelling, but do not export any record
     # fields. Ambiguous spellings and non-string profiles fail closed.
     profile, = (value for name, value in record.items() if name.upper().replace("-", "_") == PROFILE_KEY)

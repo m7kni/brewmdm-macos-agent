@@ -326,6 +326,99 @@ for job in package production-signing-preflight; do
 done
 printf '%s\n' 'release private route: masked before the join, and a missing address is refused'
 
+# Exercise Packaging/check-production-signing-profile.py directly with synthetic
+# inputs: it must read BAO_ADDR from the environment, keep it (and OIDC tokens)
+# out of child process environments, never print it, and fail closed when it
+# is missing or not https://host.
+mkdir "$temporary_root/preflight-py-bin"
+cat >"$temporary_root/preflight-py-bin/curl" <<'EOF'
+#!/bin/sh
+if [ "${BAO_ADDR+set}" = set ] || [ "${ACTIONS_ID_TOKEN_REQUEST_URL+set}" = set ] ||
+    [ "${ACTIONS_ID_TOKEN_REQUEST_TOKEN+set}" = set ]; then
+    : > "$HOME/preflight-curl-env-leak"
+fi
+url=$(/usr/bin/awk '/^url = "/ { sub(/^url = "/, ""); sub(/"$/, ""); print; exit }')
+printf '%s\n' "$url" >> "$HOME/preflight-curl-urls"
+case "$url" in
+    https://token.example.test/*)
+        printf '{"value":"fixture-jwt"}\n200'
+        ;;
+    */v1/auth/gha/login)
+        printf '{"auth":{"client_token":"fixture-bao-token"}}\n200'
+        ;;
+    */v1/secret/data/brewmdm/macos-agent)
+        printf '{"data":{"data":{"BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64":"aGVsbG8="}}}\n200'
+        ;;
+    *)
+        printf '000'
+        exit 7
+        ;;
+esac
+EOF
+chmod +x "$temporary_root/preflight-py-bin/curl"
+run_preflight_py() {
+    (
+        cd "$repo_root"
+        if [ "$1" = unset ]; then
+            env -i HOME="$temporary_root" PATH="$temporary_root/preflight-py-bin:/usr/bin:/bin" \
+                ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example.test/oidc \
+                ACTIONS_ID_TOKEN_REQUEST_TOKEN=fixture-oidc-token \
+                python3 -I -B -S Packaging/check-production-signing-profile.py
+        else
+            env -i HOME="$temporary_root" PATH="$temporary_root/preflight-py-bin:/usr/bin:/bin" \
+                ACTIONS_ID_TOKEN_REQUEST_URL=https://token.example.test/oidc \
+                ACTIONS_ID_TOKEN_REQUEST_TOKEN=fixture-oidc-token \
+                BAO_ADDR="$1" \
+                python3 -I -B -S Packaging/check-production-signing-profile.py
+        fi
+    ) >"$temporary_root/preflight-py.log" 2>&1
+}
+for valid_addr in https://openbao.example.test https://vault-alt.example.test; do
+    rm -f -- "$temporary_root/preflight-curl-urls" "$temporary_root/preflight-curl-env-leak"
+    if run_preflight_py "$valid_addr"; then
+        echo "preflight script unexpectedly passed with synthetic non-CMS profile for $valid_addr" >&2
+        exit 1
+    fi
+    if [ -e "$temporary_root/preflight-curl-env-leak" ]; then
+        echo "preflight script leaked BAO_ADDR or OIDC env into curl child process" >&2
+        exit 1
+    fi
+    expected_urls="https://token.example.test/oidc?audience=https%3A%2F%2F${valid_addr#https://}
+${valid_addr}/v1/auth/gha/login
+${valid_addr}/v1/secret/data/brewmdm/macos-agent"
+    if [ "$(cat "$temporary_root/preflight-curl-urls")" != "$expected_urls" ]; then
+        echo "preflight script did not request expected URLs for $valid_addr" >&2
+        exit 1
+    fi
+    if grep -Fq "${valid_addr#https://}" "$temporary_root/preflight-py.log"; then
+        echo "preflight script printed BAO_ADDR in output" >&2
+        exit 1
+    fi
+done
+nl_addr=$(printf 'https://openbao.example.test\nx')
+nl_addr=${nl_addr%x}
+for invalid_addr in unset '' http://openbao.example.test https://openbao \
+    'https://openbao.example.test/v1' 'https://openbao.example.test/' \
+    'https://openbao.example.test:8200' 'https://user@openbao.example.test' \
+    'https://a b.test' "$nl_addr"
+do
+    rm -f -- "$temporary_root/preflight-curl-urls" "$temporary_root/preflight-curl-env-leak"
+    if run_preflight_py "$invalid_addr"; then
+        echo "preflight script accepted invalid BAO_ADDR" >&2
+        exit 1
+    fi
+    if [ -e "$temporary_root/preflight-curl-urls" ]; then
+        echo "preflight script invoked curl for invalid BAO_ADDR" >&2
+        exit 1
+    fi
+    if grep -Fq 'openbao' "$temporary_root/preflight-py.log" ||
+        grep -Fq 'a b.test' "$temporary_root/preflight-py.log"; then
+        echo "preflight script printed invalid BAO_ADDR in output" >&2
+        exit 1
+    fi
+done
+printf '%s\n' 'preflight profile check: reads BAO_ADDR from env, isolates child env, and fails closed'
+
 cp "$workflow" "$temporary_root/workflow.yml"
 perl -0pi -e 's/27\|28\|29\|\[3-9\]\[0-9\]\|\[1-9\]\[0-9\]\[0-9\]/26|28|29|[3-9][0-9]|[1-9][0-9][0-9]/g' "$temporary_root/workflow.yml"
 expect_failure macos-26-floor-check "$temporary_root/workflow.yml" "$packager"
@@ -351,6 +444,7 @@ for mutation in \
     "s/ && inputs\\.build_variant == 'production'//" \
     's/(production_signing_preflight:\n[^\n]*\n[^\n]*\n +default:) false/$1 true/' \
     's/      - name: Check public identity and profile/      - name: Extra diagnostic step\n        run: true\n      - name: Check public identity and profile/' \
+    's/(      - name: Check public identity and profile\n        shell: bash\n)        env:\n          BAO_ADDR: \$\{\{ secrets\.BAO_ADDR \}\}\n/$1/' \
     's/group: protected-package-build/group: separate-package-build/' \
     's/          ulimit -c 0\n//'
 do

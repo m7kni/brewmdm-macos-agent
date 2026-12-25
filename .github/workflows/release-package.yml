@@ -725,6 +725,8 @@ jobs:
           persist-credentials: false
       - name: Check public identity and profile
         shell: bash
+        env:
+          BAO_ADDR: ${{ secrets.BAO_ADDR }}
         run: |
           ulimit -c 0
           exec python3 -I -B -S Packaging/check-production-signing-profile.py 2>/dev/null
