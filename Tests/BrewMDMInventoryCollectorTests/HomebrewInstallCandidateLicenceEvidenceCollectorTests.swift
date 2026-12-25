@@ -94,6 +94,69 @@ func candidateLicenceEvidenceDetectsDependencyOutsideClosure() async throws {
   #expect(evidence.packages.map(\.package.identity) == [candidate.identity])
 }
 
+@Test("candidate evidence preserves explicit null licence expressions across protocol roundtrip")
+func candidateLicenceEvidencePreservesNullLicenceExpression() async throws {
+  let runner = NullLicenceCandidateEvidenceRunner(failMetadata: false)
+  let observationID = try #require(UUID(uuidString: "50000000-0000-4000-8000-000000000001"))
+  let collector = HomebrewInstallCandidateLicenceEvidenceCollector(
+    metadataRunner: runner,
+    dependencyRunner: runner,
+    now: { Date(timeIntervalSince1970: 1_786_499_323) },
+    observationID: { observationID }
+  )
+  let candidate = HomebrewPackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/app"
+  )
+  let dependency = HomebrewPackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/dependency"
+  )
+  let unlicensed = HomebrewPackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/unlicensed"
+  )
+
+  let evidence = try await collector.collect(
+    candidate: candidate,
+    closure: [candidate, dependency, unlicensed]
+  )
+
+  #expect(evidence.closureComplete)
+  #expect(evidence.packages.map(\.package.identity) == [
+    "homebrew/core/app", "homebrew/core/dependency", "homebrew/core/unlicensed",
+  ])
+  #expect(evidence.packages.map(\.closureDepth) == [0, 1, 1])
+  #expect(evidence.packages.map(\.licenceExpression) == [nil, "MIT", nil])
+}
+
+@Test("candidate evidence keeps null licence expressions when formula metadata fails")
+func candidateLicenceEvidencePreservesNullOnMetadataFailure() async throws {
+  let runner = NullLicenceCandidateEvidenceRunner(failMetadata: true)
+  let observationID = try #require(UUID(uuidString: "50000000-0000-4000-8000-000000000001"))
+  let collector = HomebrewInstallCandidateLicenceEvidenceCollector(
+    metadataRunner: runner,
+    dependencyRunner: runner,
+    now: { Date(timeIntervalSince1970: 1_786_499_323) },
+    observationID: { observationID }
+  )
+  let candidate = HomebrewPackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/app"
+  )
+  let dependency = HomebrewPackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/dependency"
+  )
+
+  let evidence = try await collector.collect(
+    candidate: candidate,
+    closure: [candidate, dependency]
+  )
+
+  #expect(!evidence.closureComplete)
+  #expect(evidence.packages.map(\.package.identity) == [
+    "homebrew/core/app", "homebrew/core/dependency",
+  ])
+  #expect(evidence.packages.map(\.closureDepth) == [0, 1])
+  #expect(evidence.packages.map(\.licenceExpression) == [nil, nil])
+}
+
 private actor CandidateEvidenceRunner: HomebrewCommandRunning,
   HomebrewDependencyCommandRunning
 {
@@ -210,6 +273,69 @@ private actor OutsideClosureCandidateEvidenceRunner: HomebrewCommandRunning,
       throw CandidateEvidenceFixtureError.invalidCommand
     }
     return HomebrewCommandOutput(stdout: Data("app: unplanned\n".utf8))
+  }
+}
+
+private struct NullLicenceCandidateEvidenceRunner: HomebrewCommandRunning,
+  HomebrewDependencyCommandRunning
+{
+  let failMetadata: Bool
+
+  func run(_ command: HomebrewCommand) async throws -> HomebrewCommandOutput {
+    guard case .formulaMetadata(let identities) = command else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    if failMetadata { throw CandidateEvidenceFixtureError.invalidCommand }
+    let formulae = identities.map { identity -> String in
+      let name = identity.dropFirst("homebrew/core/".count)
+      let licenseField: String
+      switch name {
+      case "app":
+        licenseField = ",\"license\":null"
+      case "dependency":
+        licenseField = ",\"license\":\"MIT\""
+      default:
+        licenseField = ""
+      }
+      return #"""
+        {"name":"\#(name)","tap":"homebrew/core","full_name":"\#(identity)","desc":null,"homepage":null,\#
+        "versions":{"stable":"1"},"installed":[],"linked_keg":null,"keg_only":false,"pinned":false,\#
+        "outdated":false\#(licenseField)}
+        """#
+    }
+    return HomebrewCommandOutput(
+      stdout: Data(#"{"formulae":[\#(formulae.joined(separator: ","))],"casks":[]}"#.utf8)
+    )
+  }
+
+  func dependencies(
+    for formula: String,
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    guard observation == .declared else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    let output = formula == "homebrew/core/app"
+      ? "homebrew/core/dependency\nhomebrew/core/unlicensed\n"
+      : ""
+    return HomebrewCommandOutput(stdout: Data(output.utf8))
+  }
+
+  func dependencies(
+    forEach formulae: [String],
+    observation: HomebrewDependencyObservation
+  ) async throws -> HomebrewCommandOutput {
+    guard observation == .declared else {
+      throw CandidateEvidenceFixtureError.invalidCommand
+    }
+    let others = formulae
+      .filter { $0 != "homebrew/core/app" }
+      .map { String($0.dropFirst("homebrew/core/".count)) }
+    var lines = ["app: \(others.joined(separator: " "))"]
+    for name in others {
+      lines.append("\(name): ")
+    }
+    return HomebrewCommandOutput(stdout: Data((lines.joined(separator: "\n") + "\n").utf8))
   }
 }
 
