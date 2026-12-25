@@ -119,10 +119,18 @@ public struct HomebrewInstallCandidateLicenceEvidenceCollector: Sendable {
       closureComplete: closureComplete,
       packages: packages
     )
-    guard let bytes = try? JSONEncoder().encode(evidence),
+    guard let bytes = try? Self.encode(evidence),
           (try? LicenceEvidenceProtocolV1.decode(bytes)) == evidence
     else { throw HomebrewInstallCandidateLicenceEvidenceCollectorError.invalidEvidence }
     return evidence
+  }
+
+  /// Encodes candidate licence evidence with explicit JSON `null` values for
+  /// absent `licenceExpression` fields so strict v1 protocol decoding accepts it.
+  public static func encode(
+    _ evidence: InstallCandidateLicenceEvidenceV1
+  ) throws -> Data {
+    try JSONEncoder().encode(WireInstallCandidateLicenceEvidence(evidence))
   }
 
   /// Direct dependencies of as much of the closure as whole commands can list.
@@ -144,5 +152,58 @@ public struct HomebrewInstallCandidateLicenceEvidenceCollector: Sendable {
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     formatter.timeZone = TimeZone(secondsFromGMT: 0)
     return formatter.string(from: date)
+  }
+}
+
+private struct WireInstallCandidateLicenceEvidence: Encodable {
+  let schemaId: String
+  let protocolVersion: UInt8
+  let observationId: String
+  let collectedAt: String
+  let candidate: InstallCandidatePackageReferenceV1
+  let closureComplete: Bool
+  let packages: [WireInstallCandidatePackageLicenceEvidence]
+
+  init(_ evidence: InstallCandidateLicenceEvidenceV1) {
+    schemaId = evidence.schemaId
+    protocolVersion = evidence.protocolVersion
+    observationId = evidence.observationId
+    collectedAt = evidence.collectedAt
+    candidate = evidence.candidate
+    closureComplete = evidence.closureComplete
+    packages = evidence.packages.map(WireInstallCandidatePackageLicenceEvidence.init)
+  }
+}
+
+private struct WireInstallCandidatePackageLicenceEvidence: Encodable {
+  let package: InstallCandidatePackageReferenceV1
+  let direct: Bool
+  let closureDepth: UInt64
+  let licenceExpression: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case package
+    case direct
+    case closureDepth
+    case licenceExpression
+  }
+
+  init(_ entry: InstallCandidatePackageLicenceEvidenceV1) {
+    package = entry.package
+    direct = entry.direct
+    closureDepth = entry.closureDepth
+    licenceExpression = entry.licenceExpression
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(package, forKey: .package)
+    try container.encode(direct, forKey: .direct)
+    try container.encode(closureDepth, forKey: .closureDepth)
+    if let licenceExpression {
+      try container.encode(licenceExpression, forKey: .licenceExpression)
+    } else {
+      try container.encodeNil(forKey: .licenceExpression)
+    }
   }
 }

@@ -241,7 +241,8 @@ enum AgentRequestWork {
                 observationID: { UUID(uuidString: AgentRequestSender.identifier) ?? UUID() }
             ).collect(candidate: package, closure: [package])
             try await sender.agent.reportInstallCandidateLicenceEvidence(
-                JSONEncoder().encode(evidence), credential: sender.session)
+                HomebrewInstallCandidateLicenceEvidenceCollector.encode(evidence),
+                credential: sender.session)
         },
         "upgrade-safety-status": { sender, _ in
             let encoded = try UpgradeSafetyStatusWireEncoder.encode(.init(

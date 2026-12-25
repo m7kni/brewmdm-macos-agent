@@ -747,7 +747,7 @@ extension HomebrewRemoteAuthenticatedTransport:
     package func submit(
         _ evidence: InstallCandidateLicenceEvidenceV1
     ) async throws {
-        let bytes = try JSONEncoder().encode(evidence)
+        let bytes = try HomebrewInstallCandidateLicenceEvidenceCollector.encode(evidence)
         try await authenticatedRequest { transport, credential in
             try await transport.reportInstallCandidateLicenceEvidence(
                 bytes,

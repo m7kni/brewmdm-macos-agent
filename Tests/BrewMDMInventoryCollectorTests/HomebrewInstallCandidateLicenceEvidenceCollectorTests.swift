@@ -157,6 +157,45 @@ func candidateLicenceEvidencePreservesNullOnMetadataFailure() async throws {
   #expect(evidence.packages.map(\.licenceExpression) == [nil, nil])
 }
 
+@Test("candidate evidence encoding emits explicit null licenceExpression and roundtrips through v1 decode")
+func candidateLicenceEvidenceEncodeRoundtripsNullAndPresent() throws {
+  let candidate = InstallCandidatePackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/app"
+  )
+  let dependency = InstallCandidatePackageReferenceV1(
+    kind: .formula, identity: "homebrew/core/dependency"
+  )
+  let evidence = InstallCandidateLicenceEvidenceV1(
+    observationId: "50000000-0000-4000-8000-000000000001",
+    collectedAt: "2026-08-12T01:02:03.000Z",
+    candidate: candidate,
+    closureComplete: true,
+    packages: [
+      InstallCandidatePackageLicenceEvidenceV1(
+        package: candidate,
+        direct: true,
+        closureDepth: 0,
+        licenceExpression: "MIT"
+      ),
+      InstallCandidatePackageLicenceEvidenceV1(
+        package: dependency,
+        direct: false,
+        closureDepth: 1,
+        licenceExpression: nil
+      ),
+    ]
+  )
+
+  let bytes = try HomebrewInstallCandidateLicenceEvidenceCollector.encode(evidence)
+  let json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+  let packages = try #require(json["packages"] as? [[String: Any]])
+  #expect(packages.count == 2)
+  #expect(packages[0]["licenceExpression"] as? String == "MIT")
+  #expect(packages[1].keys.contains("licenceExpression"))
+  #expect(packages[1]["licenceExpression"] is NSNull)
+  #expect(try LicenceEvidenceProtocolV1.decode(bytes) == evidence)
+}
+
 private actor CandidateEvidenceRunner: HomebrewCommandRunning,
   HomebrewDependencyCommandRunning
 {
