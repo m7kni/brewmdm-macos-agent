@@ -360,6 +360,163 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(BrewMDMStoreRequestText.reason("new-code") == "Reported reason: new-code")
   }
 
+  @Test("refresh after a recorded request reads the updated state and clears the recorded prompt")
+  func refreshAfterRequestUpdatesState() async throws {
+    let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("")
+    model.beginConfirmation(for: ManagedCatalogueModelClient.initial)
+    let selection = try #require(model.pendingConfirmation)
+    let sending = Task { await model.request(selection) }
+    await client.waitForSubmission()
+    client.finishSubmission()
+    await sending.value
+
+    #expect(model.pendingConfirmation == nil)
+    guard case .recorded? = readyPage(model)?.action else {
+      Issue.record("Expected a recorded prompt before refreshing")
+      return
+    }
+    #expect(readyPage(model)?.rows.first?.request?.state == .awaitingApproval)
+
+    let confirmed = ManagedCatalogueRequestSummaryV1(
+      id: "44444444-4444-4444-8444-444444444444", source: .signedPackage,
+      itemId: selection.target.packageItemID, offerId: selection.target.packageOfferID,
+      revisionId: selection.target.packageRevisionID, targetVersion: "2.1",
+      requestedAt: "2026-01-01T12:30:00Z", state: .confirmed,
+      stateAt: "2026-01-01T12:35:00Z", reason: nil
+    )
+    let updatedRow = ManagedCatalogueModelClient.item(
+      name: "Initial package", requestAvailable: false, request: confirmed
+    )
+    client.pageOverride = { _ in
+      .init(version: .packages, items: [updatedRow], nextCursor: nil)
+    }
+
+    await model.refresh()
+    let refreshedPage = try #require(readyPage(model))
+    guard case .idle = refreshedPage.action else {
+      Issue.record("Expected refreshing after a recorded request to clear the recorded prompt")
+      return
+    }
+    #expect(refreshedPage.rows.first?.request?.state == .confirmed)
+    #expect(refreshedPage.rows.first?.requestAvailable == false)
+    #expect(client.submissions == [selection.key])
+
+    let reopenedRow = ManagedCatalogueModelClient.item(
+      name: "Initial package", requestAvailable: true, request: nil
+    )
+    client.pageOverride = { _ in
+      .init(version: .packages, items: [reopenedRow], nextCursor: nil)
+    }
+    await model.refresh()
+    let fresh = try #require(model.selection(for: reopenedRow))
+    #expect(fresh.key != selection.key)
+  }
+
+  @Test("editing search text leaves visible results in place and cancels any pending confirmation")
+  func searchEditKeepsResultsAndCancelsConfirmation() async throws {
+    let client = ManagedCatalogueModelClient()
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("store")
+    let before = try #require(readyPage(model))
+
+    model.beginConfirmation(for: before.rows[0])
+    #expect(model.pendingConfirmation != nil)
+    model.searchTextDidChange()
+    #expect(model.pendingConfirmation == nil)
+
+    let afterPackageEdit = try #require(readyPage(model))
+    #expect(afterPackageEdit.id == before.id)
+    #expect(afterPackageEdit.rows == before.rows)
+    #expect(afterPackageEdit.storeRows == before.storeRows)
+    #expect(afterPackageEdit.category == before.category)
+    #expect(afterPackageEdit.next == before.next)
+
+    model.beginConfirmation(for: before.storeRows[0])
+    #expect(model.pendingConfirmation != nil)
+    model.searchTextDidChange()
+    #expect(model.pendingConfirmation == nil)
+    #expect(readyPage(model)?.id == before.id)
+    #expect(client.submissions.isEmpty)
+  }
+
+  @Test("refresh keeps the current search, category and page position")
+  func refreshKeepsSearchCategoryAndPagePosition() async throws {
+    let client = ManagedCatalogueModelClient()
+    let firstItem = ManagedCatalogueModelClient.item(
+      itemId: "11111111-1111-4111-8111-111111111111", name: "Page one package", category: "Productivity"
+    )
+    let secondItem = ManagedCatalogueModelClient.item(
+      itemId: "22222222-2222-4222-8222-222222222222", name: "Page two package", category: "Productivity"
+    )
+    let queuedSummary = ManagedCatalogueRequestSummaryV1(
+      id: "44444444-4444-4444-8444-444444444444", source: .signedPackage,
+      itemId: secondItem.itemId, offerId: secondItem.offerId,
+      revisionId: secondItem.revisionId, targetVersion: secondItem.targetVersion,
+      requestedAt: "2026-01-01T12:30:00Z", state: .queued,
+      stateAt: "2026-01-01T12:32:00Z", reason: nil
+    )
+    let queuedItem = ManagedCatalogueModelClient.item(
+      itemId: secondItem.itemId, name: "Page two package", category: "Productivity",
+      requestAvailable: false, request: queuedSummary
+    )
+
+    client.pageOverride = { query in
+      query.cursor == nil
+        ? .init(version: .packages, items: [firstItem], nextCursor: ManagedCatalogueModelClient.cursor)
+        : .init(version: .packages, items: [secondItem], nextCursor: nil)
+    }
+
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("editor", category: "Productivity")
+    #expect(readyPage(model)?.rows.map(\.itemId) == [firstItem.itemId])
+
+    await model.nextPage()
+    #expect(readyPage(model)?.rows.map(\.itemId) == [secondItem.itemId])
+    #expect(readyPage(model)?.category == "Productivity")
+
+    model.searchTextDidChange()
+    client.pageOverride = { query in
+      query.cursor == nil
+        ? .init(version: .packages, items: [firstItem], nextCursor: ManagedCatalogueModelClient.cursor)
+        : .init(version: .packages, items: [queuedItem], nextCursor: nil)
+    }
+    await model.refresh()
+
+    let refreshQuery = try #require(client.queries.last)
+    #expect(client.queries.count == 3)
+    #expect(refreshQuery.search == "editor")
+    #expect(refreshQuery.category == "Productivity")
+    #expect(refreshQuery.cursor == ManagedCatalogueModelClient.cursor)
+    #expect(refreshQuery.version == .packages)
+    #expect(readyPage(model)?.rows.map(\.itemId) == [secondItem.itemId])
+    #expect(readyPage(model)?.rows.first?.request?.state == .queued)
+    #expect(readyPage(model)?.category == "Productivity")
+
+    client.pageOverride = { _ in
+      throw BrewMDMDaemonCatalogueClientError.connectionUnavailable
+    }
+    await model.refresh()
+    guard case .failed = model.presentation else {
+      Issue.record("Expected transient refresh failure to show failed presentation")
+      return
+    }
+    client.pageOverride = { query in
+      query.cursor == nil
+        ? .init(version: .packages, items: [firstItem], nextCursor: ManagedCatalogueModelClient.cursor)
+        : .init(version: .packages, items: [queuedItem], nextCursor: nil)
+    }
+    await model.refresh()
+
+    let retryQuery = try #require(client.queries.last)
+    #expect(retryQuery.search == "editor")
+    #expect(retryQuery.category == "Productivity")
+    #expect(retryQuery.cursor == ManagedCatalogueModelClient.cursor)
+    #expect(retryQuery.version == .packages)
+    #expect(readyPage(model)?.rows.map(\.itemId) == [secondItem.itemId])
+  }
+
   private func mountPane(_ owner: BrewMDMStatusViewModel) throws -> BrewMDMManagedCatalogueModel {
     try #require(owner.managedCatalogueModel)
   }
@@ -398,6 +555,7 @@ private final class ManagedCatalogueModelClient:
   private let holdFirstSubmission: Bool
   private var pendingSubmission: CheckedContinuation<Void, Error>?
   private var submissionStarted: CheckedContinuation<Void, Never>?
+  var pageOverride: (@MainActor (BrewMDMManagedCatalogueQuery) throws -> BrewMDMManagedCataloguePage?)?
   private(set) var submissions: [UUID] = []
   private(set) var selections: [BrewMDMManagedCatalogueModel.Target] = []
   private(set) var queries: [BrewMDMManagedCatalogueQuery] = []
@@ -412,6 +570,9 @@ private final class ManagedCatalogueModelClient:
 
   func managedCatalogue(_ query: BrewMDMManagedCatalogueQuery) async throws -> BrewMDMManagedCataloguePage {
     queries.append(query)
+    if let page = try pageOverride?(query) {
+      return page
+    }
     if query.category == "Productivity" {
       return query.cursor == nil
         ? .init(version: .packages, items: [Self.presented], nextCursor: Self.cursor)
@@ -497,15 +658,34 @@ private final class ManagedCatalogueModelClient:
     }
   }
 
-  private static func item(
+  static func item(
+    itemId: String = "11111111-1111-4111-8111-111111111111",
     name: String, revision: String = "33333333-3333-4333-8333-333333333333",
-    description: String? = nil, category: String? = nil, iconPng: String? = nil
+    description: String? = nil, category: String? = nil, iconPng: String? = nil,
+    requestAvailable: Bool = true, request: ManagedCatalogueRequestSummaryV1? = nil
   ) -> ManagedCatalogueItemV2 {
     .init(
-      itemId: "11111111-1111-4111-8111-111111111111", displayName: name,
+      itemId: itemId, displayName: name,
       offerId: "22222222-2222-4222-8222-222222222222", revisionId: revision,
-      targetVersion: "2.1", approval: .required, requestAvailable: true, request: nil,
+      targetVersion: "2.1", approval: .required, requestAvailable: requestAvailable, request: request,
       description: description, category: category, iconPng: iconPng
     )
+  }
+}
+
+private extension BrewMDMManagedCatalogueModel.Target {
+  var packageItemID: String {
+    guard case .package(let selection) = self else { return "" }
+    return selection.itemID
+  }
+
+  var packageOfferID: String {
+    guard case .package(let selection) = self else { return "" }
+    return selection.offerID
+  }
+
+  var packageRevisionID: String {
+    guard case .package(let selection) = self else { return "" }
+    return selection.revisionID
   }
 }

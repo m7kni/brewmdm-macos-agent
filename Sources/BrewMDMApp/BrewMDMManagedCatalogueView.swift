@@ -7,7 +7,6 @@ import SwiftUI
 struct BrewMDMManagedCatalogueView: View {
   @ObservedObject private var model: BrewMDMManagedCatalogueModel
   @Binding private var search: String
-  @State private var pending: BrewMDMManagedCatalogueModel.Selection?
   @State private var lookup: Task<Void, Never>?
 
   init(model: BrewMDMManagedCatalogueModel, search: Binding<String>) {
@@ -21,6 +20,8 @@ struct BrewMDMManagedCatalogueView: View {
         TextField("Search packages and App Store apps", text: $search)
           .onSubmit(startSearch)
         Button("Search", action: startSearch)
+        Button("Refresh", action: startRefresh)
+          .disabled(!canRefresh)
       }
       .padding(.horizontal)
       List {
@@ -41,18 +42,21 @@ struct BrewMDMManagedCatalogueView: View {
     .task {
       if search.isEmpty { await model.browseOnAppearance() }
     }
-    .onChange(of: search) { _, _ in discardPage() }
+    .onChange(of: search) { _, _ in model.searchTextDidChange() }
     .onDisappear { discardPage() }
     .confirmationDialog(
       "Send this request?",
-      isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-      presenting: pending
+      isPresented: Binding(
+        get: { model.pendingConfirmation != nil },
+        set: { if !$0 { model.cancelConfirmation() } }
+      ),
+      presenting: model.pendingConfirmation
     ) { selection in
       Button("Send request") {
-        pending = nil
+        model.cancelConfirmation()
         Task { await model.request(selection) }
       }
-      Button("Cancel", role: .cancel) { pending = nil }
+      Button("Cancel", role: .cancel) { model.cancelConfirmation() }
     } message: { selection in
       switch selection.target {
       case .package(let package):
@@ -82,7 +86,7 @@ struct BrewMDMManagedCatalogueView: View {
       Text("The request result is unknown. Retry the same request or refresh the catalogue.")
       Button("Retry request for \(selection.title)") { Task { await model.request(selection) } }
     case .recorded:
-      Text("Request recorded. Refresh the catalogue for its current state.")
+      Text("Request recorded. Refresh the catalogue to check its status.")
     case .refused:
       Text("The request was refused. Refresh the catalogue before trying again.")
     case .idle:
@@ -121,7 +125,7 @@ struct BrewMDMManagedCatalogueView: View {
       }
       Spacer()
       if row.requestAvailable {
-        Button("Request") { pending = model.selection(for: row) }
+        Button("Request") { model.beginConfirmation(for: row) }
           .disabled(!model.canSelect(row))
       }
     }
@@ -143,7 +147,7 @@ struct BrewMDMManagedCatalogueView: View {
       }
       Spacer()
       if row.requestAvailable {
-        Button("Request") { pending = model.selection(for: row) }
+        Button("Request") { model.beginConfirmation(for: row) }
           .disabled(!model.canSelect(row))
       }
     }
@@ -177,8 +181,21 @@ struct BrewMDMManagedCatalogueView: View {
     }
   }
 
+  private var canRefresh: Bool {
+    switch model.presentation {
+    case .ready, .failed:
+      true
+    case .idle, .loading:
+      false
+    }
+  }
+
   private func startSearch() {
     browse(category: nil)
+  }
+
+  private func startRefresh() {
+    startLookup { [model] in await model.refresh() }
   }
 
   private func browse(category: String?) {
@@ -198,13 +215,13 @@ struct BrewMDMManagedCatalogueView: View {
   }
 
   private func startLookup(_ read: @escaping @MainActor () async -> Void) {
-    pending = nil
+    model.cancelConfirmation()
     lookup?.cancel()
     lookup = Task { await read() }
   }
 
   private func discardPage() {
-    pending = nil
+    model.cancelConfirmation()
     lookup?.cancel()
     lookup = nil
     model.invalidatePage()
