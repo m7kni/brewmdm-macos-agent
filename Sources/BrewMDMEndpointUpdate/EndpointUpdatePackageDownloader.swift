@@ -57,6 +57,7 @@ package enum EndpointUpdatePackageDownloadError: Error, Equatable, Sendable {
 package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageTransport>: Sendable {
     private let transport: Transport
     private let temporaryDirectory: String
+    private let syscalls: EndpointUpdatePOSIXSyscalls
 
     package init(
         transport: Transport,
@@ -64,6 +65,17 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
     ) {
         self.transport = transport
         self.temporaryDirectory = temporaryDirectory
+        syscalls = .live
+    }
+
+    init(
+        transport: Transport,
+        temporaryDirectory: String = FileManager.default.temporaryDirectory.path,
+        syscalls: EndpointUpdatePOSIXSyscalls
+    ) {
+        self.transport = transport
+        self.temporaryDirectory = temporaryDirectory
+        self.syscalls = syscalls
     }
 
     /// Admits, then downloads and stages. Retained so the downloader's own
@@ -165,22 +177,18 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         guard let canonicalTemporaryDirectory = canonicalDirectory(temporaryDirectory) else {
             throw EndpointUpdatePackageDownloadError.persistence
         }
-        let directoryDescriptor = open(
-            canonicalTemporaryDirectory,
-            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY
-        )
-        guard directoryDescriptor >= 0 else {
+        let directoryDescriptor: Int32
+        do {
+            directoryDescriptor = try EndpointUpdatePOSIXIO.openValidatedDirectory(
+                canonicalTemporaryDirectory,
+                expectedOwnerID: geteuid(),
+                expectedGroupID: nil,
+                modePolicy: .noGroupOrOtherWrite
+            )
+        } catch is EndpointUpdatePOSIXIOError {
             throw EndpointUpdatePackageDownloadError.persistence
         }
         defer { _ = close(directoryDescriptor) }
-        var directoryStatus = stat()
-        guard fstat(directoryDescriptor, &directoryStatus) == 0,
-              (directoryStatus.st_mode & S_IFMT) == S_IFDIR,
-              directoryStatus.st_uid == geteuid(),
-              (directoryStatus.st_mode & (S_IWGRP | S_IWOTH)) == 0
-        else {
-            throw EndpointUpdatePackageDownloadError.persistence
-        }
 
         let temporaryName = ".brewmdm-endpoint-update-\(UUID().uuidString).pkg"
         let packageDescriptor = openat(
@@ -220,12 +228,14 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
                 else {
                     throw EndpointUpdatePackageDownloadError.rejected
                 }
-                try writeAll(chunk, to: packageDescriptor)
+                try EndpointUpdatePOSIXIO.writeAll(chunk, to: packageDescriptor, syscalls: syscalls)
                 hasher.update(data: chunk)
                 receivedSize = nextSize.partialValue
             }
         } catch is CancellationError {
             throw EndpointUpdatePackageDownloadError.cancelled
+        } catch is EndpointUpdatePOSIXIOError {
+            throw EndpointUpdatePackageDownloadError.persistence
         } catch let error as EndpointUpdatePackageDownloadError {
             throw error
         } catch {
@@ -239,16 +249,19 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
         else {
             throw EndpointUpdatePackageDownloadError.rejected
         }
-        var packageStatus = stat()
-        guard fsync(packageDescriptor) == 0,
-              fstat(packageDescriptor, &packageStatus) == 0,
-              (packageStatus.st_mode & S_IFMT) == S_IFREG,
-              packageStatus.st_uid == geteuid(),
-              (packageStatus.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-              packageStatus.st_nlink == 1,
-              packageStatus.st_size >= 0,
-              UInt64(packageStatus.st_size) == expectedSize
-        else {
+        guard fsync(packageDescriptor) == 0 else {
+            throw EndpointUpdatePackageDownloadError.persistence
+        }
+        do {
+            _ = try EndpointUpdatePOSIXIO.validatedFileStatus(
+                packageDescriptor,
+                policy: EndpointUpdateFileSafetyPolicy(
+                    expectedOwnerID: geteuid(),
+                    expectedGroupID: nil,
+                    size: .exact(expectedSize)
+                )
+            )
+        } catch is EndpointUpdatePOSIXIOError {
             throw EndpointUpdatePackageDownloadError.persistence
         }
         keepFile = true
@@ -257,29 +270,6 @@ package struct EndpointUpdatePackageDownloader<Transport: EndpointUpdatePackageT
                 .appendingPathComponent(temporaryName, isDirectory: false),
             size: receivedSize
         )
-    }
-
-    private func writeAll(_ data: Data, to descriptor: Int32) throws {
-        try data.withUnsafeBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else {
-                throw EndpointUpdatePackageDownloadError.persistence
-            }
-            var written = 0
-            while written < bytes.count {
-                let count = Darwin.write(
-                    descriptor,
-                    baseAddress.advanced(by: written),
-                    bytes.count - written
-                )
-                if count < 0, errno == EINTR {
-                    continue
-                }
-                guard count > 0 else {
-                    throw EndpointUpdatePackageDownloadError.persistence
-                }
-                written += count
-            }
-        }
     }
 
     private func canonicalDirectory(_ path: String) -> String? {

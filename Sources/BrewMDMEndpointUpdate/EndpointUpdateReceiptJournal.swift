@@ -207,44 +207,37 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
     private let directory: String
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
+    private let syscalls: EndpointUpdatePOSIXSyscalls
 
     package init() {
         directory = "/private/var/db/brewmdm"
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
+        syscalls = .live
     }
 
     package init(testDirectory: String, expectedOwnerID: uid_t, expectedGroupID: gid_t) {
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
         self.expectedGroupID = expectedGroupID
+        syscalls = .live
+    }
+
+    init(
+        testDirectory: String,
+        expectedOwnerID: uid_t,
+        expectedGroupID: gid_t,
+        syscalls: EndpointUpdatePOSIXSyscalls
+    ) {
+        directory = testDirectory
+        self.expectedOwnerID = expectedOwnerID
+        self.expectedGroupID = expectedGroupID
+        self.syscalls = syscalls
     }
 
     package func read() throws -> EndpointUpdateReceiptState? {
         try withExclusiveLock { directoryDescriptor in
-            let descriptor = openat(
-                directoryDescriptor,
-                Self.recordName,
-                O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-            )
-            guard descriptor >= 0 else {
-                if errno == ENOENT { return nil }
-                throw EndpointUpdateReceiptJournalError.persistence
-            }
-            defer { _ = close(descriptor) }
-            var status = stat()
-            guard fstat(descriptor, &status) == 0,
-                  (status.st_mode & S_IFMT) == S_IFREG,
-                  status.st_uid == expectedOwnerID,
-                  status.st_gid == expectedGroupID,
-                  (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-                  status.st_nlink == 1,
-                  status.st_size > 0,
-                  status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
-            else {
-                throw EndpointUpdateReceiptJournalError.persistence
-            }
-            return try decode(try readAll(descriptor, maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes))
+            try readUnlocked(directoryDescriptor: directoryDescriptor)
         }
     }
 
@@ -276,55 +269,23 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         _ body: @Sendable (Int32) throws -> Result
     ) throws -> Result {
         try Self.processLock.withLock { _ in
-            try withExclusiveLockUnlocked(body)
-        }
-    }
-
-    private func withExclusiveLockUnlocked<Result: Sendable>(
-        _ body: @Sendable (Int32) throws -> Result
-    ) throws -> Result {
-        let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
-        guard directoryDescriptor >= 0 else { throw EndpointUpdateReceiptJournalError.persistence }
-        defer { _ = close(directoryDescriptor) }
-        var status = stat()
-        guard fstat(directoryDescriptor, &status) == 0,
-              (status.st_mode & S_IFMT) == S_IFDIR,
-              status.st_uid == expectedOwnerID,
-              status.st_gid == expectedGroupID,
-              (status.st_mode & (S_IWGRP | S_IWOTH)) == 0
-        else {
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        var lockDescriptor = openat(
-            directoryDescriptor,
-            Self.lockName,
-            O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-            S_IRUSR | S_IWUSR
-        )
-        if lockDescriptor >= 0 {
-            guard fchown(lockDescriptor, expectedOwnerID, expectedGroupID) == 0,
-                  fchmod(lockDescriptor, S_IRUSR | S_IWUSR) == 0
-            else {
-                _ = close(lockDescriptor)
+            do {
+                return try EndpointUpdatePOSIXIO.withExclusiveDirectoryLock(
+                    configuration: EndpointUpdateDirectoryLockConfiguration(
+                        directory: directory,
+                        lockName: Self.lockName,
+                        expectedOwnerID: expectedOwnerID,
+                        expectedGroupID: expectedGroupID,
+                        directoryMode: .noGroupOrOtherWrite,
+                        lockFile: .createOrValidateExisting(filePolicy(size: .empty))
+                    ),
+                    syscalls: syscalls,
+                    body
+                )
+            } catch is EndpointUpdatePOSIXIOError {
                 throw EndpointUpdateReceiptJournalError.persistence
             }
-        } else if errno == EEXIST {
-            lockDescriptor = openat(
-                directoryDescriptor,
-                Self.lockName,
-                O_RDWR | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-            )
         }
-        guard lockDescriptor >= 0, try isSafeLockDescriptor(lockDescriptor) else {
-            if lockDescriptor >= 0 { _ = close(lockDescriptor) }
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        defer { _ = close(lockDescriptor) }
-        while flock(lockDescriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw EndpointUpdateReceiptJournalError.persistence }
-        }
-        defer { _ = flock(lockDescriptor, LOCK_UN) }
-        return try body(directoryDescriptor)
     }
 
     private func writeUnlocked(
@@ -342,7 +303,12 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         guard encoded.count <= EndpointUpdateLimitsV1.outerIngressBytes else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
-        try removeSafeTemporaryRecord(directoryDescriptor: directoryDescriptor)
+        let recordPolicy = filePolicy(size: .any)
+        try EndpointUpdatePOSIXIO.removeSafeTemporaryByOpening(
+            Self.temporaryName,
+            in: directoryDescriptor,
+            policy: recordPolicy
+        )
         let descriptor = openat(
             directoryDescriptor,
             Self.temporaryName,
@@ -357,11 +323,11 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         }
         guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
               fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-              try isSafeRecord(descriptor)
+              try EndpointUpdatePOSIXIO.isSafeFile(descriptor, policy: recordPolicy)
         else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
-        try writeAll(encoded, descriptor: descriptor)
+        try EndpointUpdatePOSIXIO.writeAll(encoded, to: descriptor, syscalls: syscalls)
         guard fsync(descriptor) == 0,
               renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
         else {
@@ -374,99 +340,25 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         }
     }
 
-    private func removeSafeTemporaryRecord(directoryDescriptor: Int32) throws {
-        let descriptor = openat(
-            directoryDescriptor,
-            Self.temporaryName,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-        )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return }
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        defer { _ = close(descriptor) }
-        guard try isSafeRecord(descriptor),
-              unlinkat(directoryDescriptor, Self.temporaryName, 0) == 0,
-              fsync(directoryDescriptor) == 0
-        else {
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-    }
-
-    private func isSafeLockDescriptor(_ descriptor: Int32) throws -> Bool {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        return (status.st_mode & S_IFMT) == S_IFREG
-            && status.st_uid == expectedOwnerID
-            && status.st_gid == expectedGroupID
-            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
-            && status.st_nlink == 1
-            && status.st_size == 0
-    }
-
-    private func isSafeRecord(_ descriptor: Int32) throws -> Bool {
-        var status = stat()
-        guard fstat(descriptor, &status) == 0 else {
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        return (status.st_mode & S_IFMT) == S_IFREG
-            && status.st_uid == expectedOwnerID
-            && status.st_gid == expectedGroupID
-            && (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR
-            && status.st_nlink == 1
-    }
-
     private func readUnlocked(directoryDescriptor: Int32) throws -> EndpointUpdateReceiptState? {
-        let descriptor = openat(
-            directoryDescriptor,
-            Self.recordName,
-            O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+        guard let data = try EndpointUpdatePOSIXIO.readOptionalFile(
+            named: Self.recordName,
+            in: directoryDescriptor,
+            policy: filePolicy(size: .nonEmptyAtMost(EndpointUpdateLimitsV1.outerIngressBytes)),
+            maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes,
+            syscalls: syscalls
+        ) else {
+            return nil
+        }
+        return try decode(data)
+    }
+
+    private func filePolicy(size: EndpointUpdateFileSizePolicy) -> EndpointUpdateFileSafetyPolicy {
+        EndpointUpdateFileSafetyPolicy(
+            expectedOwnerID: expectedOwnerID,
+            expectedGroupID: expectedGroupID,
+            size: size
         )
-        guard descriptor >= 0 else {
-            if errno == ENOENT { return nil }
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        defer { _ = close(descriptor) }
-        var status = stat()
-        guard fstat(descriptor, &status) == 0,
-              (status.st_mode & S_IFMT) == S_IFREG,
-              status.st_uid == expectedOwnerID,
-              status.st_gid == expectedGroupID,
-              (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-              status.st_nlink == 1,
-              status.st_size > 0,
-              status.st_size <= EndpointUpdateLimitsV1.outerIngressBytes
-        else {
-            throw EndpointUpdateReceiptJournalError.persistence
-        }
-        return try decode(readAll(descriptor, maximumBytes: EndpointUpdateLimitsV1.outerIngressBytes))
-    }
-
-    private func readAll(_ descriptor: Int32, maximumBytes: Int) throws -> Data {
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: min(maximumBytes, EndpointUpdateLimitsV1.outerIngressBytes))
-        while true {
-            let count = Darwin.read(descriptor, &buffer, buffer.count)
-            guard count >= 0 else { throw EndpointUpdateReceiptJournalError.persistence }
-            if count == 0 { return data }
-            guard data.count <= maximumBytes - count else {
-                throw EndpointUpdateReceiptJournalError.persistence
-            }
-            data.append(buffer, count: count)
-        }
-    }
-
-    private func writeAll(_ data: Data, descriptor: Int32) throws {
-        var offset = 0
-        try data.withUnsafeBytes { bytes in
-            while offset < bytes.count {
-                let count = Darwin.write(descriptor, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
-                guard count > 0 else { throw EndpointUpdateReceiptJournalError.persistence }
-                offset += count
-            }
-        }
     }
 
     private func encode(_ state: EndpointUpdateReceiptState) throws -> Data {
