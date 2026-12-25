@@ -38,8 +38,8 @@ struct AppObservationReportClientTests {
         AppReportingStubURLProtocol.enqueue([
             .json(path: Self.scopePath, query: nil, body: pageOneBody),
             .json(path: Self.scopePath, query: "after=\(Self.itemOneID)", body: pageTwoBody),
-            .noContent(path: Self.pendingPath),
-            .noContent(path: Self.patcherPath),
+            .noContent(path: Self.pendingPath, allowOutOfOrder: true),
+            .noContent(path: Self.patcherPath, allowOutOfOrder: true),
             .json(path: Self.scopePath, query: nil, body: datedPage),
             .noContent(path: Self.pendingPath),
         ])
@@ -74,12 +74,11 @@ struct AppObservationReportClientTests {
         try #require(requests.count == 4)
         verifyScopeRequest(requests[0], expectedQuery: nil)
         verifyScopeRequest(requests[1], expectedQuery: "after=\(Self.itemOneID)")
-        try verifyPendingPost(requests[2], expectedBundle: "example.invalid.NativeApp")
+        let pendingRequest = try #require(requests[2 ..< 4].first { $0.path == Self.pendingPath })
+        let patcherRequest = try #require(requests[2 ..< 4].first { $0.path == Self.patcherPath })
+        try verifyPendingPost(pendingRequest, expectedBundle: "example.invalid.NativeApp")
         try verifyPatcherPost(
-            requests[3],
-            expectedBundle: "example.invalid.PatchedApp",
-            observedAt: observedPatcherAt,
-            stage: .deferred
+            patcherRequest, expectedBundle: "example.invalid.PatchedApp", observedAt: observedPatcherAt, stage: .deferred
         )
 
         let datedSummary = try await client.reportOnce()
@@ -92,9 +91,9 @@ struct AppObservationReportClientTests {
         try #require(datedRequests.count == 2)
         verifyScopeRequest(datedRequests[0], expectedQuery: nil)
         try verifyPendingPost(datedRequests[1], expectedBundle: "example.invalid.NativeApp")
-        #expect(requests[2].authorization == requests[0].authorization)
-        #expect(datedRequests[1].authorization == requests[2].authorization)
-        #expect(datedRequests[1].body == requests[2].body)
+        #expect(pendingRequest.authorization == requests[0].authorization)
+        #expect(datedRequests[1].authorization == pendingRequest.authorization)
+        #expect(datedRequests[1].body == pendingRequest.body)
     }
 
     @Test("empty and withdrawn scopes perform no uploads and clear retained scope state")
@@ -1020,25 +1019,14 @@ final class AppReportingStubURLProtocol: URLProtocol {
         let status: Int
         let headers: [String: String]
         let body: Data
+        var allowOutOfOrder = false
 
         static func json(path: String, query: String?, body: Data) -> Self {
-            Self(
-                path: path,
-                query: query,
-                status: 200,
-                headers: ["Content-Type": "application/json", "Cache-Control": "no-store"],
-                body: body
-            )
+            Self(path: path, query: query, status: 200, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"], body: body)
         }
 
-        static func noContent(path: String) -> Self {
-            Self(
-                path: path,
-                query: nil,
-                status: 204,
-                headers: ["Cache-Control": "no-store"],
-                body: Data()
-            )
+        static func noContent(path: String, allowOutOfOrder: Bool = false) -> Self {
+            Self(path: path, query: nil, status: 204, headers: ["Cache-Control": "no-store"], body: Data(), allowOutOfOrder: allowOutOfOrder)
         }
     }
 
@@ -1069,12 +1057,12 @@ final class AppReportingStubURLProtocol: URLProtocol {
         let captured = CapturedAppReportingRequest(request)
         let step: Step? = Self.state.withLock { box in
             box.requests.append(captured)
-            guard let next = box.steps.first,
-                  next.path == captured.path,
-                  next.query == captured.query
-            else {
-                return nil
+            if let first = box.steps.first, first.allowOutOfOrder {
+                let window = box.steps.prefix { $0.allowOutOfOrder }
+                guard let matchIndex = window.firstIndex(where: { $0.path == captured.path && $0.query == captured.query }) else { return nil }
+                return box.steps.remove(at: matchIndex)
             }
+            guard let next = box.steps.first, next.path == captured.path, next.query == captured.query else { return nil }
             return box.steps.removeFirst()
         }
         guard let step,

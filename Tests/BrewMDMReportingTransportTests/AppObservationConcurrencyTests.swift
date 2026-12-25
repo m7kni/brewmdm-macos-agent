@@ -2,6 +2,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMReportingTransport
@@ -201,6 +202,264 @@ struct AppObservationConcurrencyTests {
         )
     }
 
+    @Test("multi-scope pass verifies enrolment per request and stops cleanly on mid-batch generation change")
+    func multiScopeChecksGenerationPerRequestAndStopsOnChange() async throws {
+        let countChecks = Mutex(0)
+        let normalScopes = Self.pendingScopePageData(count: 10)
+        let normalTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(15),
+            scopePages: [Self.jsonResponse(normalScopes)]
+        )
+        let normalClient = AppObservationReportClient(
+            currentGeneration: {
+                countChecks.withLock { $0 += 1 }
+                return Self.generation(version: 1)
+            },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 3)]),
+            transport: normalTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let normalSummary = try await normalClient.reportOnce()
+        #expect(normalSummary.receiptsSubmitted == 10)
+        // 2 checks in reportOnce + 2 in fetchAllScopes + 2 per each of 10 receipt requests.
+        #expect(countChecks.withLock { $0 } == 24)
+
+        let rotatingChecks = Mutex(0)
+        let rotatingTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(25),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 24))]
+        )
+        let rotatingClient = AppObservationReportClient(
+            currentGeneration: {
+                let call = rotatingChecks.withLock { count in
+                    count += 1
+                    return count
+                }
+                return Self.generation(version: call <= 8 ? 1 : 2)
+            },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 4)]),
+            transport: rotatingTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let rotated = try await rotatingClient.reportOnce()
+        #expect(rotated.disposition == .generationChanged)
+        #expect(rotated.scopesFetched == 24)
+        #expect(rotated.receiptsSubmitted < 24)
+        #expect(await rotatingClient.retainedGeneration() == nil)
+        #expect(await rotatingClient.retainedScopeIdentifiers().isEmpty)
+        #expect(await rotatingTransport.snapshot().totalUploads < 24)
+    }
+
+    @Test("multi-scope unauthorised response retries once with identical bytes and fails on a second 401")
+    func multiScopeUnauthorizedRetriesOnceAndSecond401Fails() async throws {
+        let retriedScopeID = Self.uuid(prefix: "10000000", index: 1)
+        let retryTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(15),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 12))],
+            statusSequenceByScopeID: [retriedScopeID: [401, 204]]
+        )
+        let retrySessions = ConcurrencySessionAcquirer(credentials: [
+            try Self.makeCredential(seed: 10),
+            try Self.makeCredential(seed: 20),
+        ])
+        let retryClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: retrySessions,
+            transport: retryTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let retrySummary = try await retryClient.reportOnce()
+        #expect(retrySummary.disposition == .completed)
+        #expect(retrySummary.receiptsSubmitted == 12)
+        #expect(await retrySessions.invalidatedCount() >= 1)
+        let retriedBodies = await retryTransport.bodies(forScopeID: retriedScopeID)
+        try #require(retriedBodies.count == 2)
+        #expect(retriedBodies[0] == retriedBodies[1])
+
+        let failingTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(15),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 12))],
+            statusSequenceByScopeID: [retriedScopeID: [401, 401]]
+        )
+        let failingSessions = ConcurrencySessionAcquirer(credentials: [
+            try Self.makeCredential(seed: 30),
+            try Self.makeCredential(seed: 40),
+        ])
+        let failingClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: failingSessions,
+            transport: failingTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        await #expect(throws: AppObservationReportError.unauthorized) {
+            _ = try await failingClient.reportOnce()
+        }
+        #expect(await failingTransport.bodies(forScopeID: retriedScopeID).count == 2)
+        #expect(await failingTransport.snapshot().totalUploads < 24)
+    }
+
+    @Test("task cancellation stops in-flight uploads for both app observation and definition files")
+    func cancellationStopsInFlightUploads() async throws {
+        let (appStream, appStarted) = AsyncStream<Void>.makeStream()
+        let appTransport = DelayedAppReportingTransport(
+            uploadDelay: .seconds(5),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 24))],
+            onUploadStarted: { appStarted.yield() }
+        )
+        let appClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 5)]),
+            transport: appTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let clock = ContinuousClock()
+        let appStart = clock.now
+        let appTask = Task { try await appClient.reportOnce() }
+        var appIterator = appStream.makeAsyncIterator()
+        _ = await appIterator.next()
+        appTask.cancel()
+        do {
+            _ = try await appTask.value
+            Issue.record("expected cancellation for reportOnce")
+        } catch is CancellationError {
+        } catch AppObservationReportError.cancelled {
+        }
+        #expect(appStart.duration(to: clock.now) < .seconds(2))
+        #expect(await appTransport.snapshot().totalUploads < 24)
+
+        let (defStream, defStarted) = AsyncStream<Void>.makeStream()
+        let defTransport = DelayedAppReportingTransport(
+            uploadDelay: .seconds(5),
+            definitionPages: [Self.jsonResponse(Self.definitionScopePageData(count: 24))],
+            onUploadStarted: { defStarted.yield() }
+        )
+        let digest = String(repeating: "a", count: 64)
+        let defClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 6)]),
+            transport: defTransport,
+            definitionFileReader: ConcurrencyDefinitionFileReader { paths in
+                paths.map { ObservedDefinitionFile(path: $0, size: 3, sha256: digest) }
+            },
+            now: { Self.sampledAt }
+        )
+        let defStart = clock.now
+        let defTask = Task { try await defClient.reportDefinitionFilesOnce() }
+        var defIterator = defStream.makeAsyncIterator()
+        _ = await defIterator.next()
+        defTask.cancel()
+        do {
+            _ = try await defTask.value
+            Issue.record("expected cancellation for reportDefinitionFilesOnce")
+        } catch is CancellationError {
+        } catch AppObservationReportError.cancelled {
+        }
+        #expect(defStart.duration(to: clock.now) < .seconds(2))
+        #expect(await defTransport.snapshot().totalUploads < 24)
+    }
+
+    @Test("missing route and unavailable status stop remaining uploads early")
+    func earlyStopOnMissingRouteAndUnavailable() async throws {
+        let firstAppScope = Self.uuid(prefix: "10000000", index: 1)
+        let missingAppTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(35),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 24))],
+            statusByScopeID: [firstAppScope: 404]
+        )
+        let missingAppClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 7)]),
+            transport: missingAppTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let missingAppSummary = try await missingAppClient.reportOnce()
+        #expect(missingAppSummary.disposition == .routeUnavailable)
+        #expect(await missingAppClient.retainedScopeIdentifiers().isEmpty)
+        #expect(await missingAppTransport.snapshot().totalUploads < 24)
+
+        let unavailableAppTransport = DelayedAppReportingTransport(
+            uploadDelay: .milliseconds(35),
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: 24))],
+            statusByScopeID: [firstAppScope: 503]
+        )
+        let unavailableAppClient = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 8)]),
+            transport: unavailableAppTransport,
+            pendingAppObserver: ConcurrencyPendingObserver(),
+            patcherProgressObserver: ConcurrencyPatcherObserver(),
+            now: { Self.sampledAt }
+        )
+        let unavailableAppSummary = try await unavailableAppClient.reportOnce()
+        #expect(unavailableAppSummary.disposition == .unavailable)
+        #expect(await unavailableAppClient.retainedScopeIdentifiers().count == 24)
+        #expect(await unavailableAppTransport.snapshot().totalUploads < 24)
+
+        let firstDefScope = Self.uuid(prefix: "30000000", index: 1)
+        let digest = String(repeating: "a", count: 64)
+        for (status, expectedDisposition) in [
+            (404, AppObservationReportDisposition.routeUnavailable),
+            (429, AppObservationReportDisposition.unavailable),
+        ] {
+            let defTransport = DelayedAppReportingTransport(
+                uploadDelay: .milliseconds(35),
+                definitionPages: [Self.jsonResponse(Self.definitionScopePageData(count: 24))],
+                statusByScopeID: [firstDefScope: status]
+            )
+            let defClient = AppObservationReportClient(
+                currentGeneration: { Self.generation(version: 1) },
+                sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 9)]),
+                transport: defTransport,
+                definitionFileReader: ConcurrencyDefinitionFileReader { paths in
+                    paths.map { ObservedDefinitionFile(path: $0, size: 3, sha256: digest) }
+                },
+                now: { Self.sampledAt }
+            )
+            let defSummary = try await defClient.reportDefinitionFilesOnce()
+            #expect(defSummary.disposition == expectedDisposition)
+            #expect(await defTransport.snapshot().totalUploads < 24)
+        }
+    }
+
+    private static func pendingScopePageData(count: Int) -> Data {
+        let scopes = (1 ... count).map { index in
+            """
+            {"scopeId":"\(uuid(prefix: "10000000", index: index))",\
+            "itemId":"\(uuid(prefix: "20000000", index: index))","kind":"pending-app",\
+            "bundleIdentifier":"example.invalid.app\(index)","targetVersion":"1.2.0","issuedAt":\(issuedAt)}
+            """
+        }
+        return Data(#"{"protocolVersion":1,"scopes":[\#(scopes.joined(separator: ","))],"nextAfter":null}"#.utf8)
+    }
+
+    private static func definitionScopePageData(count: Int) -> Data {
+        let scopes = (1 ... count).map { index in
+            """
+            {"scopeId":"\(uuid(prefix: "30000000", index: index))",\
+            "itemId":"\(uuid(prefix: "40000000", index: index))",\
+            "attemptId":"\(uuid(prefix: "50000000", index: index))",\
+            "kind":"definition-files","root":"\(DefinitionFileLocations.root)",\
+            "paths":["Installomator.sh"],"issuedAt":\(issuedAt)}
+            """
+        }
+        return Data("""
+        {"schemaId":"urn:brewmdm:protocol:definition-file-scope-page:v1","protocolVersion":1,\
+        "scopes":[\(scopes.joined(separator: ","))],"nextAfter":null}
+        """.utf8)
+    }
+
     private static func uuid(prefix: String, index: Int) -> String {
         "\(prefix)-0000-4000-8000-\(String(format: "%012x", index))"
     }
@@ -300,23 +559,30 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
     private var scopePages: [AgentHTTPResponse]
     private var definitionPages: [AgentHTTPResponse]
     private let statusByScopeID: [String: Int]
+    private var statusSequenceByScopeID: [String: [Int]]
+    private let onUploadStarted: (@Sendable () -> Void)?
     private var inFlight = 0
     private var peakInFlight = 0
     private var totalUploads = 0
     private var pendingBodies: [Data] = []
     private var patcherBodies: [Data] = []
     private var definitionBodies: [Data] = []
+    private var bodiesByScope: [String: [Data]] = [:]
 
     init(
         uploadDelay: Duration,
         scopePages: [AgentHTTPResponse] = [],
         definitionPages: [AgentHTTPResponse] = [],
-        statusByScopeID: [String: Int] = [:]
+        statusByScopeID: [String: Int] = [:],
+        statusSequenceByScopeID: [String: [Int]] = [:],
+        onUploadStarted: (@Sendable () -> Void)? = nil
     ) {
         self.uploadDelay = uploadDelay
         self.scopePages = scopePages
         self.definitionPages = definitionPages
         self.statusByScopeID = statusByScopeID
+        self.statusSequenceByScopeID = statusSequenceByScopeID
+        self.onUploadStarted = onUploadStarted
     }
 
     func snapshot() -> Snapshot {
@@ -327,6 +593,10 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
             patcherBodies: patcherBodies,
             definitionBodies: definitionBodies
         )
+    }
+
+    func bodies(forScopeID scopeID: String) -> [Data] {
+        bodiesByScope[scopeID] ?? []
     }
 
     func challenge(body _: Data) async throws -> AgentHTTPResponse {
@@ -383,11 +653,19 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
         inFlight += 1
         peakInFlight = max(peakInFlight, inFlight)
         defer { inFlight -= 1 }
+        onUploadStarted?()
+        let scopeID = ((try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["scopeId"] as? String) ?? ""
+        bodiesByScope[scopeID, default: []].append(body)
         if uploadDelay > .zero {
             try await Task.sleep(for: uploadDelay)
         }
-        let scopeID = ((try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["scopeId"] as? String) ?? ""
-        let status = statusByScopeID[scopeID] ?? 204
+        let status: Int
+        if var sequence = statusSequenceByScopeID[scopeID], !sequence.isEmpty {
+            status = sequence.removeFirst()
+            statusSequenceByScopeID[scopeID] = sequence
+        } else {
+            status = statusByScopeID[scopeID] ?? 204
+        }
         return AgentHTTPResponse(
             statusCode: status,
             retryAfter: nil,

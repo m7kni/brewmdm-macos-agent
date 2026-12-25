@@ -61,7 +61,12 @@ struct AppObservationPassReadTests {
         for pass in [receipts[0 ..< 3], receipts[3 ..< 6]] {
             #expect(Set(pass.map(\.sampledAt)).count == 1)
             #expect(pass.allSatisfy { $0.evidence.observedAt == nil || $0.evidence.observedAt == $0.sampledAt })
-            #expect(pass.map(\.evidence.runningState) == [.running, .running, .notRunning])
+            let statesByScope = Dictionary(uniqueKeysWithValues: pass.map { ($0.scopeId, $0.evidence.runningState) })
+            #expect(statesByScope == [
+                "10000000-0000-4000-8000-000000000001": .running,
+                "10000000-0000-4000-8000-000000000002": .running,
+                "10000000-0000-4000-8000-000000000003": .notRunning,
+            ])
         }
         #expect(receipts[3].sampledAt > receipts[0].sampledAt)
     }
