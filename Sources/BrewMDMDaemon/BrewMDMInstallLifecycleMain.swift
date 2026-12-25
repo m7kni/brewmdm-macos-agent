@@ -25,7 +25,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
-            FileHandle.standardError.write(Data((message + "\n").utf8))
+            try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
             exit(EX_USAGE)
         }
         guard geteuid() == 0 else {
@@ -36,7 +36,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
-            FileHandle.standardError.write(Data((message + "\n").utf8))
+            try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
             exit(EX_USAGE)
         }
 
@@ -86,7 +86,7 @@ struct BrewMDMInstallLifecycleMain {
                 ).prepare()
             }
             let message = BrewMDMInstallLifecycleConsoleMessage.success(command: command)
-            FileHandle.standardOutput.write(Data((message + "\n").utf8))
+            try? FileHandle.standardOutput.write(contentsOf: Data((message + "\n").utf8))
         } catch {
             let message = BrewMDMInstallLifecycleFailureLog.message(
                 command: command,
@@ -97,7 +97,7 @@ struct BrewMDMInstallLifecycleMain {
             logger.error(
                 "\(message, privacy: .public)"
             )
-            FileHandle.standardError.write(Data((message + "\n").utf8))
+            try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
             exit(EX_SOFTWARE)
         }
     }

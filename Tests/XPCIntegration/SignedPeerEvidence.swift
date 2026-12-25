@@ -93,7 +93,7 @@ private enum SignedPeerEvidence {
                 throw EvidenceError.invalidArguments
             }
         } catch {
-            FileHandle.standardError.write(Data("evidence failure: \(error)\n".utf8))
+            try? FileHandle.standardError.write(contentsOf: Data("evidence failure: \(error)\n".utf8))
             exit(EXIT_FAILURE)
         }
     }

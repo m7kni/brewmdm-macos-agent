@@ -52,7 +52,7 @@ enum ScriptRunnerMain {
         } catch {
             logger.error("pass-failed")
             if arguments == ["reset-trust"] {
-                FileHandle.standardError.write(Data("The reset did not finish. Run it again.\n".utf8))
+                try? FileHandle.standardError.write(contentsOf: Data("The reset did not finish. Run it again.\n".utf8))
             }
             return EX_SOFTWARE
         }
