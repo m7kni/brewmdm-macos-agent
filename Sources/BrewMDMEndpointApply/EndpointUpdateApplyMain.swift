@@ -17,7 +17,7 @@ enum EndpointUpdateApplyMain {
         do {
             try ConfigurationProfilesSnapshot().refresh()
         } catch {
-            FileHandle.standardError.write(Data("Configuration profile metadata refresh unavailable\n".utf8))
+            try? FileHandle.standardError.write(contentsOf: Data("Configuration profile metadata refresh unavailable\n".utf8))
         }
         do {
             let system = DarwinEndpointUpdateApplySystem()

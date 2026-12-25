@@ -38,11 +38,9 @@ enum BrewMDMContainmentExecutorMain {
             component: .containment,
             event: .containmentStarted
         ))
+        let presentation: ContainmentCommandPresentation
         do {
-            let presentation = try await execute(logger: logger)
-            await logger.flush()
-            FileHandle.standardOutput.write(Data(presentation.standardOutput.utf8))
-            exit(presentation.exitStatus)
+            presentation = try await execute(logger: logger)
         } catch HomebrewContainmentCoordinatorError.operationInProgress {
             logger.record(BrewMDMEndpointLogRecord(
                 component: .containment,
@@ -51,7 +49,7 @@ enum BrewMDMContainmentExecutorMain {
                 disposition: .failed
             ))
             await logger.flush()
-            FileHandle.standardError.write(Data("containment-busy\n".utf8))
+            try? FileHandle.standardError.write(contentsOf: Data("containment-busy\n".utf8))
             exit(EX_TEMPFAIL)
         } catch {
             logger.record(BrewMDMEndpointLogRecord(
@@ -60,9 +58,16 @@ enum BrewMDMContainmentExecutorMain {
                 disposition: .failed
             ))
             await logger.flush()
-            FileHandle.standardError.write(Data("containment-unavailable\n".utf8))
+            try? FileHandle.standardError.write(contentsOf: Data("containment-unavailable\n".utf8))
             exit(EX_UNAVAILABLE)
         }
+        await logger.flush()
+        do {
+            try FileHandle.standardOutput.write(contentsOf: Data(presentation.standardOutput.utf8))
+        } catch {
+            exit(EX_IOERR)
+        }
+        exit(presentation.exitStatus)
     }
 
     private static func execute(
