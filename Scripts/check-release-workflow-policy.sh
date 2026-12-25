@@ -227,14 +227,21 @@ $join_expected
           persist-credentials: false
       - name: Check public identity and profile
         shell: bash
+        env:
+          BAO_ADDR: \${{ secrets.BAO_ADDR }}
         run: |
           ulimit -c 0
           exec python3 -I -B -S Packaging/check-production-signing-profile.py 2>/dev/null
 EOF
 preflight_expected=$expected
 test "$preflight_job" = "$preflight_expected" || fail "$LINENO"
-test -f "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py" || fail "$LINENO"
-test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"' "$(dirname -- "$0")/../Packaging/check-production-signing-profile.py")" -eq 1 || fail "$LINENO"
+preflight_script=$(dirname -- "$0")/../Packaging/check-production-signing-profile.py
+test -f "$preflight_script" || fail "$LINENO"
+test "$(grep -Fxc 'PROFILE_KEY = "BREWMDM_PRODUCTION_DAEMON_PROVISIONING_PROFILE_BASE64"' "$preflight_script")" -eq 1 || fail "$LINENO"
+test "$(grep -Fxc 'BAO_ADDR_ENV = "BAO_ADDR"' "$preflight_script")" -eq 1 || fail "$LINENO"
+if grep -Eq '\.ts\.net|https?://[A-Za-z0-9-]+\.[A-Za-z0-9.-]+' "$preflight_script"; then
+    fail "$LINENO"
+fi
 # GitHub-hosted, never self-hosted. Until 2026-12-21 this job ran on the
 # self-hosted signing pool (label brewmdm-signing), whose machines persist
 # between jobs; a label pins a string, not which machines answer it, and once
@@ -412,10 +419,10 @@ test "$(grep -Fxc "            BREWMDM_ENDPOINT_UPDATE_TRUST_ROOTS=\"\$GITHUB_WO
 # NOT come back -- a reintroduced `${{ secrets.X }}` fails here.
 secret_uses=$(grep -Eo '\$\{\{ secrets\.[A-Z0-9_]+ \}\}' "$workflow" | LC_ALL=C sort | uniq -c \
     | /usr/bin/awk '{ print $1, $3 }')
-test "$secret_uses" = '8 secrets.BAO_ADDR
+test "$secret_uses" = '9 secrets.BAO_ADDR
 2 secrets.BREWMDM_SIGNING_TS_AUDIENCE
 2 secrets.BREWMDM_SIGNING_TS_CLIENT_ID' || fail "$LINENO"
-test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 12 || fail "$LINENO"
+test "$(grep -Ev '^ *#' "$workflow" | grep -c secrets)" -eq 13 || fail "$LINENO"
 # A public log prints a variable, an action input's default and a literal in a
 # run block, so none of them may carry the private route.
 if grep -Eq '(^|[^A-Za-z0-9_])vars[^A-Za-z0-9_]|\.ts\.net' "$workflow"; then
