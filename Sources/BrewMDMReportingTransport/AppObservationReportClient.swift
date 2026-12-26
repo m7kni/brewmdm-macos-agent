@@ -2,6 +2,7 @@ import BrewMDMDeviceIdentity
 import BrewMDMInventoryCollector
 import BrewMDMProtocol
 import Foundation
+import Synchronization
 
 /// Identifies the daemon's current verified enrolment binding so scope fetches
 /// and receipt uploads never cross a re-enrolment or authority boundary.
@@ -254,36 +255,31 @@ public actor AppObservationReportClient {
         for scopes: [AppReportingScopeV1],
         generation: AppReportingEnrolmentGeneration
     ) async throws -> AppObservationReportPassSummary {
-        var skippedClockSkew = 0
-        var scopeIndex = 0
         let transport = self.transport
-        var pass = ObservationPass(
+        let now = self.now
+        let pass = ObservationPass(
             pending: pendingAppObserver, patcher: patcherProgressObserver, signatures: signatureReader
         )
-
-        let batch = try await performUploadBatch(expectedGeneration: generation) {
-            while scopeIndex < scopes.count {
-                try Task.checkCancellation()
-                let scope = scopes[scopeIndex]
-                scopeIndex += 1
-                let sampledAt = pass.sampleTime(for: scope.kind) ?? now()
-                guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
-                      sampledAt >= scope.issuedAt
-                else {
-                    skippedClockSkew += 1
-                    continue
-                }
-
-                // Reading the host can wait on a child process.
-                let (receipt, sampled) = try await BlockingWaitExecutor.run { [pass] in
-                    var pass = pass
-                    pass.recordSample(of: scope.kind, at: sampledAt, scopes: scopes)
-                    return (try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass), pass)
-                }
-                pass = sampled
-                return Self.preparedUpload(for: scope, receipt: receipt, transport: transport)
+        let (batch, preparation) = try await performUploadBatch(
+            for: scopes, expectedGeneration: generation, preparation: (pass: pass, skippedClockSkew: 0)
+        ) { scope, preparation in
+            let pass = preparation.pass
+            let sampledAt = pass.sampleTime(for: scope.kind) ?? now()
+            guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
+                  sampledAt >= scope.issuedAt
+            else {
+                preparation.skippedClockSkew += 1
+                return nil
             }
-            return nil
+
+            // Reading the host can wait on a child process.
+            let (receipt, sampled) = try await BlockingWaitExecutor.run {
+                var pass = pass
+                pass.recordSample(of: scope.kind, at: sampledAt, scopes: scopes)
+                return (try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass), pass)
+            }
+            preparation.pass = sampled
+            return Self.preparedUpload(for: scope, receipt: receipt, transport: transport)
         }
 
         for scopeID in batch.withdrawnScopeIDs {
@@ -300,7 +296,7 @@ public actor AppObservationReportClient {
             scopesFetched: scopes.count,
             receiptsSubmitted: batch.submitted,
             scopesWithdrawn: batch.withdrawn,
-            scopesSkippedClockSkew: skippedClockSkew,
+            scopesSkippedClockSkew: preparation.skippedClockSkew,
             receiptsRejected: batch.rejected
         )
     }
@@ -318,6 +314,15 @@ public actor AppObservationReportClient {
         case routeUnavailable
         case unavailable
         case rejected
+
+        var stopDisposition: AppObservationReportDisposition? {
+            switch self {
+            case .generationChanged: return .generationChanged
+            case .routeUnavailable: return .routeUnavailable
+            case .unavailable: return .unavailable
+            case .accepted, .withdrawn, .rejected: return nil
+            }
+        }
     }
 
     private struct UploadBatchOutcome: Sendable {
@@ -336,15 +341,9 @@ public actor AppObservationReportClient {
                 withdrawnScopeIDs.append(scopeID)
             case .rejected:
                 rejected += 1
-            case .generationChanged:
-                earlyStop = .generationChanged
-            case .routeUnavailable:
-                if earlyStop == nil {
-                    earlyStop = .routeUnavailable
-                }
-            case .unavailable:
-                if earlyStop == nil {
-                    earlyStop = .unavailable
+            case .generationChanged, .routeUnavailable, .unavailable:
+                if earlyStop == nil || outcome.stopDisposition == .generationChanged {
+                    earlyStop = outcome.stopDisposition
                 }
             }
         }
@@ -373,59 +372,86 @@ public actor AppObservationReportClient {
         )
     }
 
-    private func performUploadBatch(
+    private enum UploadBatchEvent<Preparation: Sendable>: Sendable {
+        case prepared(PreparedReceiptUpload?, Preparation)
+        case uploaded(SingleUploadOutcome?)
+    }
+
+    private func performUploadBatch<Scope: Sendable, Preparation: Sendable>(
+        for scopes: [Scope],
         expectedGeneration: AppReportingEnrolmentGeneration,
-        nextUpload: () async throws -> PreparedReceiptUpload?
-    ) async throws -> UploadBatchOutcome {
+        preparation initialPreparation: Preparation,
+        prepare: @escaping @Sendable (Scope, inout Preparation) async throws -> PreparedReceiptUpload?
+    ) async throws -> (UploadBatchOutcome, Preparation) {
         let currentGeneration = self.currentGeneration
         let sessionAcquirer = self.sessionAcquirer
-        var batch = UploadBatchOutcome()
-        try await withThrowingTaskGroup(of: SingleUploadOutcome.self) { group in
+        // A child closes admission before returning a terminal result, even if the parent
+        // still has an earlier completion to handle before it can cancel the group.
+        let stopping = Mutex(false)
+        return try await withThrowingTaskGroup(of: UploadBatchEvent<Preparation>.self) { group in
+            var batch = UploadBatchOutcome()
+            var preparation = initialPreparation
+            var remaining = scopes.makeIterator()
+            var preparing = false
             var inFlight = 0
-            while batch.earlyStop == nil {
-                while inFlight >= Self.maximumConcurrentUploads {
-                    guard let outcome = try await group.next() else { break }
-                    inFlight -= 1
-                    batch.apply(outcome)
-                    if batch.earlyStop != nil {
-                        group.cancelAll()
-                        break
-                    }
-                }
-                if batch.earlyStop != nil { break }
+            while true {
                 try Task.checkCancellation()
-                guard let upload = try await nextUpload() else { break }
-                inFlight += 1
-                group.addTask {
-                    try await Self.uploadSingleReceipt(
-                        upload,
-                        expectedGeneration: expectedGeneration,
-                        currentGeneration: currentGeneration,
-                        sessionAcquirer: sessionAcquirer
-                    )
-                }
-            }
-            if batch.earlyStop != nil {
-                group.cancelAll()
-            }
-            while inFlight > 0 {
-                do {
-                    guard let outcome = try await group.next() else { break }
-                    inFlight -= 1
-                    batch.apply(outcome)
-                    if batch.earlyStop != nil {
-                        group.cancelAll()
+                // Keep one preparation in flight so samples stay sequential, but handle
+                // upload completions even while that preparation is waiting on the host.
+                if !preparing, inFlight < Self.maximumConcurrentUploads,
+                   !stopping.withLock({ $0 }), let scope = remaining.next() {
+                    preparing = true
+                    group.addTask { [preparation] in
+                        guard !stopping.withLock({ $0 }) else { return .prepared(nil, preparation) }
+                        try Task.checkCancellation()
+                        var updated = preparation
+                        let upload = try await prepare(scope, &updated)
+                        return .prepared(upload, updated)
                     }
-                } catch is CancellationError where !Task.isCancelled && batch.earlyStop != nil {
-                    inFlight -= 1
-                } catch AppObservationReportError.cancelled where !Task.isCancelled && batch.earlyStop != nil {
-                    inFlight -= 1
-                } catch AppObservationReportError.unavailable where !Task.isCancelled && batch.earlyStop != nil {
-                    inFlight -= 1
+                }
+                do {
+                    guard let event = try await group.next() else { return (batch, preparation) }
+                    switch event {
+                    case .prepared(let upload, let updated):
+                        preparing = false
+                        preparation = updated
+                        guard let upload, !stopping.withLock({ $0 }) else { continue }
+                        inFlight += 1
+                        group.addTask {
+                            guard !stopping.withLock({ $0 }) else { return .uploaded(nil) }
+                            do {
+                                let outcome = try await Self.uploadSingleReceipt(
+                                    upload,
+                                    expectedGeneration: expectedGeneration,
+                                    currentGeneration: currentGeneration,
+                                    sessionAcquirer: sessionAcquirer
+                                )
+                                if outcome.stopDisposition != nil {
+                                    stopping.withLock { $0 = true }
+                                }
+                                return .uploaded(outcome)
+                            } catch {
+                                stopping.withLock { $0 = true }
+                                throw error
+                            }
+                        }
+                    case .uploaded(let outcome):
+                        inFlight -= 1
+                        if let outcome {
+                            batch.apply(outcome)
+                            if outcome.stopDisposition != nil { group.cancelAll() }
+                        }
+                    }
+                } catch where !Task.isCancelled && batch.earlyStop != nil {
+                    // Drain cancelled children without replacing the terminal disposition.
+                    if error is CancellationError { continue }
+                    switch error as? AppObservationReportError {
+                    case .cancelled, .unavailable: continue
+                    default: throw error
+                    }
                 }
             }
         }
-        return batch
     }
 
     private static func uploadSingleReceipt(
@@ -472,7 +498,7 @@ public actor AppObservationReportClient {
 
     /// The host reads shared by one pass. A receipt is dated when its evidence
     /// was read, so scopes that share a read share its time.
-    private struct ObservationPass {
+    private struct ObservationPass: Sendable {
         let pending: any PendingAppRunningStateObserving
         let patcher: any AppAutoPatchProgressObserving
         let signatureReader: any InstalledAppSignatureReading
@@ -706,6 +732,8 @@ public actor AppObservationReportClient {
             guard try await currentGeneration() == expectedGeneration else {
                 return .generationChanged
             }
+            // A sibling may have stopped the batch while this request waited for authentication.
+            try Task.checkCancellation()
             let response: AgentHTTPResponse
             do {
                 response = try await send(credential)
@@ -746,36 +774,22 @@ extension AppObservationReportClient {
         summary.scopesFetched = scopes.count
 
         let transport = self.transport
-        var scopeIndex = 0
-        var refused = 0
-        var skippedClockSkew = 0
-        var readingsFailed = 0
-        let batch = try await performUploadBatch(expectedGeneration: generation) {
-            while scopeIndex < scopes.count {
-                try Task.checkCancellation()
-                let scope = scopes[scopeIndex]
-                scopeIndex += 1
-                var scratch = DefinitionFileReportSummary(disposition: .completed)
-                guard let body = try definitionFileReceiptBody(for: scope, summary: &scratch) else {
-                    refused += scratch.scopesRefused
-                    skippedClockSkew += scratch.scopesSkippedClockSkew
-                    readingsFailed += scratch.readingsFailed
-                    continue
-                }
-                return PreparedReceiptUpload(
-                    scopeID: scope.scopeId,
-                    primarySend: { credential in
-                        try await transport.definitionFileReceipt(body: body, credential: credential)
-                    },
-                    olderSend: nil
-                )
+        let (batch, preparedSummary) = try await performUploadBatch(
+            for: scopes, expectedGeneration: generation, preparation: summary
+        ) { scope, summary in
+            guard let body = try await self.definitionFileReceiptBody(for: scope, summary: &summary) else {
+                return nil
             }
-            return nil
+            return PreparedReceiptUpload(
+                scopeID: scope.scopeId,
+                primarySend: { credential in
+                    try await transport.definitionFileReceipt(body: body, credential: credential)
+                },
+                olderSend: nil
+            )
         }
 
-        summary.scopesRefused = refused
-        summary.scopesSkippedClockSkew = skippedClockSkew
-        summary.readingsFailed = readingsFailed
+        summary = preparedSummary
         summary.receiptsSubmitted = batch.submitted
         summary.scopesWithdrawn = batch.withdrawn
         summary.receiptsRejected = batch.rejected
@@ -824,10 +838,10 @@ extension AppObservationReportClient {
     }
 
     /// Returns nil, and counts why, when nothing may be sent for this scope.
-    private func definitionFileReceiptBody(
+    private nonisolated func definitionFileReceiptBody(
         for scope: DefinitionFileScopeV1,
         summary: inout DefinitionFileReportSummary
-    ) throws -> Data? {
+    ) async throws -> Data? {
         guard scope.root.utf8.elementsEqual(DefinitionFileLocations.root.utf8),
               scope.paths.allSatisfy({ DefinitionFileLocations.paths.contains($0) })
         else {
@@ -842,9 +856,12 @@ extension AppObservationReportClient {
             summary.scopesSkippedClockSkew += 1
             return nil
         }
-        guard let files = definitionFileReader.read(
-            paths: scope.paths, maximumBytes: DefinitionFilesLimitsV1.fileSizeBytes
-        ) else {
+        let reader = definitionFileReader
+        let paths = scope.paths
+        let files = try await BlockingWaitExecutor.run {
+            reader.read(paths: paths, maximumBytes: DefinitionFilesLimitsV1.fileSizeBytes)
+        }
+        guard let files else {
             summary.readingsFailed += 1
             return nil
         }
