@@ -82,6 +82,90 @@ struct BrewMDMCLIDiagnosticsLogTests {
         #expect(result.standardOutput.contains("protected file") == showsGuidance)
     }
 
+    @Test("the CLI export preserves its v1 bytes including split-origin guidance")
+    func cliExportBytes() async throws {
+        let excerpt = try BrewMDMDaemonDiagnosticsLogExcerpt(
+            level: .error,
+            text: "event=enrollment-refused cause=enrollment-split-origin-claim-not-found"
+        )
+        let client = DaemonClientFixture(
+            .success(.init(log: excerpt, appliedPolicyRevision: 42)), state: .failedClosed
+        )
+        let snapshot = try await client.status()
+        let result = await BrewMDMDiagnosticsBundleCLI(
+            client: client, now: { 1_785_751_801 }, versions: Self.versions
+        ).run()
+
+        let expected = """
+            BrewMDM diagnostics bundle v1
+            generated-at: 1785751801
+            diagnostics-level: error
+
+            [status snapshot]
+            connection: connected
+            state: failed-closed
+            server-reachability: not-tested
+            snapshot-stale: not-supplied
+            build-variant: \(snapshot.buildVariant.rawValue)
+            compliance: not-evaluated
+            blocking-reason: not-supplied
+            last-check-in-at: not-supplied
+            active-operation-state: not-supplied
+            recent-operation-state: not-supplied
+            endpoint-log-stream-state: status-unavailable
+            endpoint-log-stream-health: healthy
+            endpoint-log-stream-last-acknowledged-sequence: 0
+
+            [applied policy]
+            revision-id: 42
+            policy-state: not-supplied
+
+            [versions]
+            export-source: cli
+            agent-version: 0.3.0-wave67.test
+            cli-version: 0.3.0-wave67.test
+            app-version: 0.3.0-wave67.test
+            daemon-version: 0.3.0-wave67.test
+            protocol-revision: unavailable
+            operating-system: macOS 26.0
+
+            [recent agent logs]
+            event=enrollment-refused cause=enrollment-split-origin-claim-not-found
+
+            [enrollment guidance]
+            A recent interactive enrollment request returned 404 at the configured device origin, \
+            which is separate from the browser approval origin. \
+            If your deployment does not allow interactive enrollment on the device origin, ask your administrator \
+            to give this Mac an enrolment token, in a protected file or a configuration profile, as the \
+            Mode 1 integration kit describes. Otherwise, ask them to check the device origin and enrollment route.
+
+            [excluded from this artifact]
+            - enrollment codes and verification URLs
+            - device, instance, operation, request and session identifiers
+            - policy contents, package inventory and raw command output
+            - administrator contact details and user names
+            - credentials, tokens, private keys and environment variables
+            - arbitrary filesystem paths and other personal data
+            """ + "\n"
+        #expect(result.exitStatus == 0)
+        #expect(result.standardOutput.utf8.elementsEqual(expected.utf8))
+    }
+
+    @Test("policy revision stays display-only and bounded in the artifact", arguments: [
+        (String(repeating: "1", count: 128), true),
+        (String(repeating: "1", count: 129), false),
+        ("", false),
+        ("１２", false),
+    ])
+    func policyRevisionExportBoundary(revision: String, isAccepted: Bool) {
+        let bundle = BrewMDMDiagnosticsBundle(
+            snapshot: nil, diagnosticsLevel: .info, recentAgentLogs: "", appliedPolicyRevisionID: revision,
+            generatedAt: 1, versions: Self.versions
+        )
+        let expected = isAccepted ? revision : "unavailable"
+        #expect(bundle.artifact.contains("\nrevision-id: \(expected)\n"))
+    }
+
     @Test("a daemon that cannot supply an excerpt leaves the section unavailable at the default level")
     func unavailableExcerpt() async throws {
         let unreachable = await BrewMDMDiagnosticsBundleCLI(
