@@ -294,7 +294,7 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
     ) throws {
         guard let state else {
             let result = unlinkat(directoryDescriptor, Self.recordName, 0)
-            guard result == 0 || errno == ENOENT, fsync(directoryDescriptor) == 0 else {
+            guard result == 0 || errno == ENOENT, syscalls.fsync(directoryDescriptor) == 0 else {
                 throw EndpointUpdateReceiptJournalError.persistence
             }
             return
@@ -307,7 +307,8 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
         try EndpointUpdatePOSIXIO.removeSafeTemporaryByOpening(
             Self.temporaryName,
             in: directoryDescriptor,
-            policy: recordPolicy
+            policy: recordPolicy,
+            syscalls: syscalls
         )
         let descriptor = openat(
             directoryDescriptor,
@@ -328,13 +329,13 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             throw EndpointUpdateReceiptJournalError.persistence
         }
         try EndpointUpdatePOSIXIO.writeAll(encoded, to: descriptor, syscalls: syscalls)
-        guard fsync(descriptor) == 0,
+        guard syscalls.fsync(descriptor) == 0,
               renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
         else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
         published = true
-        guard fsync(directoryDescriptor) == 0,
+        guard syscalls.fsync(directoryDescriptor) == 0,
               try readUnlocked(directoryDescriptor: directoryDescriptor) == state else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
