@@ -277,18 +277,27 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 throw BrewMDMEnrollmentBindingError.corrupt
             }
             if isV5 {
-                let origin: String
+                let configuredOrigin: String?
                 do {
-                    guard let configuration else { throw BrewMDMEnrollmentNotConfigured() }
-                    origin = try configuration.read().origin.url.absoluteString
+                    configuredOrigin = try configuration?.read().origin.url.absoluteString
                 } catch is BrewMDMEnrollmentNotConfigured {
-                    throw BrewMDMEnrollmentNotConfigured()
+                    configuredOrigin = nil
                 } catch let error as BrewMDMEnrollmentConfigurationError {
                     throw error
                 } catch {
                     throw BrewMDMEnrollmentConfigurationError.invalid
                 }
                 do {
+                    let origin: String
+                    if let configuredOrigin {
+                        origin = configuredOrigin
+                    } else {
+                        guard data.count > Self.signatureBytes else {
+                            throw BrewMDMEnrollmentBindingError.corrupt
+                        }
+                        origin = try DeviceEnrollmentBindingProtocolV5
+                            .parseSignedBytes(Data(data.dropLast(Self.signatureBytes))).origin
+                    }
                     let value = try DeviceEnrollmentBindingProtocolV5.openRecord(
                         data, publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKeyX963),
                         context: .init(origin: origin, platform: "macos",

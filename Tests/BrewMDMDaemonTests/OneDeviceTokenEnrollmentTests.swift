@@ -105,32 +105,40 @@ struct OneDeviceTokenEnrollmentTests {
         }
     }
 
-    @Test("a v5-bound Mac without configuration waits for configuration instead of enrolling or marking corrupt")
-    func v5WithoutConfigurationWaitsInsteadOfMislabellingCorrupt() async throws {
+    @Test("a v5-bound Mac resumes without configuration and still rejects a mismatched configured origin")
+    func v5WithoutConfigurationResumesFromVerifiedBinding() async throws {
         let mac = try EnrollingMac(tokenKeys: tokenSource)
-        try await mac.custodian(ClaimRouteTransport()).establishSession()
+        let running = mac.custodian(ClaimRouteTransport())
+        try await running.establishSession()
         let record = try Data(contentsOf: mac.bindingFile)
         try mac.removeConfiguration()
 
-        let waitingStatus = RecordedStatus()
-        let unconfiguredTransport = ClaimRouteTransport()
-        let waitingCustodian = mac.custodian(unconfiguredTransport, statusUpdater: waitingStatus)
-        await #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
-            try await waitingCustodian.establishSession()
-        }
-        #expect(await unconfiguredTransport.steps.isEmpty)
-        #expect(await !waitingCustodian.hasActiveSession())
-        #expect(waitingStatus.states == [.notConfigured])
-        #expect(try Data(contentsOf: mac.bindingFile) == record)
+        // Already-running daemon keeps reporting after onboarding configuration is removed.
+        let reporting = try await running.verifiedReportingContext()
+        #expect(reporting.origin.absoluteString == "https://brewmdm.uk")
+        #expect(reporting.binding.bindingV5?.claimId == claimID)
 
-        try mac.configure(tokenKeys: "")
+        // Restarted daemon restores its session from the verified v5 binding without configuration.
         let resumedStatus = RecordedStatus()
-        let resumedTransport = ClaimRouteTransport()
-        let resumedCustodian = mac.custodian(resumedTransport, statusUpdater: resumedStatus)
+        let unconfiguredTransport = ClaimRouteTransport()
+        let resumedCustodian = mac.custodian(unconfiguredTransport, statusUpdater: resumedStatus)
         try await resumedCustodian.establishSession()
-        #expect(await resumedTransport.steps.isEmpty)
+        #expect(await unconfiguredTransport.steps.isEmpty)
         #expect(await resumedCustodian.hasActiveSession())
         #expect(resumedStatus.states == [.enrolled])
+        #expect(try Data(contentsOf: mac.bindingFile) == record)
+
+        // A later configuration pointing to another origin still fails closed.
+        try mac.configure(origin: "https://other.example.test", tokenKeys: "")
+        let mismatchedStatus = RecordedStatus()
+        let mismatchedTransport = ClaimRouteTransport()
+        let mismatchedCustodian = mac.custodian(mismatchedTransport, statusUpdater: mismatchedStatus)
+        await #expect(throws: BrewMDMEnrollmentBindingError.corrupt) {
+            try await mismatchedCustodian.establishSession()
+        }
+        #expect(await mismatchedTransport.steps.isEmpty)
+        #expect(await !mismatchedCustodian.hasActiveSession())
+        #expect(mismatchedStatus.states == [.failedClosed])
     }
 
     @Test("coexisting v4 and v5 binding files fail closed through the custodian")
@@ -603,8 +611,8 @@ private final class EnrollingMac: Sendable {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func configure(tokenKeys: String) throws {
-        let fields = #""origin":"https://brewmdm.uk","proposedDeviceName":"Build Mac","#
+    func configure(origin: String = "https://brewmdm.uk", tokenKeys: String) throws {
+        let fields = #""origin":"\#(origin)","proposedDeviceName":"Build Mac","#
             + #""proposedPlacement":"engineering/macos""#
         let entries = [fields, tokenKeys].filter { !$0.isEmpty }.joined(separator: ",")
         try Data("{\(entries)}".utf8).write(to: configuration)
@@ -702,7 +710,6 @@ private final class EnrollingMac: Sendable {
         whenInteractive: (@Sendable () throws -> Void)? = nil,
         beforeTokenLock: @escaping @Sendable (Int32) throws -> Void = { _ in },
         waiting: WaitingForApproval? = nil,
-        statusUpdater: any BrewMDMDaemonStatusUpdating = DiscardedStatus(),
         logger: any BrewMDMEndpointLogging = BrewMDMDiscardingEndpointLogger()
     ) -> BrewMDMEnrollmentCustodian {
         BrewMDMEnrollmentCustodian(
@@ -720,8 +727,32 @@ private final class EnrollingMac: Sendable {
                 fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: beforeTokenLock
             ),
             bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
-            statusUpdater: statusUpdater, logger: logger, sleep: sleep,
+            statusUpdater: DiscardedStatus(), logger: logger, sleep: sleep,
             managedEnrollmentToken: { _ in profileToken() }
+        )
+    }
+
+    func custodian(
+        _ transport: ClaimRouteTransport,
+        statusUpdater: any BrewMDMDaemonStatusUpdating
+    ) -> BrewMDMEnrollmentCustodian {
+        BrewMDMEnrollmentCustodian(
+            configurationReader: DarwinBrewMDMEnrollmentConfigurationReader(
+                testPath: configuration.path, expectedOwnerID: geteuid(),
+                expectedGroupID: getegid(), expectedMode: 0o644
+            ),
+            keyProvider: FixedKeyProvider(),
+            enrollmentStarter: ClaimRouteStarter(
+                transport: transport, whenInteractive: nil, waiting: nil
+            ),
+            preauthorisationConsumer: DarwinBrewMDMPreauthorisationConsumer(
+                testPath: custody.appending(path: "pre-authorisation.v1").path,
+                parentOwner: geteuid(), parentGroup: getegid(), parentMode: 0o1770,
+                fileOwner: geteuid(), fileGroup: getegid(), beforeTokenLock: { _ in }
+            ),
+            bindingStore: bindingStore, sessionMinter: FixedSessionMinter(),
+            statusUpdater: statusUpdater, logger: BrewMDMDiscardingEndpointLogger(),
+            sleep: { _ in throw CancellationError() }, managedEnrollmentToken: { _ in nil }
         )
     }
 }

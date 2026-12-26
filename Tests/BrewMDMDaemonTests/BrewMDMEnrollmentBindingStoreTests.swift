@@ -97,16 +97,17 @@ struct BrewMDMEnrollmentBindingStoreTests {
         let bytes = Array(text.utf8)
         try #require(bytes.count.isMultiple(of: 2))
         return try Data(stride(from: 0, to: bytes.count, by: 2).map { index in
-            let pair = String(decoding: bytes[index..<(index + 2)], as: UTF8.self)
+            let pair = try #require(String(bytes: bytes[index..<(index + 2)], encoding: .utf8))
             return try #require(UInt8(pair, radix: 16))
         })
     }
 
-    @Test("v5 read distinguishes missing or invalid configuration from binding corruption")
-    func v5DistinguishesConfigurationErrorsFromCorruption() throws {
+    @Test("v5 read resumes without configuration, rejects origin mismatch, and propagates config faults")
+    func v5ConfigurationBoundary() throws {
         let fixture = try BindingStoreFixture()
         let key = P256.Signing.PrivateKey()
         let publicKey = key.publicKey.x963Representation
+        let otherKey = P256.Signing.PrivateKey().publicKey.x963Representation
         let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
         let v5 = try decodeBindingV5(fingerprint: fingerprint, approvalSource: "preauthorized")
         let binding = try BrewMDMEnrollmentBinding(v5)
@@ -122,15 +123,21 @@ struct BrewMDMEnrollmentBindingStoreTests {
             testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
             configuration: nil
         )
-        #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
-            _ = try unconfiguredStore.read(verifyingWith: publicKey)
+        #expect(try unconfiguredStore.read(verifyingWith: publicKey) == binding)
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) {
+            _ = try unconfiguredStore.read(verifyingWith: otherKey)
         }
         let missingConfigStore = DarwinBrewMDMEnrollmentBindingStore(
             testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
             configuration: FailingConfiguration(error: BrewMDMEnrollmentNotConfigured())
         )
-        #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
-            _ = try missingConfigStore.read(verifyingWith: publicKey)
+        #expect(try missingConfigStore.read(verifyingWith: publicKey) == binding)
+        let mismatchedOriginStore = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            configuration: VectorConfiguration(origin: "https://other.example.test")
+        )
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) {
+            _ = try mismatchedOriginStore.read(verifyingWith: publicKey)
         }
         for configError in [BrewMDMEnrollmentConfigurationError.invalid, .unsafeRecord] {
             let failingStore = DarwinBrewMDMEnrollmentBindingStore(
