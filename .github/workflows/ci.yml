@@ -188,7 +188,7 @@ jobs:
       # Page kinds, links and headings in docs/, so a broken page fails before the hub builds it.
       - name: Check the docs
         if: ${{ !cancelled() }}
-        uses: rknightion/.github/.github/actions/docs-check@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
+        uses: rknightion/.github/.github/actions/docs-check@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
 
   linux-neutral:
     name: Linux-neutral Swift build
