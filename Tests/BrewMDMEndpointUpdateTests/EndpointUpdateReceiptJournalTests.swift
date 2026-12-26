@@ -70,7 +70,8 @@ struct EndpointUpdateReceiptJournalTests {
       try fixture.writeTemporaryRecord(Data("crash-left".utf8))
     }
     let successor: EndpointUpdateReceiptState? = boundary == .clearing ? nil : state
-    try #require(store.compareAndSet(expected: boundary == .clearing ? state : nil, successor: successor))
+    let changed = try store.compareAndSet(expected: boundary == .clearing ? state : nil, successor: successor)
+    try #require(changed)
     #expect(try fixture.store().read() == successor)
     #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
     #expect(calls.withLock { $0 } == 3)
