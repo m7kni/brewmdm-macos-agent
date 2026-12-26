@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.66](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.65...v0.3.66) (2026-12-26)
+
+
+### Bug Fixes
+
+* **reporting:** stop scheduling receipts after a terminal response ([#846](https://github.com/m7kni/brewmdm-macos-agent/issues/846)) ([d8b95e3](https://github.com/m7kni/brewmdm-macos-agent/commit/d8b95e34599740ce13fd5195ed0c13a6e2535b21))
+* **update:** retry interrupted receipt journal syncs ([#845](https://github.com/m7kni/brewmdm-macos-agent/issues/845)) ([2750397](https://github.com/m7kni/brewmdm-macos-agent/commit/275039760adaed14dab9fb0fb3976e32da581e38))
+
 ## [0.3.65](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.64...v0.3.65) (2026-12-26)
 
 
