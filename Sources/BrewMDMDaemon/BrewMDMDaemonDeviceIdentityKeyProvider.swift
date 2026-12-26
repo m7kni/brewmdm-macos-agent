@@ -75,6 +75,10 @@ private struct BrewMDMRootHelperDeviceIdentitySigningAdapter:
             xpcPurpose = .deviceLifecycleV1
         case .deviceEnrollmentCommitmentV1:
             xpcPurpose = .deviceEnrollmentCommitmentV1
+        case .deviceEnrollmentCommitmentV2:
+            xpcPurpose = .deviceEnrollmentCommitmentV2
+        case .deviceEnrollmentBindingV5:
+            xpcPurpose = .deviceEnrollmentBindingV5
         case .endpointLogBatchV1:
             xpcPurpose = .endpointLogBatchV1
         case .versionLockApplicationReceiptV1:

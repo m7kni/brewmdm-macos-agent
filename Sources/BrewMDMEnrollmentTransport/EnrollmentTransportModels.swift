@@ -1,7 +1,5 @@
-import BrewMDMBuild
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
-import CryptoKit
 import Foundation
 
 public enum EnrollmentTransportCanonicalUUID {
@@ -129,6 +127,7 @@ public struct EnrollmentResult: Equatable, Sendable {
   public let credentialState: EnrollmentCredentialState
   public let sessionCredential: DeviceSessionCredential?
   public let approvalProvenance: EnrollmentApprovalProvenance
+  package let bindingV5: DeviceEnrollmentBindingV5?
 
   public init(
     receipt: EnrollmentReceipt,
@@ -137,6 +136,7 @@ public struct EnrollmentResult: Equatable, Sendable {
     self.receipt = receipt
     self.platformPrefix = platformPrefix
     approvalProvenance = .interactive
+    bindingV5 = nil
     credentialState = .notReissued
     sessionCredential = nil
   }
@@ -149,6 +149,7 @@ public struct EnrollmentResult: Equatable, Sendable {
     self.receipt = receipt
     self.platformPrefix = platformPrefix
     approvalProvenance = .interactive
+    bindingV5 = nil
     credentialState = .issued
     self.sessionCredential = sessionCredential
   }
@@ -158,8 +159,10 @@ public struct EnrollmentResult: Equatable, Sendable {
     platformPrefix: EnrollmentPlatformPrefixBinding,
     credentialState: EnrollmentCredentialState,
     sessionCredential: DeviceSessionCredential?,
-    approvalProvenance: EnrollmentApprovalProvenance = .interactive
+    approvalProvenance: EnrollmentApprovalProvenance = .interactive,
+    bindingV5: DeviceEnrollmentBindingV5? = nil
   ) {
+    self.bindingV5 = bindingV5
     self.receipt = receipt
     self.platformPrefix = platformPrefix
     self.credentialState = credentialState
@@ -170,7 +173,7 @@ public struct EnrollmentResult: Equatable, Sendable {
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.receipt == rhs.receipt && lhs.platformPrefix == rhs.platformPrefix
       && lhs.credentialState == rhs.credentialState
-      && lhs.approvalProvenance == rhs.approvalProvenance
+      && lhs.approvalProvenance == rhs.approvalProvenance && lhs.bindingV5 == rhs.bindingV5
   }
 }
 
@@ -451,38 +454,9 @@ enum EnrollmentApplicationModels {
     }
   }
 
-  /// The digest the device key signs for a pre-authorised claim. The Mac's identity is part
-  /// of it only when the claim carried one.
-  static func preauthorisedProofDigest(
-    coordinates: [String: String],
-    endpointUpdateVariant: String,
-    proposedDeviceName: String,
-    publicKey: String,
-    macIdentity: EnrollmentMacIdentity?
-  ) throws -> String {
-    var members = coordinates
-    members["endpointUpdateVariant"] = endpointUpdateVariant
-    members["proposedDeviceName"] = proposedDeviceName
-    members["publicKey"] = publicKey
-    for (name, value) in macIdentity?.claimMembers ?? [:] { members[name] = value }
-    var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
-    projected.append(0)
-    projected.append(try JSONSerialization.data(
-      withJSONObject: members, options: [.sortedKeys, .withoutEscapingSlashes]
-    ))
-    return DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: projected)))
-  }
-
-  /// `replayed` is true when the server may be repeating a claim it already holds. An agent
-  /// from before the Mac's identity was sent may have made that claim, so a proof without the
-  /// identity is accepted too. A new claim must cover what this agent sent.
+  /// A v3 claim always covers the exact presenter and custody, including on replay.
   static func decodePreauthorisedCreatedClaim(
-    _ value: [String: Any],
-    expectedPublicKey: String,
-    expectedDeviceName: String,
-    expectedPlacement: String?,
-    macIdentity: EnrollmentMacIdentity? = nil,
-    replayed: Bool = false
+    _ value: [String: Any], initiation: PreauthorisedClaimInitiationV3, expectedPlacement: String?
   ) throws -> EnrollmentTrustedClaim {
     do {
       guard value["messageType"] as? String == "preauthorized-claim-created" else {
@@ -498,19 +472,11 @@ enum EnrollmentApplicationModels {
         value, "bodyDigest",
         maximumBytes: DeviceAuthenticationV2Limits.registeredRouteUtf8Bytes
       )
-      let accepted: [EnrollmentMacIdentity?] = replayed ? [macIdentity, nil] : [macIdentity]
-      guard try accepted.contains(where: { identity in
-        try bodyDigest == preauthorisedProofDigest(
-          coordinates: [
-            "authorizationUseId": authorizationUseId, "claimId": claimId,
-            "challengeId": challengeId, "deviceId": deviceId, "keyId": keyId,
-          ],
-          endpointUpdateVariant: BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue,
-          proposedDeviceName: expectedDeviceName,
-          publicKey: expectedPublicKey,
-          macIdentity: identity
-        )
-      }) else {
+      guard try bodyDigest == PreauthorisedEnrollmentProtocolV2.claimProofDigestV3(
+        initiation, coordinates: .init(
+          authorizationUseId: authorizationUseId, claimId: claimId, challengeId: challengeId,
+          deviceId: deviceId, keyId: keyId)
+      ) else {
         throw EnrollmentTransportError.terminal
       }
       let claimSecret = try DeviceClaimSecret(bytes:
@@ -538,8 +504,8 @@ enum EnrollmentApplicationModels {
         claimSecret: claimSecret,
         deviceId: deviceId,
         keyId: keyId,
-        publicKey: expectedPublicKey,
-        deviceName: expectedDeviceName,
+        publicKey: initiation.publicKey,
+        deviceName: initiation.proposedDeviceName,
         placement: expectedPlacement,
         expiresAt: try integer(value, "expiresAt"),
         preapprovalEnvelope: envelope,
@@ -550,6 +516,34 @@ enum EnrollmentApplicationModels {
     } catch {
       throw EnrollmentTransportError.terminal
     }
+  }
+
+  static func decodeTokenCompletion(
+    _ data: Data, claim: EnrollmentTrustedClaim, commitment: DeviceEnrollmentCommitmentSignedEnvelopeV2,
+    origin: String, platformPrefix: EnrollmentPlatformPrefixBinding
+  ) throws -> EnrollmentResult {
+    let completion = try DeviceEnrollmentReceiptProtocolV2.decodeCompletion(data)
+    let receipt = completion.receipt
+    // The server alone knows the token placement. No decision relies on it.
+    let held = DeviceEnrollmentHeldClaimV2(
+      claimId: claim.claimId, deviceName: claim.deviceName, placement: receipt.placement, commitment: commitment)
+    let binding = try DeviceEnrollmentBindingProtocolV5.makeBinding(
+      origin: origin, approvalSource: .preauthorized, publicKey: claim.publicKey, held: held, receipt: receipt)
+    let credential = try completion.sessionToken.map { token in
+      try DeviceSessionCredential(bytes: DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+        token, expectedByteCount: DeviceAuthenticationV2Limits.credentialBytes))
+    }
+    let date = Date(timeIntervalSince1970: TimeInterval(receipt.enrolledAt))
+    let timestamp = ISO8601DateFormatter()
+    timestamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return EnrollmentResult(
+      receipt: EnrollmentReceipt(
+        instanceId: receipt.instanceId, deviceId: receipt.deviceId, keyId: receipt.keyId,
+        deviceName: receipt.deviceName, placement: receipt.placement,
+        deviceAuthorityVersion: receipt.deviceAuthorityVersion, expectedPolicyKeyEpoch: receipt.expectedPolicyKeyEpoch,
+        enrolledAt: timestamp.string(from: date)),
+      platformPrefix: platformPrefix, credentialState: credential == nil ? .notReissued : .issued,
+      sessionCredential: credential, approvalProvenance: .organisationalAuthorisation, bindingV5: binding)
   }
 
   static func decodeCompletion(

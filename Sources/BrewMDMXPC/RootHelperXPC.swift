@@ -282,8 +282,26 @@ public enum BrewMDMRootHelperDeviceIdentitySigningPurpose: String, Codable, Equa
     case deviceAuthenticationV2 = "device-authentication-v2"
     case deviceLifecycleV1 = "device-lifecycle-v1"
     case deviceEnrollmentCommitmentV1 = "device-enrollment-commitment-v1"
+    case deviceEnrollmentCommitmentV2 = "device-enrollment-commitment-v2"
+    case deviceEnrollmentBindingV5 = "device-enrollment-binding-v5"
     case endpointLogBatchV1 = "endpoint-log-batch-v1"
     case versionLockApplicationReceiptV1 = "version-lock-application-receipt-v1"
+
+    /// The helper signs new enrolment messages only for its own custody and device key.
+    package func admits(_ message: Data, publicKey: Data) -> Bool {
+        let custody = BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier
+        switch self {
+        case .deviceEnrollmentBindingV5:
+            guard let binding = try? DeviceEnrollmentBindingProtocolV5.parseSignedBytes(message) else { return false }
+            let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
+            return binding.deviceIdentityCustody == custody && binding.deviceKeyFingerprint == fingerprint
+        case .deviceEnrollmentCommitmentV2:
+            return (try? DeviceEnrollmentCommitmentProtocolV2.parseSignedBytes(message))?.deviceIdentityCustody == custody
+        case .deviceAuthenticationV2, .deviceLifecycleV1, .deviceEnrollmentCommitmentV1,
+             .endpointLogBatchV1, .versionLockApplicationReceiptV1:
+            return true
+        }
+    }
 }
 
 public enum BrewMDMRootHelperDeviceIdentityOutcome: String, Codable, Equatable, Sendable {

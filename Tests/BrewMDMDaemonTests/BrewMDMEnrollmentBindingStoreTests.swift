@@ -1,5 +1,6 @@
 import BrewMDMProtocol
 import BrewMDMEnrollmentTransport
+import BrewMDMXPC
 import CryptoKit
 import Darwin
 import Foundation
@@ -27,6 +28,73 @@ struct BrewMDMEnrollmentBindingStoreTests {
         #expect(!persisted.isEmpty)
         #expect(!String(decoding: persisted, as: UTF8.self).contains("claim-secret"))
         #expect(!String(decoding: persisted, as: UTF8.self).contains("bearer-token"))
+    }
+
+    @Test("the store and helper admit the signed Mac vector only for its own key and configuration")
+    func bindingV5Vectors() throws {
+        let root = ProcessInfo.processInfo.environment["BREWMDM_PROTOCOL_ROOT"].map { URL(fileURLWithPath: $0) }
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: ".build/checkouts/brewmdm-protocol")
+        let bytes = try Data(contentsOf: root.appending(path: "vectors/valid/device-enrollment-binding-v5.json"))
+        let vectors = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let cases = try #require(vectors["cases"] as? [[String: Any]])
+        let mac = try #require(cases.first { $0["name"] as? String == "macos" })
+        let key = try DeviceAuthenticationProtocolV2.validateP256PublicKey(#require(vectors["publicKey"] as? String))
+        let other = try DeviceAuthenticationProtocolV2.validateP256PublicKey(#require(vectors["otherPublicKey"] as? String))
+        let signed = try vectorBytes(#require(mac["signedBytesHex"] as? String))
+        let signature = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+            #require(mac["signature"] as? String), expectedByteCount: 64)
+        let purpose = BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentBindingV5
+        #expect(purpose.admits(signed, publicKey: key))
+        #expect(!purpose.admits(signed, publicKey: other))
+        #expect(!purpose.admits(signed + Data([0]), publicKey: key))
+        #expect(!BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV2.admits(signed, publicKey: key))
+
+        let fixture = try BindingStoreFixture()
+        let file = fixture.directory.appending(path: "enrollment-binding.v5")
+        func place(_ record: Data) throws {
+            try record.write(to: file)
+            try #require(chmod(file.path, S_IRUSR | S_IWUSR) == 0)
+        }
+        func store(_ origin: String) -> DarwinBrewMDMEnrollmentBindingStore {
+            DarwinBrewMDMEnrollmentBindingStore(
+                testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+                configuration: VectorConfiguration(origin: origin))
+        }
+        try place(signed + signature)
+        let disk = store("https://mdm.example.test")
+        let binding = try disk.read(verifyingWith: key)
+        #expect(binding.bindingV5?.claimId == "44556677-8899-aabb-ccdd-eeff00112233")
+        #expect(try disk.signingMessage(for: binding) == signed)
+        #expect(throws: BrewMDMEnrollmentBindingError.conflict) {
+            try disk.persist(binding, signature: signature, verifyingWith: key)
+        }
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) { try disk.read(verifyingWith: other) }
+        #expect(throws: BrewMDMEnrollmentBindingError.corrupt) {
+            try store("https://another.example.test").read(verifyingWith: key)
+        }
+        let refusals = try #require(vectors["recordRefusals"] as? [[String: String]])
+        #expect(!refusals.isEmpty)
+        for refusal in refusals {
+            try place(vectorBytes(#require(refusal["record"])))
+            do {
+                _ = try disk.read(verifyingWith: key)
+                Issue.record("unexpectedly opened \(refusal["name"] ?? "invalid record")")
+            } catch BrewMDMEnrollmentBindingError.corrupt {
+                continue
+            } catch BrewMDMEnrollmentBindingError.unsafeRecord {
+                continue
+            }
+        }
+    }
+
+    private func vectorBytes(_ text: String) throws -> Data {
+        let bytes = Array(text.utf8)
+        try #require(bytes.count.isMultiple(of: 2))
+        return try Data(stride(from: 0, to: bytes.count, by: 2).map { index in
+            let pair = String(decoding: bytes[index..<(index + 2)], as: UTF8.self)
+            return try #require(UInt8(pair, radix: 16))
+        })
     }
 
     @Test("public organisational approval provenance survives binding restart")
@@ -248,6 +316,15 @@ private let preChangeV2BindingBase64 =
 
 private let legacyV3BindingBase64 =
     "Qk1CAwASaHR0cHM6Ly9icmV3bWRtLnVrACQxMjNlNDU2Ny1lODliLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAAJDEyM2U0NTY3LWU4OWItNDJkMy1hNDU2LTQyNjYxNDE3NDAwMgAkMTIzZTQ1NjctZTg5Yi00MmQzLWE0NTYtNDI2NjE0MTc0MDAzACBaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWgAIAAAAAAAAAAEAAQEACAAAAAAAAAABAAVtYWNvcwANL29wdC9ob21lYnJld/tnZ7y5Q5beqwqv7fj7wg/W9LxLrzAHbGHaOrbXSYzf"
+
+private struct VectorConfiguration: BrewMDMEnrollmentConfigurationReading {
+    let origin: String
+
+    func read() throws -> BrewMDMEnrollmentConfiguration {
+        try BrewMDMEnrollmentConfiguration(
+            origin: EnrollmentOrigin(#require(URL(string: origin))), proposedDeviceName: "Mac", proposedPlacement: nil)
+    }
+}
 
 private final class BindingStoreFixture {
     static let bindingSignatureDomain =

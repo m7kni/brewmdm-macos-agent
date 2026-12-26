@@ -32,13 +32,14 @@ public final class BrewMDMSystemKeychainDeviceIdentityCustody:
 
     public func sign(
         message: Data,
-        purpose _: BrewMDMRootHelperDeviceIdentitySigningPurpose
+        purpose: BrewMDMRootHelperDeviceIdentitySigningPurpose
     ) throws -> BrewMDMRootHelperDeviceIdentitySigningResult {
         try lock.withLock {
             let key = try loadOrCreateKey()
             let publicKey = try publicKeyX963(for: key)
             let algorithm = SecKeyAlgorithm.ecdsaSignatureMessageX962SHA256
-            guard SecKeyIsAlgorithmSupported(key, .sign, algorithm) else {
+            guard purpose.admits(message, publicKey: publicKey),
+                  SecKeyIsAlgorithmSupported(key, .sign, algorithm) else {
                 throw BrewMDMRootHelperDeviceIdentityCustodyError.signingFailed
             }
             var signingError: Unmanaged<CFError>?

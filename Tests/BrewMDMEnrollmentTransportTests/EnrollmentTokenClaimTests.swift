@@ -126,21 +126,18 @@ struct EnrollmentTokenClaimTests {
     }
   }
 
-  @Test("a proof without the Mac's identity is accepted only for a claim an earlier agent made")
-  func identityMayBeMissingOnlyFromAReplay() async throws {
+  @Test("a v3 claim cannot lose the presenter's identity on creation or replay", arguments: [200, 201])
+  func identityCannotBeDropped(_ status: Int) async throws {
     let identity = try #require(EnrollmentMacIdentity(
       serialNumber: "SERIAL0001", hardwareUUID: "66666666-6666-4666-8666-666666666666"))
-    let replay = TokenClaimTransport(status: 200, ignoresIdentity: true)
-    try await begin(transport: replay, identity: identity).provePreapproval()
-    #expect(await replay.signedProofVerified)
-    let created = TokenClaimTransport(status: 201, ignoresIdentity: true)
+    let created = TokenClaimTransport(status: status, ignoresIdentity: true)
     await #expect(throws: EnrollmentTransportError.retryable(.preapproval)) {
       _ = try await begin(transport: created, identity: identity)
     }
   }
 
   // A server that does not know a later claim revision refuses it, so the bytes are pinned here.
-  @Test("a token claim is sent as these exact version 2 bytes", arguments: [false, true])
+  @Test("a token claim is sent as these exact version 3 bytes", arguments: [false, true])
   func tokenClaimBytes(_ identified: Bool) async throws {
     let identity = identified
       ? EnrollmentMacIdentity(serialNumber: "SERIAL0001", hardwareUUID: "66666666-6666-4666-8666-66666666666A")
@@ -152,34 +149,37 @@ struct EnrollmentTokenClaimTests {
     let hardware = identified ? #","hardwareUuid":"66666666-6666-4666-8666-66666666666a""# : ""
     let serial = identified ? #","serialNumber":"SERIAL0001""# : ""
     let expected = [
-      #"{"endpointUpdateVariant":"\#(BrewMDMAgentBuild.variant.rawValue)"\#(hardware)"#,
-      #","messageType":"preauthorized-claim-initiation""#,
+      #"{"deviceIdentityCustody":"system-keychain-root-helper/v1""#,
+      #","endpointUpdateVariant":"\#(BrewMDMAgentBuild.variant.rawValue)"\#(hardware)"#,
+      #","messageType":"preauthorized-claim-initiation","platform":"macos""#,
       #","preAuthorization":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","proposedDeviceName":"Lab Mac mini""#,
-      #","protocolVersion":2,"publicKey":"\#(publicKey)"\#(serial)}"#,
+      #","protocolVersion":3,"publicKey":"\#(publicKey)"\#(serial)}"#,
     ].joined()
     #expect(await transport.claimBodies == [Data(expected.utf8)])
   }
 
   @Test("the proof digest matches the protocol vector")
   func proofDigestMatchesTheProtocolVector() throws {
-    let url = protocolRoot().appending(path: "vectors/valid/preauthorised-claim-proof-projection-v1.json")
+    let url = protocolRoot().appending(path: "vectors/valid/device-enrollment-preauthorized-initiation-v3.json")
     let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
     let cases = try #require(root["cases"] as? [[String: Any]])
-    #expect(cases.compactMap { $0["id"] as? String }
-      == ["without-presenter", "with-presenter", "with-presenter-escaping"])
-    for vector in cases {
-      let members = try #require(vector["members"] as? [String: String])
-      let identity = EnrollmentMacIdentity(
-        serialNumber: members["serialNumber"], hardwareUUID: members["hardwareUuid"])
-      #expect((identity == nil) == (members["serialNumber"] == nil))
-      let coordinates = ["authorizationUseId", "challengeId", "claimId", "deviceId", "keyId"]
-      #expect(try EnrollmentApplicationModels.preauthorisedProofDigest(
-        coordinates: members.filter { coordinates.contains($0.key) },
-        endpointUpdateVariant: #require(members["endpointUpdateVariant"]),
-        proposedDeviceName: #require(members["proposedDeviceName"]),
-        publicKey: #require(members["publicKey"]),
-        macIdentity: identity
-      ) == vector["bodyDigest"] as? String)
+    let coordinates = try #require(root["coordinates"] as? [String: String])
+    let macs = cases.filter { ($0["name"] as? String)?.hasPrefix("macos") == true }
+    #expect(macs.count == 2)
+    for vector in macs {
+      let raw = try #require(vector["raw"] as? String)
+      let initiation = try PreauthorisedEnrollmentProtocolV2.decodeClaimInitiationV3(Data(raw.utf8))
+      var response = try PreauthorisedEnrollmentProtocolV2.decodeTransport(vectorMessage("claim-created"))
+      for (key, value) in coordinates { response[key] = value }
+      response["bodyDigest"] = vector["bodyDigest"]
+      let claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+        response, initiation: initiation, expectedPlacement: nil)
+      #expect(claim.publicKey == initiation.publicKey)
+      response["bodyDigest"] = vector["v2BodyDigest"]
+      #expect(throws: EnrollmentTransportError.terminal) {
+        try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+          response, initiation: initiation, expectedPlacement: nil)
+      }
     }
   }
 
@@ -238,13 +238,16 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
   func claimCount() -> Int { count }
   func createClaim(body: Data) async throws -> EnrollmentHTTPResponse {
     claimBodies.append(body)
-    let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+    let initiation = try PreauthorisedEnrollmentProtocolV2.decodeClaimInitiationV3(body)
+    let request = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 7, count: 32)))
     #expect(request["endpointUpdateVariant"] as? String == BrewMDMAgentBuild.variant.rawValue)
     var created = try PreauthorisedEnrollmentProtocolV2.decodeTransport(vectorMessage("claim-created"))
     var projection = [String: Any]()
     for key in ["authorizationUseId", "claimId", "challengeId", "deviceId", "keyId"] { projection[key] = created[key] }
-    for key in ["endpointUpdateVariant", "proposedDeviceName", "publicKey"] { projection[key] = request[key] }
+    for key in ["endpointUpdateVariant", "proposedDeviceName", "publicKey", "platform", "deviceIdentityCustody"] {
+      projection[key] = request[key]
+    }
     claimedIdentity = [:]
     for key in ["hardwareUuid", "serialNumber"] { claimedIdentity[key] = request[key] as? String }
     if !ignoresIdentity { for (key, value) in claimedIdentity { projection[key] = value } }
@@ -252,12 +255,10 @@ private actor TokenClaimTransport: EnrollmentHTTPTransport {
     bytes.append(0)
     bytes.append(try JSONSerialization.data(withJSONObject: projection, options: [.sortedKeys, .withoutEscapingSlashes]))
     created["bodyDigest"] = digest(bytes)
-    claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
-      created, expectedPublicKey: #require(request["publicKey"] as? String),
-      expectedDeviceName: #require(request["proposedDeviceName"] as? String), expectedPlacement: nil,
-      macIdentity: ignoresIdentity ? nil : EnrollmentMacIdentity(
-        serialNumber: claimedIdentity["serialNumber"], hardwareUUID: claimedIdentity["hardwareUuid"])
-    )
+    if !ignoresIdentity {
+      claim = try EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
+        created, initiation: initiation, expectedPlacement: nil)
+    }
     count += 1
     if let failure = firstFailure {
       firstFailure = nil

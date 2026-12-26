@@ -483,7 +483,7 @@ struct BrewMDMConformanceProbe {
         .regular("diagnostics-levels.json"),
         .regular("policy-trust-state.v2"), .regular(".policy-trust-state.v2.lock"),
         .regular("enrollment-binding.v1"), .regular("enrollment-binding.v2"), .regular("enrollment-binding.v3"),
-        .regular("enrollment-binding.v4"), .regular(".enrollment-binding.v4.lock"),
+        .regular("enrollment-binding.v4"), .regular("enrollment-binding.v5"), .regular(".enrollment-binding.v4.lock"),
         .regular("version-lock-application-receipts.v1"), .regular(".version-lock-application-receipts.v1.lock"),
         .regular("runtime-surface-status.v1"), .regular(".runtime-surface-status.v1.lock"),
         .regular("policy-application-acknowledgements.v1"), .regular(".policy-application-acknowledgements.v1.lock"),

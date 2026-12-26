@@ -127,7 +127,24 @@ public struct DeviceIdentityProofBuilder: Sendable {
         } catch {
             throw DeviceIdentityError.invalidProof
         }
+        return try await commitment(signedBytes, purpose: .deviceEnrollmentCommitmentV1) {
+            try DeviceEnrollmentCommitmentProtocolV1.verifySignature(publicKey: $0, signature: $1, envelope: envelope)
+        }
+    }
 
+    /// Signs a custody-bound commitment and verifies the returned signature locally.
+    public func makeProof(envelope: DeviceEnrollmentCommitmentSignedEnvelopeV2) async throws -> DeviceIdentityProof {
+        guard let bytes = try? DeviceEnrollmentCommitmentProtocolV2.buildSignedBytes(envelope) else {
+            throw DeviceIdentityError.invalidProof
+        }
+        return try await commitment(bytes, purpose: .deviceEnrollmentCommitmentV2) {
+            try DeviceEnrollmentCommitmentProtocolV2.verifySignature(publicKey: $0, signature: $1, envelope: envelope)
+        }
+    }
+
+    private func commitment(
+        _ signedBytes: Data, purpose: DeviceIdentitySigningPurpose, verify: (String, String) throws -> Bool
+    ) async throws -> DeviceIdentityProof {
         let publicKey: String
         do {
             let bytes = try await signingKey.publicKeyX963()
@@ -141,7 +158,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
         do {
             rawSignature = try await signingKey.sign(
                 signedBytes,
-                purpose: .deviceEnrollmentCommitmentV1
+                purpose: purpose
             )
         } catch {
             throw DeviceIdentityError.signingFailed
@@ -151,11 +168,7 @@ public struct DeviceIdentityProofBuilder: Sendable {
             signature = try DeviceAuthenticationProtocolV2.normalizeP1363Signature(
                 DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(rawSignature)
             )
-            guard try DeviceEnrollmentCommitmentProtocolV1.verifySignature(
-                publicKey: publicKey,
-                signature: signature,
-                envelope: envelope
-            ) else {
+            guard try verify(publicKey, signature) else {
                 throw DeviceIdentityError.invalidSignature
             }
         } catch {

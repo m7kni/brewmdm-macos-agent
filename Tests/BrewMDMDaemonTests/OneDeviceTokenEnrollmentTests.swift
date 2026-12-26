@@ -67,6 +67,44 @@ struct OneDeviceTokenEnrollmentTests {
         #expect(try Data(contentsOf: mac.bindingFile) == record)
     }
 
+    @Test("a matching replay without a credential still binds the device and starts a session")
+    func acceptsMatchingReplay() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport(replay: true)
+        let custodian = mac.custodian(transport, sleep: { _ in })
+        try await custodian.establishSession()
+        #expect(await transport.steps == ["claim", "proof", "challenge", "completion", "completion"])
+        #expect(await custodian.hasActiveSession())
+        let stored = try mac.bindingStore.read(verifyingWith: FixedSigningKey().publicBytes)
+        #expect(stored.bindingV5?.claimId == claimID)
+    }
+
+    @Test("a different claim cannot authorise a session, even on completion replay", arguments: [false, true])
+    func refusesAnotherClaim(_ replay: Bool) async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        let transport = ClaimRouteTransport(otherClaim: true, replay: replay)
+        let custodian = mac.custodian(transport, sleep: { _ in }, whenInteractive: { throw CancellationError() })
+        await #expect(throws: CancellationError.self) { try await custodian.establishSession() }
+        let attempts = await transport.steps.filter { $0 == "completion" }
+        #expect(attempts.count == (replay ? 2 : 1))
+        #expect(await !custodian.hasActiveSession())
+        #expect(!FileManager.default.fileExists(atPath: mac.bindingFile.path))
+    }
+
+    @Test("a refused v5 file is not an invitation to enrol again")
+    func corruptBindingStopsEnrolment() async throws {
+        let mac = try EnrollingMac(tokenKeys: tokenSource)
+        try await mac.custodian(ClaimRouteTransport()).establishSession()
+        let record = try Data(contentsOf: mac.bindingFile)
+        for invalid in [record + Data([0]), Data(record.dropLast()), Data(repeating: 0, count: 2049)] {
+            try invalid.write(to: mac.bindingFile)
+            let transport = ClaimRouteTransport()
+            await #expect(throws: (any Error).self) { try await mac.custodian(transport).establishSession() }
+            #expect(await transport.steps.isEmpty)
+            #expect(try Data(contentsOf: mac.bindingFile) == invalid)
+        }
+    }
+
     // Nil is a response that never arrived.
     @Test(
         "a staged token enrols after a first claim answer that is not a refusal",
@@ -547,7 +585,10 @@ private final class EnrollingMac: Sendable {
     var bindingStore: DarwinBrewMDMEnrollmentBindingStore {
         DarwinBrewMDMEnrollmentBindingStore(
             testDirectory: root.appending(path: "home").path,
-            expectedOwnerID: geteuid(), expectedGroupID: getegid()
+            expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            configuration: DarwinBrewMDMEnrollmentConfigurationReader(
+                testPath: configuration.path, expectedOwnerID: geteuid(),
+                expectedGroupID: getegid(), expectedMode: 0o644)
         )
     }
 
@@ -651,12 +692,18 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
     /// How many completion challenges get a 503 before one is issued.
     private var challengeFailures: Int
     private let tokens: [Data]
+    private let otherClaim: Bool
+    private let replay: Bool
+    private var commitment: DeviceEnrollmentCommitmentSignedEnvelopeV2?
     private(set) var claimedTokens = [Data]()
 
     init(
         firstClaimAnswer: (@Sendable () throws -> EnrollmentHTTPResponse)? = nil,
-        proofFailures: Int = 0, challengeFailures: Int = 0, tokens: [Data] = [stagedToken]
+        proofFailures: Int = 0, challengeFailures: Int = 0, tokens: [Data] = [stagedToken],
+        otherClaim: Bool = false, replay: Bool = false
     ) {
+        self.otherClaim = otherClaim
+        self.replay = replay
         self.firstClaimAnswer = firstClaimAnswer
         self.proofFailures = proofFailures
         self.challengeFailures = challengeFailures
@@ -667,7 +714,8 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         steps.append("claim")
         // The server replays the claim it already made, so the answer to a retry has status 200.
         let isReplay = steps.count > 1
-        let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+        _ = try PreauthorisedEnrollmentProtocolV2.decodeClaimInitiationV3(body)
+        let request = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(request["messageType"] as? String == "preauthorized-claim-initiation")
         #expect(request["protocolVersion"] as? Int == 3)
         #expect(request["deviceIdentityCustody"] as? String == "system-keychain-root-helper/v1")
@@ -679,6 +727,7 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
             "authorizationUseId": authorizationUseID, "claimId": claimID, "challengeId": claimID,
             "deviceId": deviceID, "keyId": keyID,
             "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue, "proposedDeviceName": "Build Mac",
+            "platform": "macos", "deviceIdentityCustody": "system-keychain-root-helper/v1",
             "publicKey": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(FixedSigningKey().publicBytes),
         ]
         var projected = Data("brewmdm.pre-authorisation-proof-projection.v1".utf8)
@@ -719,30 +768,49 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
             challengeFailures -= 1
             return EnrollmentHTTPResponse(statusCode: 503, retryAfter: nil, body: Data())
         }
-        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try Self.json([
-            "messageType": "enrollment-commitment-challenge", "protocolVersion": 1,
+        _ = try DeviceEnrollmentCommitmentProtocolV2.decodePlatformPrefixProposal(body)
+        let answer = try Self.json([
+            "messageType": "enrollment-commitment-challenge", "protocolVersion": 2,
+            "deviceIdentityCustody": "system-keychain-root-helper/v1",
             "instanceId": instanceID, "proofKind": "enrollment-commitment",
             "challenge": Self.encoded(5), "challengeId": claimID, "deviceId": deviceID, "keyId": keyID,
             "deviceAuthorityVersion": 1, "expectedPolicyKeyEpoch": 1,
             "platform": "macos", "homebrewPrefix": "/opt/homebrew",
             "method": "POST", "registeredRoute": "/agent/v1/enrollment/complete",
             "issuedAt": unixTime, "expiresAt": unixTime + 300, "bodyDigest": Self.digest(body),
-        ]))
+        ])
+        commitment = try DeviceEnrollmentCommitmentProtocolV2.decodeChallengeTransport(answer)
+        return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: answer)
     }
 
     func completeEnrollment(
         body: Data, claimID _: String, claimSecret _: DeviceClaimSecret, idempotencyKey _: String
     ) async throws -> EnrollmentHTTPResponse {
         steps.append("completion")
-        _ = try DeviceEnrollmentCommitmentProtocolV1.decodeSubmissionTransport(body)
+        let proof = try DeviceEnrollmentCommitmentProtocolV2.decodeSubmissionTransport(body)
+        let signed = try #require(commitment)
+        let signature = try #require(proof["signature"] as? String)
+        #expect(try DeviceEnrollmentCommitmentProtocolV2.verifySignature(
+            publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(FixedSigningKey().publicBytes),
+            signature: signature, envelope: signed))
+        if replay, steps.filter({ $0 == "completion" }).count == 1 {
+            throw EnrollmentHTTPTransportError.transportFailedPostDispatch
+        }
         let receipt: [String: Any] = [
-            "instanceId": instanceID, "claimId": claimID, "deviceId": deviceID, "keyId": keyID,
+            "protocolVersion": 2, "deviceIdentityCustody": "system-keychain-root-helper/v1",
+            "platform": "macos", "homebrewPrefix": "/opt/homebrew",
+            "instanceId": instanceID, "claimId": otherClaim ? keyID : claimID, "deviceId": deviceID, "keyId": keyID,
             "sessionId": "123e4567-e89b-42d3-a456-426614174006",
             "deviceName": "Build Mac", "placement": "engineering/macos",
             "deviceAuthorityVersion": 1, "expectedPolicyKeyEpoch": 1,
-            "enrolledAt": "2026-08-03T10:00:00.000Z", "sessionIdleExpiresAt": "2026-08-03T10:05:00.000Z",
-            "sessionAbsoluteExpiresAt": "2026-08-03T10:15:00.000Z",
+            "enrolledAt": unixTime, "sessionIdleExpiresAt": unixTime + 300,
+            "sessionAbsoluteExpiresAt": unixTime + 900,
         ]
+        if replay {
+            return EnrollmentHTTPResponse(statusCode: 200, retryAfter: nil, body: try Self.json([
+                "credentialState": "not-reissued", "receipt": receipt,
+            ]))
+        }
         let session: [String: Any] = [
             "messageType": "device-session", "protocolVersion": 2, "authorizationScheme": "Bearer",
             "sessionToken": Self.encoded(8), "issuedAt": unixTime,
@@ -789,8 +857,16 @@ private final class FixedSigningKey: DeviceIdentitySigningKey, @unchecked Sendab
 
     var publicBytes: Data { key.publicKey.x963Representation }
     func publicKeyX963() async throws -> Data { publicBytes }
-    func sign(_ data: Data, purpose _: DeviceIdentitySigningPurpose) async throws -> Data {
-        try key.signature(for: data).rawRepresentation
+    func sign(_ data: Data, purpose: DeviceIdentitySigningPurpose) async throws -> Data {
+        let helper = try #require(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: purpose.rawValue))
+        try #require(helper.admits(data, publicKey: publicBytes))
+        if (try? DeviceEnrollmentCommitmentProtocolV2.parseSignedBytes(data)) != nil {
+            #expect(purpose == .deviceEnrollmentCommitmentV2)
+        }
+        if (try? DeviceEnrollmentBindingProtocolV5.parseSignedBytes(data)) != nil {
+            #expect(purpose == .deviceEnrollmentBindingV5)
+        }
+        return try key.signature(for: data).rawRepresentation
     }
 }
 

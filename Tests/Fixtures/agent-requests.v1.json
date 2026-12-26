@@ -28,7 +28,7 @@
       "path": "/agent/v1/enrollment/claims",
       "auth": "none",
       "contentType": "application/json",
-      "body": "{\"endpointUpdateVariant\":\"production\",\"hardwareUuid\":\"60000000-0000-4000-8000-000000000001\",\"messageType\":\"preauthorized-claim-initiation\",\"preAuthorization\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"proposedDeviceName\":\"Test Mac\",\"protocolVersion\":2,\"publicKey\":\"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU\",\"serialNumber\":\"SYNTHETIC01\"}",
+      "body": "{\"deviceIdentityCustody\":\"system-keychain-root-helper/v1\",\"endpointUpdateVariant\":\"production\",\"hardwareUuid\":\"60000000-0000-4000-8000-000000000001\",\"messageType\":\"preauthorized-claim-initiation\",\"platform\":\"macos\",\"preAuthorization\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"proposedDeviceName\":\"Test Mac\",\"protocolVersion\":3,\"publicKey\":\"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU\",\"serialNumber\":\"SYNTHETIC01\"}",
       "success": [200, 201]
     },
     {
@@ -59,7 +59,7 @@
       "path": "/agent/v1/enrollment/challenges",
       "auth": "claim",
       "contentType": "application/json",
-      "body": "{\"homebrewPrefix\":\"/opt/homebrew\",\"platform\":\"macos\"}",
+      "body": "{\"deviceIdentityCustody\":\"system-keychain-root-helper/v1\",\"homebrewPrefix\":\"/opt/homebrew\",\"platform\":\"macos\"}",
       "success": [200]
     },
     {
@@ -69,7 +69,7 @@
       "path": "/agent/v1/enrollment/complete",
       "auth": "claim",
       "contentType": "application/json",
-      "body": "{\"bodyDigest\":\"AR9EppX72SlMro2hZJHsl8Qm2KV023rW1DMA31mDyYc\",\"challenge\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"challengeId\":\"50000000-0000-4000-8000-000000000001\",\"deviceId\":\"30000000-0000-4000-8000-000000000001\",\"keyId\":\"40000000-0000-4000-8000-000000000001\",\"messageType\":\"proof-submission\",\"protocolVersion\":2,\"signature\":\"DzI5E_00AFjK1oMCWGD1p-imlgqX7anIWMOSopPiU8RbCjOamx4qq98VHv8hAEQlBDtudGkl70pbyUpQ5wvsEw\"}",
+      "body": "{\"bodyDigest\":\"kuSR0RB_MxYtJos29odjFv1KBOMhpSLDIVO2V-bpMh0\",\"challenge\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"challengeId\":\"50000000-0000-4000-8000-000000000001\",\"deviceId\":\"30000000-0000-4000-8000-000000000001\",\"keyId\":\"40000000-0000-4000-8000-000000000001\",\"messageType\":\"proof-submission\",\"protocolVersion\":2,\"signature\":\"DzI5E_00AFjK1oMCWGD1p-imlgqX7anIWMOSopPiU8RbCjOamx4qq98VHv8hAEQlBDtudGkl70pbyUpQ5wvsEw\"}",
       "success": [204]
     },
     {
@@ -80,7 +80,7 @@
       "auth": "claim",
       "idempotencyKey": true,
       "contentType": "application/json",
-      "body": "{\"bodyDigest\":\"q8uxBQpT0EYXq4NsnTLuJzGlWEp6sBLfD0yf3xu2VL8\",\"challenge\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"challengeId\":\"50000000-0000-4000-8000-000000000001\",\"deviceAuthorityVersion\":3,\"deviceId\":\"30000000-0000-4000-8000-000000000001\",\"expectedPolicyKeyEpoch\":7,\"homebrewPrefix\":\"/opt/homebrew\",\"keyId\":\"40000000-0000-4000-8000-000000000001\",\"messageType\":\"enrollment-commitment-submission\",\"platform\":\"macos\",\"protocolVersion\":1,\"signature\":\"gLk86BNnFwPKpA093_gB3BqnL-QpFv_5whrEkw2rOENfKX4jnOqjDhYJKOQwGECxXOKnFeMHmWQ61pcCR5SKJA\"}",
+      "body": "{\"bodyDigest\":\"aJRxvVnDavCe_848WWO-uKFjEtbtGM2XuHQg8dtH84U\",\"challenge\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"challengeId\":\"50000000-0000-4000-8000-000000000001\",\"deviceAuthorityVersion\":3,\"deviceId\":\"30000000-0000-4000-8000-000000000001\",\"expectedPolicyKeyEpoch\":7,\"homebrewPrefix\":\"/opt/homebrew\",\"keyId\":\"40000000-0000-4000-8000-000000000001\",\"messageType\":\"enrollment-commitment-submission\",\"platform\":\"macos\",\"deviceIdentityCustody\":\"system-keychain-root-helper/v1\",\"protocolVersion\":2,\"signature\":\"gLk86BNnFwPKpA093_gB3BqnL-QpFv_5whrEkw2rOENfKX4jnOqjDhYJKOQwGECxXOKnFeMHmWQ61pcCR5SKJA\"}",
       "success": [200]
     },
     {
