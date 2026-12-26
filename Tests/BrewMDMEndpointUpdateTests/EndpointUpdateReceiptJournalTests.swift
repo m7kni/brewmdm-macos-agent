@@ -1,6 +1,7 @@
 import BrewMDMProtocol
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import BrewMDMEndpointUpdate
@@ -23,6 +24,83 @@ struct EndpointUpdateReceiptJournalTests {
     try FileManager.default.removeItem(at: fixture.recordURL)
     try store.write(receipt)
     #expect(try store.read() == receipt)
+  }
+
+  enum ReceiptSyncBoundary: CaseIterable, Sendable {
+    case temporaryRecord, publication, clearing, staleTemporaryRemoval
+
+    func matches(_ descriptor: Int32, recordURL: URL) -> Bool {
+      var status = stat()
+      guard fstat(descriptor, &status) == 0 else { return false }
+      let kind = status.st_mode & S_IFMT
+      switch self {
+      case .temporaryRecord:
+        return kind == S_IFREG
+      case .publication:
+        return kind == S_IFDIR && FileManager.default.fileExists(atPath: recordURL.path)
+      case .clearing, .staleTemporaryRemoval:
+        return kind == S_IFDIR && !FileManager.default.fileExists(atPath: recordURL.path)
+      }
+    }
+  }
+
+  @Test("receipt transitions survive interrupted file and directory syncs", arguments: ReceiptSyncBoundary.allCases)
+  func receiptStoreRetriesInterruptedSync(_ boundary: ReceiptSyncBoundary) throws {
+    let fixture = try ReceiptFixture()
+    let state = EndpointUpdateReceiptState.stagePending(manifestID: "00000000-0000-4000-8000-000000000001")
+    let recordURL = fixture.recordURL
+    let calls = Mutex(0)
+    let store = fixture.store(syscalls: .init(fsync: { descriptor in
+      if boundary.matches(descriptor, recordURL: recordURL) {
+        let attempt = calls.withLock { count in
+          count += 1
+          return count
+        }
+        if attempt <= 2 {
+          errno = EINTR
+          return -1
+        }
+      }
+      return Darwin.fsync(descriptor)
+    }))
+
+    if boundary == .clearing {
+      try fixture.store().write(state)
+    } else if boundary == .staleTemporaryRemoval {
+      try fixture.writeTemporaryRecord(Data("crash-left".utf8))
+    }
+    let successor: EndpointUpdateReceiptState? = boundary == .clearing ? nil : state
+    try #require(store.compareAndSet(expected: boundary == .clearing ? state : nil, successor: successor))
+    #expect(try fixture.store().read() == successor)
+    #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
+    #expect(calls.withLock { $0 } == 3)
+  }
+
+  @Test("a permanent file sync error does not publish a replacement receipt")
+  func receiptStoreDoesNotRetryPermanentSyncFailure() throws {
+    let fixture = try ReceiptFixture()
+    let prior = EndpointUpdateReceiptState.stagePending(manifestID: "00000000-0000-4000-8000-000000000001")
+    let successor = EndpointUpdateReceiptState.staged(manifestID: "00000000-0000-4000-8000-000000000001")
+    try fixture.store().write(prior)
+    let calls = Mutex(0)
+    let store = fixture.store(syscalls: .init(fsync: { descriptor in
+      let first = calls.withLock { count in
+        count += 1
+        return count == 1
+      }
+      if first {
+        errno = EIO
+        return -1
+      }
+      return Darwin.fsync(descriptor)
+    }))
+
+    #expect(throws: EndpointUpdateReceiptJournalError.persistence) {
+      try store.compareAndSet(expected: prior, successor: successor)
+    }
+    #expect(try fixture.store().read() == prior)
+    #expect(!FileManager.default.fileExists(atPath: fixture.temporaryURL.path))
+    #expect(calls.withLock { $0 } == 1)
   }
 
   @Test("manifest identifiers use the durable canonical UUID rule")
@@ -504,11 +582,12 @@ private final class ReceiptFixture: @unchecked Sendable {
 
   deinit { try? FileManager.default.removeItem(at: directory) }
 
-  func store() -> DarwinEndpointUpdateReceiptStore {
+  func store(syscalls: EndpointUpdatePOSIXSyscalls = .live) -> DarwinEndpointUpdateReceiptStore {
     DarwinEndpointUpdateReceiptStore(
       testDirectory: directory.path,
       expectedOwnerID: geteuid(),
-      expectedGroupID: getegid()
+      expectedGroupID: getegid(),
+      syscalls: syscalls
     )
   }
 
