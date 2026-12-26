@@ -450,6 +450,85 @@ struct AppObservationConcurrencyTests {
         }
     }
 
+    @Test("a terminal upload cancels its sibling while the next host read is blocked",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func earlyStopWhilePreparingNextReceipt(definitionFiles: Bool) async throws {
+        let scopeCount = 4
+        let prefix = definitionFiles ? "30000000" : "10000000"
+        let failingScope = Self.uuid(prefix: prefix, index: 1)
+        let suspendedScope = Self.uuid(prefix: prefix, index: 2)
+        let (readStarted, signalReadStarted) = AsyncStream<Void>.makeStream()
+        let (uploadStarted, signalUploadStarted) = AsyncStream<Void>.makeStream()
+        let (heldResponse, releaseResponse) = AsyncStream<Void>.makeStream()
+        defer {
+            signalReadStarted.finish()
+            signalUploadStarted.finish()
+            releaseResponse.finish()
+        }
+        let siblingCancelled = DispatchSemaphore(value: 0)
+        let hostReads = Mutex(0)
+        let cancelledDuringRead = Mutex(false)
+        let onRead: @Sendable () -> Void = {
+            let count = hostReads.withLock { reads in
+                reads += 1
+                return reads
+            }
+            if count == 3 {
+                signalReadStarted.yield()
+                // The timeout lets the broken scheduler finish instead of hanging the red proof.
+                let cancelled = siblingCancelled.wait(timeout: .now() + .seconds(5)) == .success
+                cancelledDuringRead.withLock { $0 = cancelled }
+            }
+        }
+        let transport = DelayedAppReportingTransport(
+            uploadDelay: .zero,
+            scopePages: [Self.jsonResponse(Self.pendingScopePageData(count: scopeCount))],
+            definitionPages: Self.definitionScopePages(count: scopeCount).map(Self.jsonResponse),
+            statusByScopeID: [failingScope: definitionFiles ? 503 : 404],
+            beforeUploadResponse: { scopeID in
+                if scopeID == failingScope {
+                    var upload = uploadStarted.makeAsyncIterator()
+                    var read = readStarted.makeAsyncIterator()
+                    _ = await upload.next()
+                    _ = await read.next()
+                } else if scopeID == suspendedScope {
+                    try await withTaskCancellationHandler {
+                        signalUploadStarted.yield()
+                        var response = heldResponse.makeAsyncIterator()
+                        _ = await response.next()
+                        try Task.checkCancellation()
+                    } onCancel: {
+                        siblingCancelled.signal()
+                    }
+                }
+            }
+        )
+        let client = AppObservationReportClient(
+            currentGeneration: { Self.generation(version: 1) },
+            sessionAcquirer: ConcurrencySessionAcquirer(credentials: [try Self.makeCredential(seed: 11)]),
+            transport: transport,
+            pendingAppObserver: ConcurrencyPendingObserver(onRead: onRead),
+            definitionFileReader: ConcurrencyDefinitionFileReader { paths in
+                onRead()
+                let digest = String(repeating: "a", count: 64)
+                return paths.map { ObservedDefinitionFile(path: $0, size: 3, sha256: digest) }
+            },
+            now: { Self.sampledAt }
+        )
+
+        if definitionFiles {
+            let summary = try await client.reportDefinitionFilesOnce()
+            #expect(summary.disposition == .unavailable)
+        } else {
+            let summary = try await client.reportOnce()
+            #expect(summary.disposition == .routeUnavailable)
+            #expect(await client.retainedScopeIdentifiers().isEmpty)
+        }
+        #expect(cancelledDuringRead.withLock { $0 }, "in-flight receipt was not cancelled during the blocked host read")
+        #expect(hostReads.withLock { $0 } == 3, "another host read started after the terminal response")
+        #expect(await transport.snapshot().totalUploads == 2)
+    }
+
     private static func pendingScopePageData(count: Int) -> Data {
         let scopes = (1 ... count).map { index in
             """
@@ -545,8 +624,11 @@ private actor ConcurrencySessionAcquirer: DeviceSessionAcquiring {
 }
 
 private struct ConcurrencyPendingObserver: PendingAppRunningStateObserving {
+    var onRead: @Sendable () -> Void = {}
+
     func observeRunningState(bundleIdentifier _: String, sampledAt: UInt64) -> PendingAppEvidenceV1 {
-        PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
+        onRead()
+        return PendingAppEvidenceV1(result: .observed, observedAt: sampledAt, runningState: .running)
     }
 }
 
@@ -587,6 +669,7 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
     private let statusByScopeID: [String: Int]
     private var statusSequenceByScopeID: [String: [Int]]
     private let onUploadStarted: (@Sendable () -> Void)?
+    private let beforeUploadResponse: (@Sendable (String) async throws -> Void)?
     private var inFlight = 0
     private var peakInFlight = 0
     private var totalUploads = 0
@@ -601,7 +684,8 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
         definitionPages: [AgentHTTPResponse] = [],
         statusByScopeID: [String: Int] = [:],
         statusSequenceByScopeID: [String: [Int]] = [:],
-        onUploadStarted: (@Sendable () -> Void)? = nil
+        onUploadStarted: (@Sendable () -> Void)? = nil,
+        beforeUploadResponse: (@Sendable (String) async throws -> Void)? = nil
     ) {
         self.uploadDelay = uploadDelay
         self.scopePages = scopePages
@@ -609,6 +693,7 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
         self.statusByScopeID = statusByScopeID
         self.statusSequenceByScopeID = statusSequenceByScopeID
         self.onUploadStarted = onUploadStarted
+        self.beforeUploadResponse = beforeUploadResponse
     }
 
     func snapshot() -> Snapshot {
@@ -682,6 +767,7 @@ private actor DelayedAppReportingTransport: AgentHTTPTransport {
         onUploadStarted?()
         let scopeID = ((try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["scopeId"] as? String) ?? ""
         bodiesByScope[scopeID, default: []].append(body)
+        try await beforeUploadResponse?(scopeID)
         if uploadDelay > .zero {
             try await Task.sleep(for: uploadDelay)
         }
