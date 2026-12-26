@@ -368,10 +368,17 @@ struct AgentRequestSender: Sendable {
         "claim-challenge": {
             _ = try await $0.enrolment.claimChallenge(body: $1.data, claimID: identifier, claimSecret: $0.claim)
         },
+        "claim-challenge-v1": {
+            _ = try await $0.enrolment.claimChallenge(body: $1.data, claimID: identifier, claimSecret: $0.claim)
+        },
         "claim-proof": {
             _ = try await $0.enrolment.provePreapproval(body: $1.data, claimID: identifier, claimSecret: $0.claim)
         },
         "claim-complete": {
+            _ = try await $0.enrolment.completeEnrollment(
+                body: $1.data, claimID: identifier, claimSecret: $0.claim, idempotencyKey: identifier)
+        },
+        "claim-complete-v1": {
             _ = try await $0.enrolment.completeEnrollment(
                 body: $1.data, claimID: identifier, claimSecret: $0.claim, idempotencyKey: identifier)
         },

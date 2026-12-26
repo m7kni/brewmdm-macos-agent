@@ -1470,18 +1470,28 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         guard result.platformPrefix == (try EnrollmentPlatformPrefixBinding.currentMacOSAuthority()) else {
             throw BrewMDMEnrollmentCustodyError.bindingConflict
         }
-        let binding = try BrewMDMEnrollmentBinding(
-            origin: configuration.origin.url.absoluteString,
-            instanceID: result.receipt.instanceId,
-            deviceID: result.receipt.deviceId,
-            keyID: result.receipt.keyId,
-            keyFingerprint: fingerprint,
-            deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
-            expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
-            platform: result.platformPrefix.platform,
-            homebrewPrefix: result.platformPrefix.homebrewPrefix,
-            approvalProvenance: result.approvalProvenance
-        )
+        let binding: BrewMDMEnrollmentBinding
+        if let value = result.bindingV5 {
+            binding = try BrewMDMEnrollmentBinding(value)
+            guard binding.origin == configuration.origin.url.absoluteString, binding.keyFingerprint == fingerprint,
+                  binding.approvalProvenance == result.approvalProvenance else {
+                throw BrewMDMEnrollmentCustodyError.bindingConflict
+            }
+        } else {
+            // Unversioned receipts (including reader pairing) retain their original binding format.
+            binding = try BrewMDMEnrollmentBinding(
+                origin: configuration.origin.url.absoluteString,
+                instanceID: result.receipt.instanceId,
+                deviceID: result.receipt.deviceId,
+                keyID: result.receipt.keyId,
+                keyFingerprint: fingerprint,
+                deviceAuthorityVersion: result.receipt.deviceAuthorityVersion,
+                expectedPolicyKeyEpoch: result.receipt.expectedPolicyKeyEpoch,
+                platform: result.platformPrefix.platform,
+                homebrewPrefix: result.platformPrefix.homebrewPrefix,
+                approvalProvenance: result.approvalProvenance
+            )
+        }
         try await persistBinding(binding, signingKey: signingKey)
         if let session = result.sessionCredential {
             rememberSession(session, binding: binding)
@@ -1510,7 +1520,7 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
             do {
                 let signature = try await signingKey.sign(
                     bindingStore.signingMessage(for: binding),
-                    purpose: .deviceEnrollmentCommitmentV1
+                    purpose: binding.bindingV5 == nil ? .deviceEnrollmentCommitmentV1 : .deviceEnrollmentBindingV5
                 )
                 try bindingStore.persist(
                     binding,

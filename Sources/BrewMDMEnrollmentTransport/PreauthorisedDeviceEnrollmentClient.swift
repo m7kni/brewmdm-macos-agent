@@ -37,7 +37,8 @@ enum PreauthorisedDeviceEnrollmentClient {
     capability: Data, publicKey: String, proposal: EnrollmentClaimProposal
   ) async throws -> EnrollmentTrustedClaim {
     var initiation: [String: Any] = [
-      "messageType": "preauthorized-claim-initiation", "protocolVersion": 2,
+      "messageType": "preauthorized-claim-initiation", "protocolVersion": PreauthorisedClaimInitiationV3.protocolVersion,
+      "platform": "macos", "deviceIdentityCustody": DeviceIdentityKeyBacking.systemKeychainRootHelper.rawValue,
       "endpointUpdateVariant": BrewMDMAgentBuild.variant.rawValue,
       "proposedDeviceName": proposal.deviceName, "publicKey": publicKey,
       "preAuthorization": DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(capability),
@@ -45,7 +46,7 @@ enum PreauthorisedDeviceEnrollmentClient {
     for (name, value) in proposal.macIdentity?.claimMembers ?? [:] { initiation[name] = value }
     let body = try JSONSerialization.data(
       withJSONObject: initiation, options: [.sortedKeys, .withoutEscapingSlashes])
-    _ = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
+    let held = try PreauthorisedEnrollmentProtocolV2.decodeClaimInitiationV3(body)
     let response = try await transport.createClaim(body: body)
     if response.statusCode == 403,
       let refusal = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body),
@@ -58,9 +59,7 @@ enum PreauthorisedDeviceEnrollmentClient {
     guard [200, 201].contains(response.statusCode),
       let value = try? PreauthorisedEnrollmentProtocolV2.decodeTransport(response.body),
       let claim = try? EnrollmentApplicationModels.decodePreauthorisedCreatedClaim(
-        value, expectedPublicKey: publicKey,
-        expectedDeviceName: proposal.deviceName, expectedPlacement: proposal.placement,
-        macIdentity: proposal.macIdentity, replayed: response.statusCode == 200
+        value, initiation: held, expectedPlacement: proposal.placement
       ),
       (try? DeviceAuthenticationProtocolV2.isFresh(
         claim.preapprovalEnvelope, serverUnixSeconds: unixSeconds())) == true,

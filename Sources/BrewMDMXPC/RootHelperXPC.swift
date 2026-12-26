@@ -278,12 +278,54 @@ package enum BrewMDMPreauthorisedCustodyLayout {
     ]
 }
 
-public enum BrewMDMRootHelperDeviceIdentitySigningPurpose: String, Codable, Equatable, Sendable {
+public enum BrewMDMRootHelperDeviceIdentitySigningPurpose: String, CaseIterable, Codable, Equatable, Sendable {
     case deviceAuthenticationV2 = "device-authentication-v2"
     case deviceLifecycleV1 = "device-lifecycle-v1"
     case deviceEnrollmentCommitmentV1 = "device-enrollment-commitment-v1"
+    case deviceEnrollmentCommitmentV2 = "device-enrollment-commitment-v2"
+    case deviceEnrollmentBindingV5 = "device-enrollment-binding-v5"
     case endpointLogBatchV1 = "endpoint-log-batch-v1"
     case versionLockApplicationReceiptV1 = "version-lock-application-receipt-v1"
+
+    private static let legacyBindingV4Prefix =
+        Data("brewmdm/enrollment-binding/v4".utf8) + Data([0, 0x42, 0x4d, 0x42, 0x04])
+
+    /// The helper signs only well-formed messages for the exact requested purpose and, where the
+    /// protocol carries them, its own custody and device key.
+    package func admits(_ message: Data, publicKey: Data) -> Bool {
+        let encodedPublicKey = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKey)
+        guard (try? DeviceAuthenticationProtocolV2.validateP256PublicKey(encodedPublicKey)) != nil else {
+            return false
+        }
+        let custody = BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier
+        switch self {
+        case .deviceAuthenticationV2, .endpointLogBatchV1, .versionLockApplicationReceiptV1:
+            return (try? LinuxSignerProtocolV1.requireAdmissible(
+                purpose: rawValue, signedBytes: message, publicKey: encodedPublicKey
+            )) != nil
+        case .deviceEnrollmentBindingV5:
+            guard (try? LinuxSignerProtocolV1.requireAdmissible(
+                purpose: rawValue, signedBytes: message, publicKey: encodedPublicKey
+            )) != nil,
+            let binding = try? DeviceEnrollmentBindingProtocolV5.parseSignedBytes(message) else {
+                return false
+            }
+            return binding.deviceIdentityCustody == custody
+        case .deviceEnrollmentCommitmentV2:
+            guard (try? LinuxSignerProtocolV1.requireAdmissible(
+                purpose: rawValue, signedBytes: message, publicKey: encodedPublicKey
+            )) != nil,
+            let commitment = try? DeviceEnrollmentCommitmentProtocolV2.parseSignedBytes(message) else {
+                return false
+            }
+            return commitment.deviceIdentityCustody == custody
+        case .deviceLifecycleV1:
+            return (try? DeviceLifecycleProtocolV1.parseSignedBytes(message)) != nil
+        case .deviceEnrollmentCommitmentV1:
+            return (try? DeviceEnrollmentCommitmentProtocolV1.parseSignedBytes(message)) != nil
+                || message.starts(with: Self.legacyBindingV4Prefix)
+        }
+    }
 }
 
 public enum BrewMDMRootHelperDeviceIdentityOutcome: String, Codable, Equatable, Sendable {

@@ -23,7 +23,9 @@ enum AgentRequestEnrolment {
         "claim-preauthorised": { sender, _ in try await enrol(sender) },
         "claim-proof": { sender, _ in try await enrol(sender) },
         "claim-challenge": { sender, _ in try await enrol(sender) },
+        "claim-challenge-v1": { sender, _ in try await enrolInteractive(sender) },
         "claim-complete": { sender, _ in try await enrol(sender) },
+        "claim-complete-v1": { sender, _ in try await enrolInteractive(sender) },
         "session-challenge": { sender, _ in try await acquireSession(sender) },
         "session": { sender, _ in try await acquireSession(sender) },
     ]
@@ -48,17 +50,11 @@ enum AgentRequestEnrolment {
 
     /// Claims with a token, proves the key and completes.
     private static func enrol(_ sender: AgentRequestSender) async throws {
-        AgentRequestStub.answer("/agent/v1/enrollment/claims", status: 201) { _ in
-            let digest = try EnrollmentApplicationModels.preauthorisedProofDigest(
-                coordinates: [
-                    "authorizationUseId": challenge, "claimId": claim, "challengeId": challenge,
-                    "deviceId": device, "keyId": key,
-                ],
-                endpointUpdateVariant: BrewMDMAgentBuild.variant.endpointUpdateVariant.rawValue,
-                proposedDeviceName: "Test Mac",
-                publicKey: AgentRequestKey.publicKey,
-                macIdentity: EnrollmentMacIdentity(
-                    serialNumber: "SYNTHETIC01", hardwareUUID: "60000000-0000-4000-8000-000000000001"))
+        AgentRequestStub.answer("/agent/v1/enrollment/claims", status: 201) { request in
+            let digest = try PreauthorisedEnrollmentProtocolV2.claimProofDigestV3(
+                PreauthorisedEnrollmentProtocolV2.decodeClaimInitiationV3(request.body),
+                coordinates: .init(authorizationUseId: challenge, claimId: claim, challengeId: challenge,
+                                   deviceId: device, keyId: key))
             return [
                 "messageType": "preauthorized-claim-created", "protocolVersion": 2, "instanceId": instance,
                 "claimId": claim, "authorizationUseId": challenge, "claimSecret": AgentRequestSender.digest(2),
@@ -72,7 +68,8 @@ enum AgentRequestEnrolment {
         AgentRequestStub.answer("/agent/v1/enrollment/complete") { _ in nil }
         AgentRequestStub.answer("/agent/v1/enrollment/challenges") { request in
             [
-                "messageType": "enrollment-commitment-challenge", "protocolVersion": 1, "instanceId": instance,
+                "messageType": "enrollment-commitment-challenge", "protocolVersion": 2, "instanceId": instance,
+                "deviceIdentityCustody": "system-keychain-root-helper/v1",
                 "proofKind": "enrollment-commitment", "challenge": AgentRequestSender.digest(3),
                 "challengeId": challenge, "deviceId": device, "keyId": key, "deviceAuthorityVersion": 3,
                 "expectedPolicyKeyEpoch": 7, "platform": "macos", "homebrewPrefix": "/opt/homebrew",
@@ -82,6 +79,37 @@ enum AgentRequestEnrolment {
         }
         let pending = try await client(sender).beginManaged(
             token: Data(repeating: 0, count: 32), proposedDeviceName: "Test Mac", proposedPlacement: nil)
+        try await pending.provePreapproval()
+        _ = try await pending.complete()
+    }
+
+    /// Claims interactively, proves the key and completes with the v1 commitment shape.
+    private static func enrolInteractive(_ sender: AgentRequestSender) async throws {
+        AgentRequestStub.answer("/agent/v1/enrollment/claims", status: 201) { request in
+            [
+                "messageType": "interactive-claim-created", "protocolVersion": 2, "instanceId": instance,
+                "claimId": claim, "claimSecret": AgentRequestSender.digest(2), "locatorCode": "01HJKMNP",
+                "verificationUri": "\(AgentRequestSender.origin)/activate-device?code=01HJKMNP",
+                "expiresAt": time + 300, "proofKind": "enrollment-key-possession",
+                "challenge": AgentRequestSender.digest(3), "challengeId": challenge, "deviceId": device,
+                "keyId": key, "method": "POST", "registeredRoute": "/agent/v1/enrollment/complete",
+                "issuedAt": time, "challengeExpiresAt": time + 300,
+                "bodyDigest": AgentRequestSender.digest(of: request.body),
+            ]
+        }
+        AgentRequestStub.answer("/agent/v1/enrollment/reader-selection") { _ in nil }
+        AgentRequestStub.answer("/agent/v1/enrollment/complete") { _ in nil }
+        AgentRequestStub.answer("/agent/v1/enrollment/challenges") { request in
+            [
+                "messageType": "enrollment-commitment-challenge", "protocolVersion": 1, "instanceId": instance,
+                "proofKind": "enrollment-commitment", "challenge": AgentRequestSender.digest(3),
+                "challengeId": challenge, "deviceId": device, "keyId": key, "deviceAuthorityVersion": 3,
+                "expectedPolicyKeyEpoch": 7, "platform": "macos", "homebrewPrefix": "/opt/homebrew",
+                "method": "POST", "registeredRoute": "/agent/v1/enrollment/complete",
+                "issuedAt": time, "expiresAt": time + 300, "bodyDigest": AgentRequestSender.digest(of: request.body),
+            ]
+        }
+        let pending = try await client(sender).begin(proposedDeviceName: "Test Mac", proposedPlacement: nil)
         try await pending.provePreapproval()
         _ = try await pending.complete()
     }

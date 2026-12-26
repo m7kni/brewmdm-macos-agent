@@ -212,6 +212,14 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
                 == "device-enrollment-commitment-v1"
         )
         #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV2.rawValue
+                == "device-enrollment-commitment-v2"
+        )
+        #expect(
+            BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentBindingV5.rawValue
+                == "device-enrollment-binding-v5"
+        )
+        #expect(
             BrewMDMRootHelperDeviceIdentitySigningPurpose.endpointLogBatchV1.rawValue
                 == "endpoint-log-batch-v1"
         )
@@ -221,6 +229,137 @@ struct BrewMDMRootHelperDeviceIdentityXPCTests {
         )
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "status") == nil)
         #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose(rawValue: "arbitrary") == nil)
+    }
+
+    @Test("commitment v2 admission rejects foreign custody, v1 bytes, invalid keys, and malformed bytes")
+    func commitmentV2AdmitsOnlyOwnCustodyAndValidFormat() throws {
+        let key = P256.Signing.PrivateKey().publicKey.x963Representation
+        let macCommitment = try SigningAdmissionFixtures.commitmentV2(
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+        let linuxCommitment = try SigningAdmissionFixtures.commitmentV2(
+            platform: "linux",
+            custody: "root-key-file-root-signer/v1",
+            prefix: "/home/linuxbrew/.linuxbrew"
+        )
+        let v1Commitment = try SigningAdmissionFixtures.commitmentV1()
+        let bindingV5 = try SigningAdmissionFixtures.bindingV5(
+            publicKey: key,
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+
+        let purpose = BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV2
+        #expect(purpose.admits(macCommitment, publicKey: key))
+        #expect(!purpose.admits(linuxCommitment, publicKey: key))
+        #expect(!purpose.admits(macCommitment, publicKey: Data()))
+        #expect(!purpose.admits(macCommitment, publicKey: Data(repeating: 0x04, count: 32)))
+        #expect(!purpose.admits(v1Commitment, publicKey: key))
+        #expect(!purpose.admits(bindingV5, publicKey: key))
+        #expect(!purpose.admits(Data(), publicKey: key))
+        #expect(!purpose.admits(Data("malformed".utf8), publicKey: key))
+        #expect(!purpose.admits(macCommitment + Data([0]), publicKey: key))
+        #expect(!purpose.admits(Data(macCommitment.dropLast()), publicKey: key))
+    }
+
+    @Test("binding v5 admission rejects foreign custody, wrong key fingerprint, and malformed bytes")
+    func bindingV5AdmitsOnlyOwnCustodyAndKeyFingerprint() throws {
+        let key = P256.Signing.PrivateKey().publicKey.x963Representation
+        let otherKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        let macBinding = try SigningAdmissionFixtures.bindingV5(
+            publicKey: key,
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+        let linuxBinding = try SigningAdmissionFixtures.bindingV5(
+            publicKey: key,
+            platform: "linux",
+            custody: "root-key-file-root-signer/v1",
+            prefix: "/home/linuxbrew/.linuxbrew"
+        )
+        let macCommitment = try SigningAdmissionFixtures.commitmentV2(
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+
+        let purpose = BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentBindingV5
+        #expect(purpose.admits(macBinding, publicKey: key))
+        #expect(!purpose.admits(macBinding, publicKey: otherKey))
+        #expect(!purpose.admits(linuxBinding, publicKey: key))
+        #expect(!purpose.admits(macCommitment, publicKey: key))
+        #expect(!purpose.admits(Data(), publicKey: key))
+        #expect(!purpose.admits(macBinding + Data([0]), publicKey: key))
+        #expect(!purpose.admits(Data(macBinding.dropLast()), publicKey: key))
+    }
+
+    @Test("no other signing purpose admits commitment v2 or binding v5 payloads")
+    func crossPurposeSigningIsRefused() throws {
+        let key = P256.Signing.PrivateKey().publicKey.x963Representation
+        let otherKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        let macCommitment = try SigningAdmissionFixtures.commitmentV2(
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+        let linuxCommitment = try SigningAdmissionFixtures.commitmentV2(
+            platform: "linux",
+            custody: "root-key-file-root-signer/v1",
+            prefix: "/home/linuxbrew/.linuxbrew"
+        )
+        let macBinding = try SigningAdmissionFixtures.bindingV5(
+            publicKey: key,
+            platform: "macos",
+            custody: BrewMDMRootHelperDeviceIdentityContract.custodyIdentifier,
+            prefix: "/opt/homebrew"
+        )
+        let linuxBinding = try SigningAdmissionFixtures.bindingV5(
+            publicKey: key,
+            platform: "linux",
+            custody: "root-key-file-root-signer/v1",
+            prefix: "/home/linuxbrew/.linuxbrew"
+        )
+
+        for purpose in BrewMDMRootHelperDeviceIdentitySigningPurpose.allCases {
+            if purpose != .deviceEnrollmentCommitmentV2 {
+                #expect(!purpose.admits(macCommitment, publicKey: key), "\(purpose.rawValue)")
+                #expect(!purpose.admits(linuxCommitment, publicKey: key), "\(purpose.rawValue)")
+            }
+            if purpose != .deviceEnrollmentBindingV5 {
+                #expect(!purpose.admits(macBinding, publicKey: key), "\(purpose.rawValue)")
+                #expect(!purpose.admits(macBinding, publicKey: otherKey), "\(purpose.rawValue)")
+                #expect(!purpose.admits(linuxBinding, publicKey: key), "\(purpose.rawValue)")
+            }
+        }
+
+        // Controls: every other purpose still admits its own exact protocol framing.
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceAuthenticationV2.admits(
+            try SigningAdmissionFixtures.authenticationV2(), publicKey: key
+        ))
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceLifecycleV1.admits(
+            try SigningAdmissionFixtures.lifecycleV1(publicKey: key), publicKey: key
+        ))
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.admits(
+            try SigningAdmissionFixtures.commitmentV1(), publicKey: key
+        ))
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV1.admits(
+            Data("brewmdm/enrollment-binding/v4".utf8) + Data([0, 0x42, 0x4d, 0x42, 0x04]),
+            publicKey: key
+        ))
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.endpointLogBatchV1.admits(
+            SigningAdmissionFixtures.endpointLogBatchV1(), publicKey: key
+        ))
+        let receipt = try SigningAdmissionFixtures.versionLockReceiptV1(publicKey: key)
+        #expect(BrewMDMRootHelperDeviceIdentitySigningPurpose.versionLockApplicationReceiptV1.admits(
+            receipt, publicKey: key
+        ))
+        #expect(!BrewMDMRootHelperDeviceIdentitySigningPurpose.versionLockApplicationReceiptV1.admits(
+            receipt, publicKey: otherKey
+        ))
     }
 
     @Test("device identity reports only terminal custody outcomes")
@@ -419,4 +558,112 @@ private actor IdentityRequestOutcome {
     func recordCancellation() { cancelled = true }
     func recordInstallation(_: Int) { installations += 1 }
     func recordUnexpectedError() { unexpectedErrors += 1 }
+}
+
+private enum SigningAdmissionFixtures {
+    private static let instanceID = "00112233-4455-6677-8899-aabbccddeeff"
+    private static let claimID = "44556677-8899-aabb-ccdd-eeff00112233"
+    private static let deviceID = "22334455-6677-8899-aabb-ccddeeff0011"
+    private static let keyID = "33445566-7788-99aa-bbcc-ddeeff001122"
+    private static let challengeID = "11223344-5566-7788-99aa-bbccddeeff00"
+    private static let operationID = "55667788-99aa-bbcc-ddee-ff0011223344"
+    private static let receiptID = "66778899-aabb-ccdd-eeff-001122334455"
+    private static let challenge = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x11, count: 32))
+    private static let digest = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x22, count: 32))
+
+    static func commitmentV1() throws -> Data {
+        try DeviceEnrollmentCommitmentProtocolV1.buildSignedBytes(
+            DeviceEnrollmentCommitmentSignedEnvelopeV1(
+                instanceId: instanceID, challenge: challenge, challengeId: challengeID,
+                deviceId: deviceID, keyId: keyID, deviceAuthorityVersion: 7,
+                expectedPolicyKeyEpoch: 3, platform: "macos", homebrewPrefix: "/opt/homebrew",
+                issuedAt: 1_785_888_000, expiresAt: 1_785_888_300, bodyDigest: digest
+            )
+        )
+    }
+
+    static func commitmentV2(platform: String, custody: String, prefix: String) throws -> Data {
+        var fields = DeviceEnrollmentCommitmentSignedEnvelopeV1(
+            instanceId: instanceID, challenge: challenge, challengeId: challengeID,
+            deviceId: deviceID, keyId: keyID, deviceAuthorityVersion: 7,
+            expectedPolicyKeyEpoch: 3, platform: platform, homebrewPrefix: prefix,
+            issuedAt: 1_785_888_000, expiresAt: 1_785_888_300, bodyDigest: digest
+        )
+        fields.protocolVersion = DeviceEnrollmentCommitmentV2Limits.protocolVersion
+        return try DeviceEnrollmentCommitmentProtocolV2.buildSignedBytes(
+            DeviceEnrollmentCommitmentSignedEnvelopeV2(signedFields: fields, deviceIdentityCustody: custody)
+        )
+    }
+
+    static func bindingV5(publicKey: Data, platform: String, custody: String, prefix: String) throws -> Data {
+        let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
+        let json = """
+        {"protocolVersion":5,"origin":"https://mdm.example.test","instanceId":"\(instanceID)",\
+        "claimId":"\(claimID)","deviceId":"\(deviceID)","keyId":"\(keyID)",\
+        "deviceKeyFingerprint":"\(fingerprint)","deviceAuthorityVersion":7,\
+        "expectedPolicyKeyEpoch":3,"platform":"\(platform)","deviceIdentityCustody":"\(custody)",\
+        "homebrewPrefix":"\(prefix)","approvalSource":"preauthorized"}
+        """
+        let binding = try JSONDecoder().decode(DeviceEnrollmentBindingV5.self, from: Data(json.utf8))
+        return try DeviceEnrollmentBindingProtocolV5.buildSignedBytes(binding)
+    }
+
+    static func authenticationV2() throws -> Data {
+        try DeviceAuthenticationProtocolV2.buildSignedBytes(
+            DeviceAuthenticationSignedEnvelopeV2(
+                instanceId: instanceID, proofKind: .deviceSession, challenge: challenge,
+                challengeId: challengeID, deviceId: deviceID, keyId: keyID, method: "POST",
+                registeredRoute: "/agent/v1/authentication/session",
+                issuedAt: 1_785_888_000, expiresAt: 1_785_888_300, bodyDigest: digest
+            )
+        )
+    }
+
+    static func lifecycleV1(publicKey: Data) throws -> Data {
+        let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
+        return try DeviceLifecycleProtocolV1.buildSignedBytes(
+            DeviceLifecycleSignedEnvelopeV1(
+                proofKind: .deviceKeyRotationAuthorize, challenge: challenge,
+                challengeId: challengeID, operationId: operationID, deviceId: deviceID,
+                currentKeyId: keyID, newKeyId: claimID, expectedAuthorityVersion: 1,
+                expectedGeneration: 1, proposedKeyFingerprint: fingerprint, method: "POST",
+                registeredRoute: "/agent/v1/device-key-rotation/complete",
+                issuedAt: 1_785_888_000, expiresAt: 1_785_888_300, bodyDigest: digest
+            )
+        )
+    }
+
+    static func endpointLogBatchV1() -> Data {
+        let frames: [Data] = [
+            Data(EndpointLogStreamV1Constants.batchSchemaId.utf8),
+            Data(repeating: 0x01, count: 16),
+            Data([0, 0, 0, 0, 0, 0, 0, 1]),
+            Data([0, 0, 0, 0, 0, 0, 0, 1]),
+            Data([0, 0, 0, 0, 0, 0, 0, 1]),
+            Data(repeating: 0x22, count: 32),
+            Data(repeating: 0x33, count: 32),
+        ]
+        var output = Data()
+        for frame in frames {
+            var length = UInt16(frame.count).bigEndian
+            withUnsafeBytes(of: &length) { output.append(contentsOf: $0) }
+            output.append(frame)
+        }
+        return output
+    }
+
+    static func versionLockReceiptV1(publicKey: Data) throws -> Data {
+        let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
+        let signature = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 1, count: 64))
+        return try VersionLockProtocolV1.buildReceiptSignedBytes(
+            VersionLockApplicationReceiptV1(
+                instanceId: instanceID, deviceId: deviceID, deviceKeyId: keyID,
+                deviceKeyFingerprint: fingerprint, deviceAuthorityVersion: 7,
+                receiptId: receiptID, effectiveRevision: 12,
+                manifestDigest: String(repeating: "a", count: 64),
+                outcome: .applied, reason: nil, occurredAt: "2026-08-12T10:15:30.123Z",
+                signature: .init(value: signature)
+            )
+        )
+    }
 }

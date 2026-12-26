@@ -1,3 +1,4 @@
+import BrewMDMDeviceIdentity
 import BrewMDMEnrollmentTransport
 import BrewMDMMacOSProcess
 import BrewMDMPolicy
@@ -18,6 +19,29 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
     package let platform: String
     package let homebrewPrefix: String
     package let approvalProvenance: EnrollmentApprovalProvenance
+    private(set) var bindingV5: DeviceEnrollmentBindingV5?
+
+    init(_ value: DeviceEnrollmentBindingV5) throws {
+        guard let source = DeviceEnrollmentApprovalSourceV5(rawValue: value.approvalSource),
+              source.rawValue.utf8.elementsEqual(value.approvalSource.utf8)
+        else {
+            throw BrewMDMEnrollmentBindingError.invalid
+        }
+        let approvalProvenance: EnrollmentApprovalProvenance
+        switch source {
+        case .interactive: approvalProvenance = .interactive
+        case .preauthorized: approvalProvenance = .organisationalAuthorisation
+        }
+        try self.init(
+            origin: value.origin, instanceID: value.instanceId, deviceID: value.deviceId, keyID: value.keyId,
+            keyFingerprint: DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
+                value.deviceKeyFingerprint, expectedByteCount: DeviceAuthenticationV2Limits.digestBytes),
+            deviceAuthorityVersion: value.deviceAuthorityVersion, expectedPolicyKeyEpoch: value.expectedPolicyKeyEpoch,
+            platform: value.platform, homebrewPrefix: value.homebrewPrefix,
+            approvalProvenance: approvalProvenance
+        )
+        bindingV5 = value
+    }
 
     // The enrollment receipt fixes lower bounds, not perpetual equality. The
     // verified lifecycle and policy-trust state machines may advance their
@@ -138,6 +162,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
 {
     private static let productionDirectory = "/private/var/db/brewmdm"
     private static let bindingName = "enrollment-binding.v4"
+    private static let bindingNameV5 = "enrollment-binding.v5"
     private static let legacyV3BindingName = "enrollment-binding.v3"
     private static let legacyV2BindingName = "enrollment-binding.v2"
     private static let legacyV1BindingName = "enrollment-binding.v1"
@@ -151,6 +176,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     private static let signatureBytes = DeviceAuthenticationV2Limits.signatureBytes
 
     private let directory: String
+    private let configuration: (any BrewMDMEnrollmentConfigurationReading)?
     private let expectedOwnerID: uid_t
     private let expectedGroupID: gid_t
     private let containmentGate: DarwinHomebrewContainmentInvocationGate
@@ -158,6 +184,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
 
     package init() {
         directory = Self.productionDirectory
+        configuration = DarwinBrewMDMEnrollmentConfigurationReader()
         expectedOwnerID = geteuid()
         expectedGroupID = getegid()
         containmentGate = DarwinHomebrewContainmentInvocationGate()
@@ -168,8 +195,10 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         testDirectory: String,
         expectedOwnerID: uid_t,
         expectedGroupID: gid_t,
+        configuration: (any BrewMDMEnrollmentConfigurationReading)? = nil,
         onBindingLock: (@Sendable (Int32) -> Void)? = nil
     ) {
+        self.configuration = configuration
         self.onBindingLock = onBindingLock
         directory = testDirectory
         self.expectedOwnerID = expectedOwnerID
@@ -194,13 +223,18 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
 
     package func read(verifyingWith publicKeyX963: Data) throws -> BrewMDMEnrollmentBinding {
         try withDirectory { directory in
+            let isV5 = try Self.entryExists(Self.bindingNameV5, directory: directory)
+            if isV5, try Self.entryExists(Self.bindingName, directory: directory) {
+                throw BrewMDMEnrollmentBindingError.conflict
+            }
+            let limit = isV5 ? DeviceEnrollmentBindingV5Limits.recordBytes : DeviceAuthenticationV2Limits.authenticationIngressBytes
             let descriptor = openat(
                 directory,
-                Self.bindingName,
+                isV5 ? Self.bindingNameV5 : Self.bindingName,
                 O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
             )
             guard descriptor >= 0 else {
-                if errno == ENOENT {
+                if errno == ENOENT, !isV5 {
                     guard try !Self.entryExists(
                         Self.legacyV1BindingName,
                         directory: directory
@@ -226,24 +260,53 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                   (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO))
                     == S_IRUSR | S_IWUSR,
                   status.st_size > 0,
-                  status.st_size <= DeviceAuthenticationV2Limits.authenticationIngressBytes
+                  status.st_size <= limit
             else {
                 throw BrewMDMEnrollmentBindingError.unsafeRecord
             }
+            let size = Int(status.st_size)
             var data = Data()
-            var buffer = [UInt8](
-                repeating: 0,
-                count: DeviceAuthenticationV2Limits.authenticationIngressBytes
-            )
-            while true {
-                let count = Darwin.read(descriptor, &buffer, buffer.count)
+            var buffer = [UInt8](repeating: 0, count: size)
+            while data.count < size {
+                let count = Darwin.read(descriptor, &buffer, size - data.count)
                 guard count >= 0 else { throw BrewMDMEnrollmentBindingError.persistence }
-                if count == 0 { break }
-                guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes - count
-                else {
+                guard count > 0 else { throw BrewMDMEnrollmentBindingError.corrupt }
+                data.append(buffer, count: count)
+            }
+            guard fstat(descriptor, &status) == 0, status.st_size == size else {
+                throw BrewMDMEnrollmentBindingError.corrupt
+            }
+            if isV5 {
+                let configuredOrigin: String?
+                do {
+                    configuredOrigin = try configuration?.read().origin.url.absoluteString
+                } catch is BrewMDMEnrollmentNotConfigured {
+                    configuredOrigin = nil
+                } catch let error as BrewMDMEnrollmentConfigurationError {
+                    throw error
+                } catch {
+                    throw BrewMDMEnrollmentConfigurationError.invalid
+                }
+                do {
+                    let origin: String
+                    if let configuredOrigin {
+                        origin = configuredOrigin
+                    } else {
+                        guard data.count > Self.signatureBytes else {
+                            throw BrewMDMEnrollmentBindingError.corrupt
+                        }
+                        origin = try DeviceEnrollmentBindingProtocolV5
+                            .parseSignedBytes(Data(data.dropLast(Self.signatureBytes))).origin
+                    }
+                    let value = try DeviceEnrollmentBindingProtocolV5.openRecord(
+                        data, publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKeyX963),
+                        context: .init(origin: origin, platform: "macos",
+                                       deviceIdentityCustody: DeviceIdentityKeyBacking.systemKeychainRootHelper.rawValue)
+                    )
+                    return try BrewMDMEnrollmentBinding(value)
+                } catch {
                     throw BrewMDMEnrollmentBindingError.corrupt
                 }
-                data.append(buffer, count: count)
             }
             return try Self.decode(data, verifyingWith: publicKeyX963)
         }
@@ -306,7 +369,7 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                         directory,
                         Self.temporaryName,
                         directory,
-                        Self.bindingName,
+                        binding.bindingV5 == nil ? Self.bindingName : Self.bindingNameV5,
                         UInt32(RENAME_EXCL)
                       ) == 0,
                       fsync(directory) == 0
@@ -419,7 +482,10 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
     }
 
     package static func signingMessage(for binding: BrewMDMEnrollmentBinding) throws -> Data {
-        bindingSignatureDomain + (try encodeBody(binding))
+        if let value = binding.bindingV5 {
+            return try DeviceEnrollmentBindingProtocolV5.buildSignedBytes(value)
+        }
+        return bindingSignatureDomain + (try encodeBody(binding))
     }
 
     private static func encode(
@@ -427,6 +493,13 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
         signature: Data,
         verifyingWith publicKeyX963: Data
     ) throws -> Data {
+        if let value = binding.bindingV5 {
+            return try DeviceEnrollmentBindingProtocolV5.encodeRecord(
+                value, publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKeyX963),
+                signature: DeviceAuthenticationProtocolV2.normalizeP1363Signature(
+                    DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(signature))
+            )
+        }
         let body = try encodeBody(binding)
         try verify(
             signature: signature,
