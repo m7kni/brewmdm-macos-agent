@@ -123,10 +123,16 @@ is delivered and used the same way as a token for many. Scope delivery to those
 Macs only. The token allows a device to request enrolment, not to sign in
 without device proof.
 
-A claim that uses a token also carries the Mac's serial number and hardware
-UUID. The server uses them to refuse a token that it sent to a different Mac.
-A server that does not know these fields refuses the claim, so update every
-server before you install an agent that sends them.
+A token claim carries the Mac's serial number and hardware UUID when both are
+available and valid; otherwise it carries neither. The server uses them to
+refuse a token that it sent to a different Mac. They are reported by the agent
+and do not prove the hardware.
+
+Before upgrading the agent, update every server to support token claim
+initiation v3, enrolment commitment v2 and completion receipt v2. An
+incompatible server cannot complete token enrolment, so the daemon falls back
+to interactive approval. See [enrolment transport](enrollment-transport.md)
+for the binding and replay checks.
 
 Configure each new Mac with a managed preference alone or with a configuration
 file. A Mac that has the file uses the file.

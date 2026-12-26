@@ -22,7 +22,7 @@ the authenticated XPC boundary.
 The signing service accepts only the exact same-team daemon and containment
 identities running as the fixed `brewmdm` account. Its closed purposes are the
 published device-authentication, device-lifecycle, enrollment-commitment,
-endpoint-log-batch and version-lock-application-receipt protocol revisions. It accepts no caller-selected key, keychain, locator,
+enrollment-binding, endpoint-log-batch and version-lock-application-receipt protocol revisions. It accepts no caller-selected key, keychain, locator,
 algorithm, executable, command, path or mutation. The status service remains a
 separate CLI-only XPC surface.
 
@@ -44,9 +44,9 @@ re-enrol; the old identity is never reused or silently continued.
 ## Proof boundary
 
 `DeviceIdentityProofBuilder` signs only protocol-owned framed bytes from
-`BrewMDMProtocol`, including authentication-v2, lifecycle-v1 and
-enrollment-commitment-v1 domains. Security-framework DER signatures are
-converted to exact raw IEEE-P1363, normalized to low-S by
+`BrewMDMProtocol`, including authentication-v2, lifecycle-v1,
+enrollment-commitment-v1 and enrollment-commitment-v2 domains. Security-framework
+DER signatures are converted to exact raw IEEE-P1363, normalised to low-S by
 the protocol implementation, encoded as canonical unpadded base64url and
 verified against the exported public key before they leave the builder.
 Envelope validation, method and route registration, timestamps and body

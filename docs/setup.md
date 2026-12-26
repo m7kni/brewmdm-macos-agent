@@ -88,7 +88,8 @@ Installation and enrolment are separate. The package installs the services,
 supplied enrolment configuration at `/private/etc/brewmdm/enrollment.v1.json`,
 or from a managed preference when that file does not exist. See
 [managed enrolment](mode-1-integration-kit.md#managed-enrolment) for both forms.
-With neither, the app shows **Not configured** and the daemon waits.
+With neither and no enrolment binding, the app shows **Not configured**
+and the daemon waits. An enrolled Mac can resume from its verified binding.
 It needs outbound HTTPS to the configured BrewMDM API origin. See
 [network requirements](network-requirements.md) for the outbound allowlist and
 separate proxy guidance for the agent and Homebrew.

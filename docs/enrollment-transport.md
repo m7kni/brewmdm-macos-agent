@@ -26,8 +26,9 @@ daemon or polling loop.
    empty `204` is definitive success. A lost post-dispatch response is reported
    as outcome unknown because this proof is not replay-idempotent.
 5. After a human owner approves the claim, another explicit caller action
-   requests the exact `{}` completion challenge, signs it, and submits one
-   retained proof body with one retained idempotency key.
+   sends the validated platform and Homebrew prefix proposal, or the selected
+   reader-pairing proposal, for a completion challenge. It signs the challenge
+   and submits one retained proof body with one retained idempotency key.
 6. `issued` and a matching immutable `not-reissued` replay both return the same
    non-secret enrollment receipt. A bearer is returned only for `issued`, as a
    validated process-memory credential. The daemon retains it in memory; a
@@ -91,7 +92,12 @@ Only a bare HTTPS origin is accepted.
 constructs the fixed claim, challenge and completion paths. For [managed
 enrolment](mode-1-integration-kit.md#managed-enrolment), the daemon uses the
 enrolment token only in claim initiation. A token for one Mac and a token for
-many use the same path. The device signs the key-possession proof and the
+many use the same path. Token claims use initiation v3, commitment v2 and
+completion receipt v2. The claim proof binds the supplied presenter and custody
+on both creation and replay. The commitment also binds the platform, Homebrew
+prefix and `system-keychain-root-helper/v1` custody. The receipt must match the
+held claim and commitment, including on replay. Interactive claims continue to
+use commitment v1. The device signs the key-possession proof and the
 enrolment commitment as usual, and the agent verifies no signed server response
 before the claim. The daemon keeps no enrolment state on disk until the Mac is
 bound. The daemon repeats a claim, proof or completion that got no clear answer,
@@ -113,6 +119,16 @@ daemon claims with it again. When a profile token replaces such a claim, the
 daemon removes the file only if it still holds that claim's token. The name of
 the earlier claim is not kept over a restart: a restarted daemon uses the
 current name.
+
+After token enrolment, the daemon stores a signed v5 binding at
+`/private/var/db/brewmdm/enrollment-binding.v5`. It verifies the record against
+the device key, platform, custody and configured origin. An existing v4 binding
+continues to be used without conversion; interactive enrolment uses v4. If v4
+and v5 are both present, or the v5 record is invalid, the daemon fails closed
+instead of starting a new enrolment. An enrolled Mac can resume from its
+verified binding without enrolment configuration, but a configured origin must
+match the binding. Use the [supported uninstaller](mode-1-integration-kit.md#removal-and-replacement)
+for a reset rather than deleting state by hand.
 
 A configuration file from an older setup may still contain `instanceId` and
 `authorizationId`. The daemon checks their form, ignores their values and reads

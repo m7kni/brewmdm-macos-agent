@@ -39,4 +39,6 @@ After a successful daemon status refresh, the companion can show **BrewMDM updat
 
 ## Packaging boundary
 
+The installed app has a BrewMDM icon in Applications, Finder and Spotlight.
+
 The app is independently signed as `<prefix>.app` and remains separate from the daemon and containment app bundles. It has no embedded provisioning profile or keychain-access-group entitlement, and it has no access to the profile used by the daemon and its sibling containment bundle. This separation is required for the existing AMFI/code-signing boundary; it does not introduce Apple account, signing-profile, entitlement, notarisation, or distribution work.
