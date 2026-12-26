@@ -15,15 +15,18 @@ struct EndpointUpdatePOSIXSyscalls: Sendable {
     let flock: @Sendable (Int32, Int32) -> Int32
     let read: @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int
     let write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+    let fsync: @Sendable (Int32) -> Int32
 
     init(
         flock: @escaping @Sendable (Int32, Int32) -> Int32 = { posixFlock($0, $1) },
         read: @escaping @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int = { Darwin.read($0, $1, $2) },
-        write: @escaping @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
+        write: @escaping @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) },
+        fsync: @escaping @Sendable (Int32) -> Int32 = { Darwin.fsync($0) }
     ) {
         self.flock = flock
         self.read = read
         self.write = write
+        self.fsync = fsync
     }
 
     static let live = Self()
@@ -175,6 +178,17 @@ enum EndpointUpdatePOSIXIO {
         }
     }
 
+    static func synchronize(
+        _ descriptor: Int32,
+        syscalls: EndpointUpdatePOSIXSyscalls
+    ) throws {
+        while syscalls.fsync(descriptor) != 0 {
+            guard errno == EINTR else {
+                throw EndpointUpdatePOSIXIOError.persistence
+            }
+        }
+    }
+
     static func isSafeFile(
         _ descriptor: Int32,
         policy: EndpointUpdateFileSafetyPolicy
@@ -216,7 +230,8 @@ enum EndpointUpdatePOSIXIO {
     static func removeSafeTemporaryByOpening(
         _ name: String,
         in directoryDescriptor: Int32,
-        policy: EndpointUpdateFileSafetyPolicy
+        policy: EndpointUpdateFileSafetyPolicy,
+        syscalls: EndpointUpdatePOSIXSyscalls = .live
     ) throws {
         let descriptor = openat(
             directoryDescriptor,
@@ -229,11 +244,11 @@ enum EndpointUpdatePOSIXIO {
         }
         defer { _ = close(descriptor) }
         guard try isSafeFile(descriptor, policy: policy),
-              unlinkat(directoryDescriptor, name, 0) == 0,
-              fsync(directoryDescriptor) == 0
+              unlinkat(directoryDescriptor, name, 0) == 0
         else {
             throw EndpointUpdatePOSIXIOError.persistence
         }
+        try synchronize(directoryDescriptor, syscalls: syscalls)
     }
 
     static func removeSafeTemporaryByStat(
