@@ -774,10 +774,11 @@ check_extracted_app_bundle() {
 import struct
 import sys
 
-expected = {
-    b"icp4": 16,
-    b"icp5": 32,
-    b"icp6": 64,
+argb_chunks = {
+    b"ic04": 16,
+    b"ic05": 32,
+}
+png_chunks = {
     b"ic07": 128,
     b"ic08": 256,
     b"ic09": 512,
@@ -787,6 +788,79 @@ expected = {
     b"ic13": 256,
     b"ic14": 512,
 }
+forbidden_chunks = {b"icp4", b"icp5", b"icp6"}
+
+def decode_argb_packbits(payload, dim):
+    if payload[:4] != b"ARGB":
+        raise SystemExit("ARGB chunk missing ARGB header")
+    stream = memoryview(payload)[4:]
+    channel_len = dim * dim
+    pos = 0
+    channels = []
+    for _ in range(4):
+        buf = bytearray()
+        while len(buf) < channel_len:
+            if pos >= len(stream):
+                raise SystemExit("truncated ARGB PackBits stream")
+            ctrl = stream[pos]
+            pos += 1
+            if ctrl < 0x80:
+                count = ctrl + 1
+                if pos + count > len(stream):
+                    raise SystemExit("truncated ARGB PackBits literal run")
+                buf.extend(stream[pos : pos + count])
+                pos += count
+            else:
+                count = (ctrl & 0x7F) + 3
+                if pos >= len(stream):
+                    raise SystemExit("truncated ARGB PackBits repeat run")
+                buf.extend(bytes([stream[pos]]) * count)
+                pos += 1
+        if len(buf) != channel_len:
+            raise SystemExit("ARGB PackBits channel overrun")
+        channels.append(bytes(buf))
+    if pos != len(stream):
+        raise SystemExit("trailing bytes in ARGB PackBits payload")
+    alpha, red, green, blue = channels
+    if not any(alpha):
+        raise SystemExit("ARGB chunk has zero alpha")
+    opaque_rgb = {
+        (red[i], green[i], blue[i])
+        for i in range(channel_len)
+        if alpha[i] > 0
+    }
+    if len(opaque_rgb) < 2:
+        raise SystemExit("ARGB chunk is monochrome")
+
+def validate_png(ostype, payload, expected_dim):
+    if payload[:8] != b"\x89PNG\r\n\x1a\n" or len(payload) < 33:
+        raise SystemExit(f"icns chunk {ostype!r} is not a PNG image")
+    pos = 8
+    saw_ihdr = False
+    saw_iend = False
+    while pos < len(payload):
+        if pos + 12 > len(payload):
+            raise SystemExit(f"icns chunk {ostype!r} has truncated PNG chunk")
+        plen, ptype = struct.unpack_from(">I4s", payload, pos)
+        total = 12 + plen
+        if pos + total > len(payload):
+            raise SystemExit(f"icns chunk {ostype!r} PNG chunk overruns payload")
+        pdata = payload[pos + 8 : pos + 8 + plen]
+        if ptype == b"IHDR":
+            if plen != 13:
+                raise SystemExit(f"icns chunk {ostype!r} invalid IHDR length")
+            width, height = struct.unpack_from(">II", pdata, 0)
+            if width != expected_dim or height != expected_dim:
+                raise SystemExit(f"icns chunk {ostype!r} size {width}x{height} != {expected_dim}")
+            saw_ihdr = True
+        elif ptype == b"IEND":
+            if plen != 0 or pos + total != len(payload):
+                raise SystemExit(f"icns chunk {ostype!r} malformed IEND")
+            saw_iend = True
+        pos += total
+    if not saw_ihdr or not saw_iend:
+        raise SystemExit(f"icns chunk {ostype!r} missing IHDR or IEND")
+
 with open(sys.argv[1], "rb") as handle:
     raw = handle.read()
 if len(raw) < 8:
@@ -796,26 +870,63 @@ if magic != b"icns" or total_len != len(raw):
     raise SystemExit("invalid icns container header")
 offset = 8
 seen = set()
+toc_entries = None
+data_entries = []
 while offset < len(raw):
     if offset + 8 > len(raw):
         raise SystemExit("truncated icns chunk header")
     ostype, chunk_len = struct.unpack_from(">4sI", raw, offset)
     if chunk_len <= 8 or offset + chunk_len > len(raw):
         raise SystemExit("invalid icns chunk length")
-    payload = raw[offset + 8 : offset + chunk_len]
-    if payload[:8] != b"\x89PNG\r\n\x1a\n" or len(payload) < 24:
-        raise SystemExit(f"icns chunk {ostype!r} is not a PNG image")
-    ihdr_len, ihdr_type, width, height = struct.unpack_from(">I4sII", payload, 8)
-    if ihdr_len != 13 or ihdr_type != b"IHDR":
-        raise SystemExit(f"icns chunk {ostype!r} missing PNG IHDR")
-    if ostype in expected and (width != expected[ostype] or height != expected[ostype]):
-        raise SystemExit(f"icns chunk {ostype!r} size {width}x{height} != {expected[ostype]}")
+    if ostype in forbidden_chunks:
+        raise SystemExit(f"forbidden legacy PNG chunk {ostype!r} in icns")
+    if ostype in seen:
+        raise SystemExit(f"duplicate icns chunk {ostype!r}")
     seen.add(ostype)
+    payload = raw[offset + 8 : offset + chunk_len]
+    if ostype == b"TOC ":
+        if len(payload) % 8 != 0:
+            raise SystemExit("invalid icns TOC length")
+        toc_entries = [
+            struct.unpack_from(">4sI", payload, i)
+            for i in range(0, len(payload), 8)
+        ]
+    elif ostype in argb_chunks:
+        decode_argb_packbits(payload, argb_chunks[ostype])
+        data_entries.append((ostype, chunk_len))
+    elif ostype in png_chunks:
+        validate_png(ostype, payload, png_chunks[ostype])
+        data_entries.append((ostype, chunk_len))
+    else:
+        raise SystemExit(f"unexpected icns chunk {ostype!r}")
     offset += chunk_len
-missing = set(expected) - seen
+
+expected_all = set(argb_chunks) | set(png_chunks) | {b"TOC "}
+missing = expected_all - seen
 if missing:
     raise SystemExit(f"icns missing required chunks: {sorted(missing)}")
+if toc_entries != data_entries:
+    raise SystemExit("icns TOC entries do not match data chunks")
 PY
+    if command -v iconutil >/dev/null 2>&1; then
+        iconset_dir="$temporary_root/check.iconset"
+        /bin/rm -rf -- "$iconset_dir"
+        iconutil -c iconset -o "$iconset_dir" "$bundle/Contents/Resources/BrewMDMApp.icns"
+        for icon_file in \
+            icon_16x16.png \
+            icon_16x16@2x.png \
+            icon_32x32.png \
+            icon_32x32@2x.png \
+            icon_128x128.png \
+            icon_128x128@2x.png \
+            icon_256x256.png \
+            icon_256x256@2x.png \
+            icon_512x512.png \
+            icon_512x512@2x.png
+        do
+            test -s "$iconset_dir/$icon_file"
+        done
+    fi
     check_extracted_executable /Applications/BrewMDM.app/Contents/MacOS/BrewMDM app.brewmdm.app
     entitlements="$temporary_root/app-entitlements.plist"
     /usr/bin/codesign -d --xml --entitlements "$entitlements" "$bundle"
