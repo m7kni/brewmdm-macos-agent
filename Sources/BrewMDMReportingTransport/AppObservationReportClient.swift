@@ -88,6 +88,8 @@ public struct DefinitionFileReportSummary: Equatable, Sendable {
 /// and submits bounded receipts for the exact current generation. Stops and
 /// clears retained scope state cleanly on withdrawal or re-enrolment.
 public actor AppObservationReportClient {
+    private static let maximumConcurrentUploads = 8
+
     private let currentGeneration: @Sendable () async throws -> AppReportingEnrolmentGeneration?
     private let sessionAcquirer: any DeviceSessionAcquiring
     private let transport: any AgentHTTPTransport
@@ -252,109 +254,220 @@ public actor AppObservationReportClient {
         for scopes: [AppReportingScopeV1],
         generation: AppReportingEnrolmentGeneration
     ) async throws -> AppObservationReportPassSummary {
-        var submitted = 0
-        var withdrawn = 0
         var skippedClockSkew = 0
-        var rejected = 0
+        var scopeIndex = 0
         let transport = self.transport
         var pass = ObservationPass(
             pending: pendingAppObserver, patcher: patcherProgressObserver, signatures: signatureReader
         )
 
-        for scope in scopes {
-            try Task.checkCancellation()
-            let sampledAt = pass.sampleTime(for: scope.kind) ?? now()
-            guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
-                  sampledAt >= scope.issuedAt
-            else {
-                skippedClockSkew += 1
-                continue
-            }
-
-            // Reading the host can wait on a child process.
-            let (receipt, sampled) = try await BlockingWaitExecutor.run { [pass] in
-                var pass = pass
-                pass.recordSample(of: scope.kind, at: sampledAt, scopes: scopes)
-                return (try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass), pass)
-            }
-            pass = sampled
-            let scopeKind = scope.kind
-            let send: @Sendable (Data, DeviceSessionCredential) async throws -> AgentHTTPResponse = { body, credential in
-                switch scopeKind {
-                case .pendingApp:
-                    return try await transport.pendingAppObservationReceipt(
-                        body: body,
-                        credential: credential
-                    )
-                case .patcherProgress:
-                    return try await transport.patcherProgressObservationReceipt(
-                        body: body,
-                        credential: credential
-                    )
+        let batch = try await performUploadBatch(expectedGeneration: generation) {
+            while scopeIndex < scopes.count {
+                try Task.checkCancellation()
+                let scope = scopes[scopeIndex]
+                scopeIndex += 1
+                let sampledAt = pass.sampleTime(for: scope.kind) ?? now()
+                guard sampledAt <= UInt64(DeviceAuthenticationV2Limits.maximumUnixSeconds),
+                      sampledAt >= scope.issuedAt
+                else {
+                    skippedClockSkew += 1
+                    continue
                 }
-            }
-            var responseOutcome = try await performAuthenticated(expectedGeneration: generation) { credential in
-                try await send(receipt.body, credential)
-            }
-            // A server that does not know the newer form answers 400. It takes the same sample in the older one.
-            if case .response(let response) = responseOutcome, response.statusCode == 400,
-               let olderBody = receipt.olderBody {
-                responseOutcome = try await performAuthenticated(expectedGeneration: generation) { credential in
-                    try await send(olderBody, credential)
-                }
-            }
-            guard case .response(let response) = responseOutcome else {
-                reset()
-                return AppObservationReportPassSummary(
-                    disposition: .generationChanged,
-                    scopesFetched: scopes.count,
-                    receiptsSubmitted: submitted,
-                    scopesWithdrawn: withdrawn,
-                    scopesSkippedClockSkew: skippedClockSkew,
-                    receiptsRejected: rejected
-                )
-            }
 
-            switch response.statusCode {
-            case 204 where response.body.isEmpty
-                && response.contentEncoding == nil
-                && response.cacheControl == "no-store":
-                submitted += 1
-            case 409:
-                retainedScopeIDs.remove(scope.scopeId)
-                withdrawn += 1
-            case 404:
-                retainedScopeIDs.removeAll()
-                return AppObservationReportPassSummary(
-                    disposition: .routeUnavailable,
-                    scopesFetched: scopes.count,
-                    receiptsSubmitted: submitted,
-                    scopesWithdrawn: withdrawn,
-                    scopesSkippedClockSkew: skippedClockSkew,
-                    receiptsRejected: rejected
-                )
-            case _ where response.isTemporarilyUnavailable:
-                return AppObservationReportPassSummary(
-                    disposition: .unavailable,
-                    scopesFetched: scopes.count,
-                    receiptsSubmitted: submitted,
-                    scopesWithdrawn: withdrawn,
-                    scopesSkippedClockSkew: skippedClockSkew,
-                    receiptsRejected: rejected
-                )
-            default:
-                rejected += 1
+                // Reading the host can wait on a child process.
+                let (receipt, sampled) = try await BlockingWaitExecutor.run { [pass] in
+                    var pass = pass
+                    pass.recordSample(of: scope.kind, at: sampledAt, scopes: scopes)
+                    return (try Self.buildReceiptBody(for: scope, sampledAt: sampledAt, pass: pass), pass)
+                }
+                pass = sampled
+                return Self.preparedUpload(for: scope, receipt: receipt, transport: transport)
             }
+            return nil
         }
 
+        for scopeID in batch.withdrawnScopeIDs {
+            retainedScopeIDs.remove(scopeID)
+        }
+        let disposition = batch.earlyStop ?? .completed
+        if disposition == .generationChanged {
+            reset()
+        } else if disposition == .routeUnavailable {
+            retainedScopeIDs.removeAll()
+        }
         return AppObservationReportPassSummary(
-            disposition: .completed,
+            disposition: disposition,
             scopesFetched: scopes.count,
-            receiptsSubmitted: submitted,
-            scopesWithdrawn: withdrawn,
+            receiptsSubmitted: batch.submitted,
+            scopesWithdrawn: batch.withdrawn,
             scopesSkippedClockSkew: skippedClockSkew,
-            receiptsRejected: rejected
+            receiptsRejected: batch.rejected
         )
+    }
+
+    private struct PreparedReceiptUpload: Sendable {
+        let scopeID: String
+        let primarySend: @Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse
+        let olderSend: (@Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse)?
+    }
+
+    private enum SingleUploadOutcome: Sendable {
+        case generationChanged
+        case accepted
+        case withdrawn(String)
+        case routeUnavailable
+        case unavailable
+        case rejected
+    }
+
+    private struct UploadBatchOutcome: Sendable {
+        var earlyStop: AppObservationReportDisposition?
+        var submitted = 0
+        var withdrawn = 0
+        var rejected = 0
+        var withdrawnScopeIDs: [String] = []
+
+        mutating func apply(_ outcome: SingleUploadOutcome) {
+            switch outcome {
+            case .accepted:
+                submitted += 1
+            case .withdrawn(let scopeID):
+                withdrawn += 1
+                withdrawnScopeIDs.append(scopeID)
+            case .rejected:
+                rejected += 1
+            case .generationChanged:
+                earlyStop = .generationChanged
+            case .routeUnavailable:
+                if earlyStop == nil {
+                    earlyStop = .routeUnavailable
+                }
+            case .unavailable:
+                if earlyStop == nil {
+                    earlyStop = .unavailable
+                }
+            }
+        }
+    }
+
+    private static func preparedUpload(
+        for scope: AppReportingScopeV1,
+        receipt: ReceiptBody,
+        transport: any AgentHTTPTransport
+    ) -> PreparedReceiptUpload {
+        let scopeKind = scope.kind
+        let makeSend: (Data) -> @Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse = { body in
+            { credential in
+                switch scopeKind {
+                case .pendingApp:
+                    return try await transport.pendingAppObservationReceipt(body: body, credential: credential)
+                case .patcherProgress:
+                    return try await transport.patcherProgressObservationReceipt(body: body, credential: credential)
+                }
+            }
+        }
+        return PreparedReceiptUpload(
+            scopeID: scope.scopeId,
+            primarySend: makeSend(receipt.body),
+            olderSend: receipt.olderBody.map(makeSend)
+        )
+    }
+
+    private func performUploadBatch(
+        expectedGeneration: AppReportingEnrolmentGeneration,
+        nextUpload: () async throws -> PreparedReceiptUpload?
+    ) async throws -> UploadBatchOutcome {
+        let currentGeneration = self.currentGeneration
+        let sessionAcquirer = self.sessionAcquirer
+        var batch = UploadBatchOutcome()
+        try await withThrowingTaskGroup(of: SingleUploadOutcome.self) { group in
+            var inFlight = 0
+            while batch.earlyStop == nil {
+                while inFlight >= Self.maximumConcurrentUploads {
+                    guard let outcome = try await group.next() else { break }
+                    inFlight -= 1
+                    batch.apply(outcome)
+                    if batch.earlyStop != nil {
+                        group.cancelAll()
+                        break
+                    }
+                }
+                if batch.earlyStop != nil { break }
+                try Task.checkCancellation()
+                guard let upload = try await nextUpload() else { break }
+                inFlight += 1
+                group.addTask {
+                    try await Self.uploadSingleReceipt(
+                        upload,
+                        expectedGeneration: expectedGeneration,
+                        currentGeneration: currentGeneration,
+                        sessionAcquirer: sessionAcquirer
+                    )
+                }
+            }
+            if batch.earlyStop != nil {
+                group.cancelAll()
+            }
+            while inFlight > 0 {
+                do {
+                    guard let outcome = try await group.next() else { break }
+                    inFlight -= 1
+                    batch.apply(outcome)
+                    if batch.earlyStop != nil {
+                        group.cancelAll()
+                    }
+                } catch is CancellationError where !Task.isCancelled && batch.earlyStop != nil {
+                    inFlight -= 1
+                } catch AppObservationReportError.cancelled where !Task.isCancelled && batch.earlyStop != nil {
+                    inFlight -= 1
+                } catch AppObservationReportError.unavailable where !Task.isCancelled && batch.earlyStop != nil {
+                    inFlight -= 1
+                }
+            }
+        }
+        return batch
+    }
+
+    private static func uploadSingleReceipt(
+        _ upload: PreparedReceiptUpload,
+        expectedGeneration: AppReportingEnrolmentGeneration,
+        currentGeneration: @Sendable () async throws -> AppReportingEnrolmentGeneration?,
+        sessionAcquirer: any DeviceSessionAcquiring
+    ) async throws -> SingleUploadOutcome {
+        var responseOutcome = try await performAuthenticated(
+            expectedGeneration: expectedGeneration,
+            currentGeneration: currentGeneration,
+            sessionAcquirer: sessionAcquirer,
+            send: upload.primarySend
+        )
+        // A server that does not know the newer form answers 400. It takes the same sample in the older one.
+        if case .response(let response) = responseOutcome,
+           response.statusCode == 400,
+           let olderSend = upload.olderSend {
+            responseOutcome = try await performAuthenticated(
+                expectedGeneration: expectedGeneration,
+                currentGeneration: currentGeneration,
+                sessionAcquirer: sessionAcquirer,
+                send: olderSend
+            )
+        }
+        guard case .response(let response) = responseOutcome else {
+            return .generationChanged
+        }
+        switch response.statusCode {
+        case 204 where response.body.isEmpty
+            && response.contentEncoding == nil
+            && response.cacheControl == "no-store":
+            return .accepted
+        case 409:
+            return .withdrawn(upload.scopeID)
+        case 404:
+            return .routeUnavailable
+        case _ where response.isTemporarilyUnavailable:
+            return .unavailable
+        default:
+            return .rejected
+        }
     }
 
     /// The host reads shared by one pass. A receipt is dated when its evidence
@@ -561,6 +674,20 @@ public actor AppObservationReportClient {
         expectedGeneration: AppReportingEnrolmentGeneration,
         send: @Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse
     ) async throws -> AuthenticatedResponseOutcome {
+        try await Self.performAuthenticated(
+            expectedGeneration: expectedGeneration,
+            currentGeneration: currentGeneration,
+            sessionAcquirer: sessionAcquirer,
+            send: send
+        )
+    }
+
+    private static func performAuthenticated(
+        expectedGeneration: AppReportingEnrolmentGeneration,
+        currentGeneration: @Sendable () async throws -> AppReportingEnrolmentGeneration?,
+        sessionAcquirer: any DeviceSessionAcquiring,
+        send: @Sendable (DeviceSessionCredential) async throws -> AgentHTTPResponse
+    ) async throws -> AuthenticatedResponseOutcome {
         for attempt in 0 ..< 2 {
             try Task.checkCancellation()
             guard try await currentGeneration() == expectedGeneration else {
@@ -618,30 +745,42 @@ extension AppObservationReportClient {
         }
         summary.scopesFetched = scopes.count
 
-        for scope in scopes {
-            try Task.checkCancellation()
-            guard let body = try definitionFileReceiptBody(for: scope, summary: &summary) else { continue }
-            let transport = self.transport
-            let outcome = try await performAuthenticated(expectedGeneration: generation) { credential in
-                try await transport.definitionFileReceipt(body: body, credential: credential)
+        let transport = self.transport
+        var scopeIndex = 0
+        var refused = 0
+        var skippedClockSkew = 0
+        var readingsFailed = 0
+        let batch = try await performUploadBatch(expectedGeneration: generation) {
+            while scopeIndex < scopes.count {
+                try Task.checkCancellation()
+                let scope = scopes[scopeIndex]
+                scopeIndex += 1
+                var scratch = DefinitionFileReportSummary(disposition: .completed)
+                guard let body = try definitionFileReceiptBody(for: scope, summary: &scratch) else {
+                    refused += scratch.scopesRefused
+                    skippedClockSkew += scratch.scopesSkippedClockSkew
+                    readingsFailed += scratch.readingsFailed
+                    continue
+                }
+                return PreparedReceiptUpload(
+                    scopeID: scope.scopeId,
+                    primarySend: { credential in
+                        try await transport.definitionFileReceipt(body: body, credential: credential)
+                    },
+                    olderSend: nil
+                )
             }
-            guard case .response(let response) = outcome else {
-                return summary.ending(.generationChanged)
-            }
-            switch response.statusCode {
-            case 204 where response.body.isEmpty
-                && response.contentEncoding == nil
-                && response.cacheControl == "no-store":
-                summary.receiptsSubmitted += 1
-            case 409:
-                summary.scopesWithdrawn += 1
-            case 404:
-                return summary.ending(.routeUnavailable)
-            case _ where response.isTemporarilyUnavailable:
-                return summary.ending(.unavailable)
-            default:
-                summary.receiptsRejected += 1
-            }
+            return nil
+        }
+
+        summary.scopesRefused = refused
+        summary.scopesSkippedClockSkew = skippedClockSkew
+        summary.readingsFailed = readingsFailed
+        summary.receiptsSubmitted = batch.submitted
+        summary.scopesWithdrawn = batch.withdrawn
+        summary.receiptsRejected = batch.rejected
+        if let earlyStop = batch.earlyStop {
+            return summary.ending(earlyStop)
         }
         return summary
     }
