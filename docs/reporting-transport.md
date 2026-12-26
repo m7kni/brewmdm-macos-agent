@@ -35,8 +35,8 @@ embedded user information. The fixed route families in
 use two prefixes:
 
 - `/agent/v1/` for authentication, inventory, policy, operations, catalogue,
-  device facts, runtime-surface status, endpoint-log streaming, command
-  analytics and version-lock receipts;
+  device facts, app reporting, runtime-surface status, endpoint-log streaming,
+  command analytics and version-lock receipts;
 - `/api/v1/agent/` for dependency edges, custom attributes, command offers,
   endpoint secrets and install candidate licence evidence.
 
@@ -79,6 +79,17 @@ idempotency key. An ambiguous inventory transport failure or upload
 one fresh session acquisition before resending those bytes; a second `401` is
 terminal. It never recollects while retrying. Retry delays use capped
 exponential jitter, limited by `ReportingRetryPolicy.maximumDelay`.
+
+## App observation receipts
+
+The daemon runs an app observation pass followed by a definition-file pass.
+Each pass can upload up to 8 receipts concurrently, so receipts can arrive out
+of scope order. This limit applies separately to each pass.
+
+After a pass observes a missing route, a temporary server failure or an
+enrolment change, it stops scheduling uploads and cancels the remaining
+in-flight uploads. Some uploads may already have completed. A withdrawn scope
+does not stop the other uploads.
 
 ## Cancellation and exclusions
 
