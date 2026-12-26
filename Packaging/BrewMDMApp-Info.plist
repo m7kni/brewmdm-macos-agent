@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleExecutable</key>
     <string>BrewMDM</string>
+    <key>CFBundleIconFile</key>
+    <string>BrewMDMApp</string>
     <key>CFBundleIdentifier</key>
     <string>__BREWMDM_PRODUCT_IDENTIFIER_PREFIX__.app</string>
     <key>CFBundleName</key>
