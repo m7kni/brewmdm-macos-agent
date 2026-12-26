@@ -39,16 +39,21 @@ struct BrewMDMEnrollmentBindingStoreTests {
         let vectors = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         let cases = try #require(vectors["cases"] as? [[String: Any]])
         let mac = try #require(cases.first { $0["name"] as? String == "macos" })
+        let linux = try #require(cases.first { $0["name"] as? String == "linux" })
         let key = try DeviceAuthenticationProtocolV2.validateP256PublicKey(#require(vectors["publicKey"] as? String))
         let other = try DeviceAuthenticationProtocolV2.validateP256PublicKey(#require(vectors["otherPublicKey"] as? String))
         let signed = try vectorBytes(#require(mac["signedBytesHex"] as? String))
+        let linuxSigned = try vectorBytes(#require(linux["signedBytesHex"] as? String))
         let signature = try DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
             #require(mac["signature"] as? String), expectedByteCount: 64)
         let purpose = BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentBindingV5
         #expect(purpose.admits(signed, publicKey: key))
         #expect(!purpose.admits(signed, publicKey: other))
+        #expect(!purpose.admits(linuxSigned, publicKey: key))
         #expect(!purpose.admits(signed + Data([0]), publicKey: key))
-        #expect(!BrewMDMRootHelperDeviceIdentitySigningPurpose.deviceEnrollmentCommitmentV2.admits(signed, publicKey: key))
+        for otherPurpose in BrewMDMRootHelperDeviceIdentitySigningPurpose.allCases where otherPurpose != purpose {
+            #expect(!otherPurpose.admits(signed, publicKey: key), "\(otherPurpose.rawValue)")
+        }
 
         let fixture = try BindingStoreFixture()
         let file = fixture.directory.appending(path: "enrollment-binding.v5")
@@ -95,6 +100,81 @@ struct BrewMDMEnrollmentBindingStoreTests {
             let pair = String(decoding: bytes[index..<(index + 2)], as: UTF8.self)
             return try #require(UInt8(pair, radix: 16))
         })
+    }
+
+    @Test("v5 read distinguishes missing or invalid configuration from binding corruption")
+    func v5DistinguishesConfigurationErrorsFromCorruption() throws {
+        let fixture = try BindingStoreFixture()
+        let key = P256.Signing.PrivateKey()
+        let publicKey = key.publicKey.x963Representation
+        let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(SHA256.hash(data: publicKey)))
+        let v5 = try decodeBindingV5(fingerprint: fingerprint, approvalSource: "preauthorized")
+        let binding = try BrewMDMEnrollmentBinding(v5)
+        let signed = try DarwinBrewMDMEnrollmentBindingStore.signingMessage(for: binding)
+        let signature = try key.signature(for: signed).rawRepresentation
+        let configuredStore = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            configuration: VectorConfiguration(origin: "https://mdm.example.test")
+        )
+        try configuredStore.persist(binding, signature: signature, verifyingWith: publicKey)
+
+        let unconfiguredStore = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            configuration: nil
+        )
+        #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
+            _ = try unconfiguredStore.read(verifyingWith: publicKey)
+        }
+        let missingConfigStore = DarwinBrewMDMEnrollmentBindingStore(
+            testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+            configuration: FailingConfiguration(error: BrewMDMEnrollmentNotConfigured())
+        )
+        #expect(throws: BrewMDMEnrollmentNotConfigured.self) {
+            _ = try missingConfigStore.read(verifyingWith: publicKey)
+        }
+        for configError in [BrewMDMEnrollmentConfigurationError.invalid, .unsafeRecord] {
+            let failingStore = DarwinBrewMDMEnrollmentBindingStore(
+                testDirectory: fixture.directory.path, expectedOwnerID: geteuid(), expectedGroupID: getegid(),
+                configuration: FailingConfiguration(error: configError)
+            )
+            #expect(throws: configError) {
+                _ = try failingStore.read(verifyingWith: publicKey)
+            }
+        }
+    }
+
+    @Test("v5 binding rejects unexpected approval source values instead of defaulting")
+    func v5RejectsUnexpectedApprovalSource() throws {
+        let fingerprint = DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(Data(repeating: 0x5a, count: 32))
+        let interactive = try BrewMDMEnrollmentBinding(
+            decodeBindingV5(fingerprint: fingerprint, approvalSource: "interactive")
+        )
+        #expect(interactive.approvalProvenance == .interactive)
+        let preauthorised = try BrewMDMEnrollmentBinding(
+            decodeBindingV5(fingerprint: fingerprint, approvalSource: "preauthorized")
+        )
+        #expect(preauthorised.approvalProvenance == .organisationalAuthorisation)
+        for unexpected in ["", "unknown", "organisationalAuthorisation", "PREAUTHORIZED"] {
+            let value = try decodeBindingV5(fingerprint: fingerprint, approvalSource: unexpected)
+            #expect(throws: BrewMDMEnrollmentBindingError.invalid) {
+                _ = try BrewMDMEnrollmentBinding(value)
+            }
+        }
+    }
+
+    private func decodeBindingV5(fingerprint: String, approvalSource: String) throws -> DeviceEnrollmentBindingV5 {
+        let json = """
+        {"protocolVersion":5,"origin":"https://mdm.example.test",\
+        "instanceId":"123e4567-e89b-42d3-a456-426614174000",\
+        "claimId":"123e4567-e89b-42d3-a456-426614174001",\
+        "deviceId":"123e4567-e89b-42d3-a456-426614174002",\
+        "keyId":"123e4567-e89b-42d3-a456-426614174003",\
+        "deviceKeyFingerprint":"\(fingerprint)","deviceAuthorityVersion":1,\
+        "expectedPolicyKeyEpoch":1,"platform":"macos",\
+        "deviceIdentityCustody":"system-keychain-root-helper/v1",\
+        "homebrewPrefix":"/opt/homebrew","approvalSource":"\(approvalSource)"}
+        """
+        return try JSONDecoder().decode(DeviceEnrollmentBindingV5.self, from: Data(json.utf8))
     }
 
     @Test("public organisational approval provenance survives binding restart")
@@ -323,6 +403,14 @@ private struct VectorConfiguration: BrewMDMEnrollmentConfigurationReading {
     func read() throws -> BrewMDMEnrollmentConfiguration {
         try BrewMDMEnrollmentConfiguration(
             origin: EnrollmentOrigin(#require(URL(string: origin))), proposedDeviceName: "Mac", proposedPlacement: nil)
+    }
+}
+
+private struct FailingConfiguration: BrewMDMEnrollmentConfigurationReading {
+    let error: any Error
+
+    func read() throws -> BrewMDMEnrollmentConfiguration {
+        throw error
     }
 }
 

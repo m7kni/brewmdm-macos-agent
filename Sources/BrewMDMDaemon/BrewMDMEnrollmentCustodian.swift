@@ -925,8 +925,9 @@ package actor BrewMDMEnrollmentCustodian: DeviceSessionAcquiring {
         return url
     }
 
-    /// An enrolled Mac keeps working from its verified binding when the file and the
-    /// profile are both gone. An unenrolled one waits for either.
+    /// A legacy v4-bound Mac keeps working from its verified binding when the file and the
+    /// profile are both gone. A v5-bound or unenrolled Mac waits for configuration because
+    /// protocol v5 requires a configured origin to open the record.
     private func resumeWithoutConfiguration(
         signingKey: any DeviceIdentitySigningKey,
         fingerprint: Data

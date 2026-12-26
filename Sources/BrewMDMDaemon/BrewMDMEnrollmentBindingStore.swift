@@ -22,13 +22,23 @@ package struct BrewMDMEnrollmentBinding: Equatable, Sendable {
     private(set) var bindingV5: DeviceEnrollmentBindingV5?
 
     init(_ value: DeviceEnrollmentBindingV5) throws {
+        guard let source = DeviceEnrollmentApprovalSourceV5(rawValue: value.approvalSource),
+              source.rawValue.utf8.elementsEqual(value.approvalSource.utf8)
+        else {
+            throw BrewMDMEnrollmentBindingError.invalid
+        }
+        let approvalProvenance: EnrollmentApprovalProvenance
+        switch source {
+        case .interactive: approvalProvenance = .interactive
+        case .preauthorized: approvalProvenance = .organisationalAuthorisation
+        }
         try self.init(
             origin: value.origin, instanceID: value.instanceId, deviceID: value.deviceId, keyID: value.keyId,
             keyFingerprint: DeviceAuthenticationProtocolV2.decodeCanonicalBase64URL(
                 value.deviceKeyFingerprint, expectedByteCount: DeviceAuthenticationV2Limits.digestBytes),
             deviceAuthorityVersion: value.deviceAuthorityVersion, expectedPolicyKeyEpoch: value.expectedPolicyKeyEpoch,
             platform: value.platform, homebrewPrefix: value.homebrewPrefix,
-            approvalProvenance: value.approvalSource == "interactive" ? .interactive : .organisationalAuthorisation
+            approvalProvenance: approvalProvenance
         )
         bindingV5 = value
     }
@@ -267,9 +277,18 @@ package final class DarwinBrewMDMEnrollmentBindingStore: BrewMDMEnrollmentBindin
                 throw BrewMDMEnrollmentBindingError.corrupt
             }
             if isV5 {
+                let origin: String
                 do {
-                    guard let configuration else { throw BrewMDMEnrollmentBindingError.invalid }
-                    let origin = try configuration.read().origin.url.absoluteString
+                    guard let configuration else { throw BrewMDMEnrollmentNotConfigured() }
+                    origin = try configuration.read().origin.url.absoluteString
+                } catch is BrewMDMEnrollmentNotConfigured {
+                    throw BrewMDMEnrollmentNotConfigured()
+                } catch let error as BrewMDMEnrollmentConfigurationError {
+                    throw error
+                } catch {
+                    throw BrewMDMEnrollmentConfigurationError.invalid
+                }
+                do {
                     let value = try DeviceEnrollmentBindingProtocolV5.openRecord(
                         data, publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(publicKeyX963),
                         context: .init(origin: origin, platform: "macos",
