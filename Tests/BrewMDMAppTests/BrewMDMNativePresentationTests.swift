@@ -543,7 +543,7 @@ struct BrewMDMNativePresentationTests {
       ),
       recentOperation: nil
     )
-    let versions = BrewMDMDiagnosticsBundleVersions(
+    let versions = BrewMDMDiagnosticsExportVersions(
       agentVersion: "0.3.0-wave67.test",
       cliVersion: "0.3.0-wave67.test",
       appVersion: "0.3.0-wave67.test",
@@ -588,7 +588,7 @@ struct BrewMDMNativePresentationTests {
     #expect(!operationBundle.contains(operationID.uuidString))
     #expect(!bundle.contains("secret=top-secret"))
     #expect(!bundle.contains("user=alice"))
-    for exclusion in BrewMDMAppDiagnosticsBundle.exclusionList {
+    for exclusion in BrewMDMDiagnosticsBundleFormat.exclusionList {
       #expect(bundle.contains("- \(exclusion)"))
     }
   }

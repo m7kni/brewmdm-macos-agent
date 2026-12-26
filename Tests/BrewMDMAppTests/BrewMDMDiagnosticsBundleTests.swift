@@ -7,7 +7,7 @@ import Testing
 
 @Suite("companion diagnostics bundle log excerpt")
 struct BrewMDMDiagnosticsBundleTests {
-  private static let versions = BrewMDMDiagnosticsBundleVersions(
+  private static let versions = BrewMDMDiagnosticsExportVersions(
     agentVersion: "0.3.0-wave67.test",
     cliVersion: "0.3.0-wave67.test",
     appVersion: "0.3.0-wave67.test",
