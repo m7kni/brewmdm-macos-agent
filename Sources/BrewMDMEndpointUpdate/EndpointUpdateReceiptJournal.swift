@@ -294,9 +294,10 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
     ) throws {
         guard let state else {
             let result = unlinkat(directoryDescriptor, Self.recordName, 0)
-            guard result == 0 || errno == ENOENT, syscalls.fsync(directoryDescriptor) == 0 else {
+            guard result == 0 || errno == ENOENT else {
                 throw EndpointUpdateReceiptJournalError.persistence
             }
+            try EndpointUpdatePOSIXIO.synchronize(directoryDescriptor, syscalls: syscalls)
             return
         }
         let encoded = try encode(state)
@@ -329,14 +330,13 @@ package final class DarwinEndpointUpdateReceiptStore: EndpointUpdateReceiptStori
             throw EndpointUpdateReceiptJournalError.persistence
         }
         try EndpointUpdatePOSIXIO.writeAll(encoded, to: descriptor, syscalls: syscalls)
-        guard syscalls.fsync(descriptor) == 0,
-              renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
-        else {
+        try EndpointUpdatePOSIXIO.synchronize(descriptor, syscalls: syscalls)
+        guard renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0 else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
         published = true
-        guard syscalls.fsync(directoryDescriptor) == 0,
-              try readUnlocked(directoryDescriptor: directoryDescriptor) == state else {
+        try EndpointUpdatePOSIXIO.synchronize(directoryDescriptor, syscalls: syscalls)
+        guard try readUnlocked(directoryDescriptor: directoryDescriptor) == state else {
             throw EndpointUpdateReceiptJournalError.persistence
         }
     }

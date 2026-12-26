@@ -178,6 +178,17 @@ enum EndpointUpdatePOSIXIO {
         }
     }
 
+    static func synchronize(
+        _ descriptor: Int32,
+        syscalls: EndpointUpdatePOSIXSyscalls
+    ) throws {
+        while syscalls.fsync(descriptor) != 0 {
+            guard errno == EINTR else {
+                throw EndpointUpdatePOSIXIOError.persistence
+            }
+        }
+    }
+
     static func isSafeFile(
         _ descriptor: Int32,
         policy: EndpointUpdateFileSafetyPolicy
@@ -233,11 +244,11 @@ enum EndpointUpdatePOSIXIO {
         }
         defer { _ = close(descriptor) }
         guard try isSafeFile(descriptor, policy: policy),
-              unlinkat(directoryDescriptor, name, 0) == 0,
-              syscalls.fsync(directoryDescriptor) == 0
+              unlinkat(directoryDescriptor, name, 0) == 0
         else {
             throw EndpointUpdatePOSIXIOError.persistence
         }
+        try synchronize(directoryDescriptor, syscalls: syscalls)
     }
 
     static func removeSafeTemporaryByStat(
