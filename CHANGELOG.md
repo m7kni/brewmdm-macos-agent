@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.65](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.64...v0.3.65) (2026-12-26)
+
+
+### Features
+
+* **app:** add managed catalogue Refresh control and preserve results while editing search ([#834](https://github.com/m7kni/brewmdm-macos-agent/issues/834)) ([f29d231](https://github.com/m7kni/brewmdm-macos-agent/commit/f29d231c53e9320d6b7144e35a7b35bef4fe7643))
+* **reporting:** upload multi-scope app and definition observations concurrently ([#839](https://github.com/m7kni/brewmdm-macos-agent/issues/839)) ([a2d6ddb](https://github.com/m7kni/brewmdm-macos-agent/commit/a2d6ddbc4802b3a2b4b8132992aca67abc582c6f))
+
+
+### Bug Fixes
+
+* **agent:** replace deprecated non-throwing FileHandle.write(_:) calls ([#836](https://github.com/m7kni/brewmdm-macos-agent/issues/836)) ([ad17250](https://github.com/m7kni/brewmdm-macos-agent/commit/ad17250cd3235a107c53b99aca723f20b0169fd4))
+* **endpoint-update:** retry EINTR consistently across POSIX I/O stores ([#837](https://github.com/m7kni/brewmdm-macos-agent/issues/837)) ([ae2c8eb](https://github.com/m7kni/brewmdm-macos-agent/commit/ae2c8ebcf138a8a27e6d0ba3af34724be96edd15))
+* **inventory:** preserve explicit null licenceExpression during collector encoding ([#838](https://github.com/m7kni/brewmdm-macos-agent/issues/838)) ([24848f7](https://github.com/m7kni/brewmdm-macos-agent/commit/24848f7f0e4c8504174042f6764119ce5b3de9df))
+* reopen the companion after an agent update ([#828](https://github.com/m7kni/brewmdm-macos-agent/issues/828)) ([773bc83](https://github.com/m7kni/brewmdm-macos-agent/commit/773bc83c1381b5b87156f90daf0b14b4202fa722))
+
 ## [0.3.64](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.63...v0.3.64) (2026-12-24)
 
 
