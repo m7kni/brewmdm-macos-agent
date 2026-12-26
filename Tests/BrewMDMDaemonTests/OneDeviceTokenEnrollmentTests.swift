@@ -54,6 +54,17 @@ struct OneDeviceTokenEnrollmentTests {
         let binding = try mac.bindingStore.read(verifyingWith: FixedSigningKey().publicBytes)
         #expect(binding.deviceID == deviceID)
         #expect(binding.approvalProvenance == .organisationalAuthorisation)
+        let record = try Data(contentsOf: mac.bindingFile)
+        let stored = try DeviceEnrollmentBindingProtocolV5.openRecord(
+            record, publicKey: DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL(FixedSigningKey().publicBytes),
+            context: .init(origin: "https://brewmdm.uk", platform: "macos", deviceIdentityCustody: "system-keychain-root-helper/v1")
+        )
+        #expect(stored.claimId == claimID)
+        #expect(stored.approvalSource == "preauthorized")
+        let restarted = ClaimRouteTransport()
+        try await mac.custodian(restarted).establishSession()
+        #expect(await restarted.steps.isEmpty)
+        #expect(try Data(contentsOf: mac.bindingFile) == record)
     }
 
     // Nil is a response that never arrived.
@@ -451,6 +462,7 @@ struct OneDeviceTokenEnrollmentTests {
 /// ownership and the live server are not exercised here.
 private final class EnrollingMac: Sendable {
     private let root: URL
+    var bindingFile: URL { root.appending(path: "home/enrollment-binding.v5") }
     private var custody: URL { root.appending(path: "custody") }
     private var configuration: URL { root.appending(path: "enrollment.v1.json") }
 
@@ -657,6 +669,8 @@ private actor ClaimRouteTransport: EnrollmentHTTPTransport {
         let isReplay = steps.count > 1
         let request = try PreauthorisedEnrollmentProtocolV2.decodeTransport(body)
         #expect(request["messageType"] as? String == "preauthorized-claim-initiation")
+        #expect(request["protocolVersion"] as? Int == 3)
+        #expect(request["deviceIdentityCustody"] as? String == "system-keychain-root-helper/v1")
         claimedTokens.append(try #require(tokens.first {
             request["preAuthorization"] as? String == DeviceAuthenticationProtocolV2.encodeCanonicalBase64URL($0)
         }))
