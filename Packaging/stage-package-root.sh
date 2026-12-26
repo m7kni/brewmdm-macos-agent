@@ -111,6 +111,7 @@ cli_directory="$BREWMDM_PACKAGE_ROOT/usr/local/bin"
     "$app_bundle" \
     "$app_bundle/Contents" \
     "$app_bundle/Contents/MacOS" \
+    "$app_bundle/Contents/Resources" \
     "$BREWMDM_PACKAGE_ROOT/Library" \
     "$BREWMDM_PACKAGE_ROOT/Library/Application Support" \
     "$application_support" \
@@ -133,6 +134,9 @@ stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-containment" "$containment_
 stage_bundle_plist "$repo_root/Packaging/BrewMDMContainment-Info.plist" "$containment_bundle/Contents/Info.plist"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/BrewMDM" "$app_bundle/Contents/MacOS/BrewMDM"
 stage_bundle_plist "$repo_root/Packaging/BrewMDMApp-Info.plist" "$app_bundle/Contents/Info.plist"
+test -f "$repo_root/Packaging/BrewMDMApp.icns"
+/usr/bin/install -m 644 "$repo_root/Packaging/BrewMDMApp.icns" \
+    "$app_bundle/Contents/Resources/BrewMDMApp.icns"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-user-agent" "$application_support/brewmdm-user-agent"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-install-lifecycle" "$application_support/brewmdm-install-lifecycle"
 stage_executable "$BREWMDM_RELEASE_ARTIFACTS/brewmdm-command-observer" "$application_support/brewmdm-command-observer"

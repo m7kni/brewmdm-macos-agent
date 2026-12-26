@@ -146,6 +146,8 @@ sign_app_bundle() {
     bundle=$1
     test -d "$bundle"
     test -f "$bundle/Contents/MacOS/BrewMDM"
+    test -f "$bundle/Contents/Resources/BrewMDMApp.icns"
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")" = BrewMDMApp
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
     brewmdm_run_timestamped_signing \

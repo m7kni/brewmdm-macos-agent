@@ -689,6 +689,7 @@ for directory in \
     "$package_root/Applications/BrewMDM.app" \
     "$package_root/Applications/BrewMDM.app/Contents" \
     "$package_root/Applications/BrewMDM.app/Contents/MacOS" \
+    "$package_root/Applications/BrewMDM.app/Contents/Resources" \
     "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app" \
     "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents" \
     "$package_root/Library/Application Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS" \
@@ -757,6 +758,7 @@ check_extracted_app_bundle() {
     test -d "$bundle"
     /usr/bin/plutil -lint "$bundle/Contents/Info.plist" >/dev/null
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = BrewMDM
+    test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")" = BrewMDMApp
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = app.brewmdm.app
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$bundle/Contents/Info.plist")" = APPL
     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" = 0.0.0
@@ -764,6 +766,56 @@ check_extracted_app_bundle() {
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$bundle/Contents/Info.plist")" = 27.0
     test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$bundle/Contents/Info.plist")" = true
     test ! -e "$bundle/Contents/embedded.provisionprofile"
+    test -d "$bundle/Contents/Resources"
+    check_mode "$bundle/Contents/Resources" 755
+    test -f "$bundle/Contents/Resources/BrewMDMApp.icns"
+    check_mode "$bundle/Contents/Resources/BrewMDMApp.icns" 644
+    python3 -I -B -S - "$bundle/Contents/Resources/BrewMDMApp.icns" <<'PY'
+import struct
+import sys
+
+expected = {
+    b"icp4": 16,
+    b"icp5": 32,
+    b"icp6": 64,
+    b"ic07": 128,
+    b"ic08": 256,
+    b"ic09": 512,
+    b"ic10": 1024,
+    b"ic11": 32,
+    b"ic12": 64,
+    b"ic13": 256,
+    b"ic14": 512,
+}
+with open(sys.argv[1], "rb") as handle:
+    raw = handle.read()
+if len(raw) < 8:
+    raise SystemExit("icns file shorter than 8-byte header")
+magic, total_len = struct.unpack_from(">4sI", raw, 0)
+if magic != b"icns" or total_len != len(raw):
+    raise SystemExit("invalid icns container header")
+offset = 8
+seen = set()
+while offset < len(raw):
+    if offset + 8 > len(raw):
+        raise SystemExit("truncated icns chunk header")
+    ostype, chunk_len = struct.unpack_from(">4sI", raw, offset)
+    if chunk_len <= 8 or offset + chunk_len > len(raw):
+        raise SystemExit("invalid icns chunk length")
+    payload = raw[offset + 8 : offset + chunk_len]
+    if payload[:8] != b"\x89PNG\r\n\x1a\n" or len(payload) < 24:
+        raise SystemExit(f"icns chunk {ostype!r} is not a PNG image")
+    ihdr_len, ihdr_type, width, height = struct.unpack_from(">I4sII", payload, 8)
+    if ihdr_len != 13 or ihdr_type != b"IHDR":
+        raise SystemExit(f"icns chunk {ostype!r} missing PNG IHDR")
+    if ostype in expected and (width != expected[ostype] or height != expected[ostype]):
+        raise SystemExit(f"icns chunk {ostype!r} size {width}x{height} != {expected[ostype]}")
+    seen.add(ostype)
+    offset += chunk_len
+missing = set(expected) - seen
+if missing:
+    raise SystemExit(f"icns missing required chunks: {sorted(missing)}")
+PY
     check_extracted_executable /Applications/BrewMDM.app/Contents/MacOS/BrewMDM app.brewmdm.app
     entitlements="$temporary_root/app-entitlements.plist"
     /usr/bin/codesign -d --xml --entitlements "$entitlements" "$bundle"
@@ -908,6 +960,7 @@ check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMContainment.app
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMContainment.app/Contents/MacOS/brewmdm-containment
 check_payload_file ./Applications/BrewMDM.app/Contents/Info.plist
 check_payload_file ./Applications/BrewMDM.app/Contents/MacOS/BrewMDM
+check_payload_file ./Applications/BrewMDM.app/Contents/Resources/BrewMDMApp.icns
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-user-agent
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-install-lifecycle
 check_payload_file ./Library/Application\ Support/BrewMDM/brewmdm-command-observer
@@ -934,6 +987,7 @@ check_root_bom_file() {
     expected=$(/usr/bin/printf '%s\t0/0\t%s' "$path" "$mode")
     test "$(/usr/bin/lsbom -p f/m "$bom" | /usr/bin/grep -Fx "$expected")" = "$expected"
 }
+check_root_bom_file './Applications/BrewMDM.app/Contents/Resources/BrewMDMApp.icns' 100644
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-endpoint-apply' 100755
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-script-runner' 100755
 check_root_bom_file './Library/Application Support/BrewMDM/brewmdm-command-observer' 100755
