@@ -19,6 +19,27 @@ trap 'status=$?; rm -rf -- "$temporary_root"; exit "$status"' EXIT HUP INT TERM
 
 production_gap_status=0
 
+# Declarative package installation opens Distribution before running any
+# component scripts. A flat component alone can pass signature assessment.
+check_installer_product() (
+    product=$1
+    unpacked=$2
+    identifier=$3
+    version=$4
+    /usr/sbin/pkgutil --expand-full "$product" "$unpacked"
+    distribution="$unpacked/Distribution"
+    if [ ! -f "$distribution" ]; then
+        echo "Missing Distribution in ${product##*/}" >&2
+        exit 1
+    fi
+    test "$(/usr/bin/xmllint --xpath 'string(/installer-gui-script/options/@hostArchitectures)' "$distribution")" = arm64
+    test "$(/usr/bin/xmllint --xpath "count(/installer-gui-script/choice/pkg-ref[@id='$identifier'])" "$distribution")" = 1
+    test "$(/usr/bin/xmllint --xpath "count(/installer-gui-script/pkg-ref[@id='$identifier' and @version='$version'])" "$distribution")" = 1
+    info="$unpacked/BrewMDMAgent.pkg/PackageInfo"
+    test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/@identifier)' "$info")" = "$identifier"
+    test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/@version)' "$info")" = "$version"
+)
+
 # Exercise the very same payload-free assembly used by protected releases.
 # The extracted script only ever executes the synthetic lifecycle below.
 preparation_builder="$repo_root/Packaging/homebrew-preparation-package.sh"
@@ -31,11 +52,10 @@ preparation_lifecycle="$temporary_root/synthetic-lifecycle"
 /usr/bin/printf '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = prepare-homebrew ] || exit 64\nexit 42\n' > "$preparation_lifecycle"
 preparation_package="$temporary_root/preparation.pkg"
 build_homebrew_preparation_package "$temporary_root/preparation-scripts" \
-    "$preparation_lifecycle" app.brewmdm.agent.production 1.2.3 "$preparation_package"
-/usr/sbin/pkgutil --expand-full "$preparation_package" "$temporary_root/preparation-expanded"
-preparation_expanded="$temporary_root/preparation-expanded"
-test "$(/usr/bin/xmllint --xpath 'string(/pkg-info/@identifier)' "$preparation_expanded/PackageInfo")" = \
-    app.brewmdm.agent.production.homebrew-preparation
+    "$preparation_lifecycle" app.brewmdm.agent.production 1.2.3-wave.4.123abcd-production "$preparation_package"
+check_installer_product "$preparation_package" "$temporary_root/preparation-expanded" \
+    app.brewmdm.agent.production.homebrew-preparation 1.2.3-wave.4.123abcd-production
+preparation_expanded="$temporary_root/preparation-expanded/BrewMDMAgent.pkg"
 test ! -e "$preparation_expanded/Payload"
 test -f "$preparation_expanded/Scripts/postinstall"
 test -x "$preparation_expanded/Scripts/brewmdm-install-lifecycle"
@@ -1064,6 +1084,15 @@ sign_payload "$package_root/usr/local/bin/brewmdm" app.brewmdm.cli
     --install-location / \
     --ownership recommended \
     "$component"
+
+/usr/bin/sed \
+    -e 's/__BREWMDM_PACKAGE_IDENTIFIER__/app.brewmdm.agent.production/g' \
+    -e 's/__BREWMDM_PACKAGE_VERSION__/0.0.0-production/g' \
+    "$repo_root/Packaging/Distribution.xml" > "$temporary_root/Distribution.xml"
+/usr/bin/productbuild --distribution "$temporary_root/Distribution.xml" \
+    --package-path "$temporary_root" "$temporary_root/agent-product.pkg"
+check_installer_product "$temporary_root/agent-product.pkg" "$temporary_root/agent-expanded" \
+    app.brewmdm.agent.production 0.0.0-production
 
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/Info.plist
 check_payload_file ./Library/Application\ Support/BrewMDM/BrewMDMDaemon.app/Contents/MacOS/brewmdmd
