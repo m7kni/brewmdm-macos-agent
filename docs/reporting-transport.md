@@ -6,9 +6,8 @@ reader: contributor
 # Reporting transport
 
 `BrewMDMReportingTransport` sends Homebrew inventory and other agent requests.
-It is not a daemon, scheduler, installer or durable delivery system. For an
-inventory report, the caller decides when to collect and report; the library
-neither stores the report nor schedules a retry after it returns.
+For an inventory report, the caller decides when to collect and report; the
+inventory client neither stores the report nor schedules a retry after it returns.
 
 ## Request flow
 
@@ -64,7 +63,7 @@ are not diagnostic output.
 
 ## Receipts and retry limits
 
-A successful response must contain exactly `status` and `receipt`. The receipt
+A successful inventory response must contain exactly `status` and `receipt`. The receipt
 must contain exactly `id`, `collectedAt`, `acceptedAt` and `becameCurrent`.
 The ID is a canonical lowercase UUIDv4 and timestamps must use canonical UTC
 milliseconds. Unknown, missing or substituted fields are terminal failures.
@@ -79,6 +78,35 @@ idempotency key. An ambiguous inventory transport failure or upload
 one fresh session acquisition before resending those bytes; a second `401` is
 terminal. It never recollects while retrying. Retry delays use capped
 exponential jitter, limited by `ReportingRetryPolicy.maximumDelay`.
+
+## Policy application reports
+
+The daemon records policy application acknowledgements and, when a policy
+contains a version-lock assignment, signed version-lock application receipts.
+It keeps pending reports in local journals and attempts delivery again during
+policy convergence or refresh. A reporting failure does not change the policy
+application result.
+
+For either report, an HTTP `401` causes the agent to invalidate the rejected
+session, acquire a session and retry once with the same report. If the retry
+also returns `401`, the acknowledgement stays pending, but the version-lock
+receipt is removed from the pending journal. Version-lock receipts are also
+removed on HTTP `400` or `409`. Before sending, the agent also removes receipts
+for a different device or an older authority version, and receipts with the
+same authority version but a mismatched key. They are not marked as delivered.
+A receipt for the same device with a newer authority version stays pending for
+a reporter using that binding.
+
+Temporary version-lock delivery failures, including HTTP `429`, HTTP `503` and
+transport failures, leave the signed receipt pending for a later attempt with
+the same bytes. Other refused responses also leave it pending, apart from the
+statuses above. A later policy application can produce a new receipt after an
+earlier one was removed.
+
+The unified log uses subsystem `brewmdm` and category
+`version-lock-application-receipt`. The event
+`version-lock-application-receipt-refused` can indicate a removed receipt or a
+response that remains pending; it does not by itself distinguish those cases.
 
 ## App observation receipts
 
@@ -99,7 +127,7 @@ a fixed cancellation error. Other requests on the session can finish. When
 the last copy of a transport goes away, its sessions finish pending work and
 invalidate themselves.
 
-This slice deliberately excludes a daemon, launchd item, installer, enrollment,
+The inventory client excludes a daemon, launchd item, installer, enrollment,
 device lifecycle management, durable offline queue, background delivery,
 reporting cadence, generic credential persistence, package mutation, root
 helper, signing, notarisation and release distribution. Server authorization,
