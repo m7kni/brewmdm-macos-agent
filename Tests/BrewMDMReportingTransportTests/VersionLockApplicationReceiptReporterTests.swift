@@ -85,14 +85,17 @@ struct VersionLockApplicationReceiptReporterTests {
       ))
   }
 
-  @Test("a durable signed receipt survives restart and retries its unchanged bytes")
-  func restartRetryRetainsExactSignedEnvelope() async throws {
+  @Test("a durable signed receipt survives temporary failure and retries unchanged bytes after restart",
+    arguments: [429, 503, nil] as [Int?])
+  func restartRetryRetainsExactSignedEnvelope(statusCode: Int?) async throws {
     let key = P256.Signing.PrivateKey()
     let directory = try makeVersionLockReceiptTestDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let journal = DarwinVersionLockApplicationReceiptJournal(testDirectory: directory)
-    let first = VersionLockReceiptTransport(
-      response: .success(.init(statusCode: 503, retryAfter: nil, body: Data())))
+    let failure: Result<AgentHTTPResponse, AgentHTTPTransportError> = statusCode.map {
+      .success(.init(statusCode: $0, retryAfter: "10", body: Data()))
+    } ?? .failure(.transportFailed)
+    let first = VersionLockReceiptTransport(response: failure)
     let identity = try Self.identity(for: key)
     let reporter = VersionLockApplicationReceiptReporter(
       sessionAcquirer: VersionLockReceiptSessionAcquirer(), transport: first, journal: journal,
@@ -102,6 +105,7 @@ struct VersionLockApplicationReceiptReporterTests {
     await reporter.recordAndDeliver(
       assignment: try Self.assignment(), outcome: .failed, reason: "state-unavailable")
     let persisted = try #require(journal.pending().first)
+    #expect(first.bodies == [persisted])
 
     let restarted = DarwinVersionLockApplicationReceiptJournal(testDirectory: directory)
     let second = VersionLockReceiptTransport(response: .success(Self.validResponse))
@@ -113,6 +117,107 @@ struct VersionLockApplicationReceiptReporterTests {
 
     #expect(second.bodies == [persisted])
     #expect(try restarted.pending().isEmpty)
+  }
+
+  @Test("a version-lock receipt retries a rejected session once", arguments: [true, false])
+  func retriesUnauthorizedOnce(acceptsRefreshedSession: Bool) async throws {
+    let key = P256.Signing.PrivateKey()
+    let journal = InMemoryVersionLockApplicationReceiptJournal()
+    let sessions = try ReportingSessionCacheFixture()
+    let unauthorized = AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    let transport = VersionLockReceiptTransport(responses: [
+      .success(unauthorized), .success(acceptsRefreshedSession ? Self.validResponse : unauthorized),
+    ])
+    let log = VersionLockReceiptLog()
+    let reporter = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: sessions, transport: transport, journal: journal,
+      identity: try Self.identity(for: key), signingKey: VersionLockReceiptSigningKey(key: key),
+      logger: { log.append($0) }
+    )
+
+    await reporter.recordAndDeliver(assignment: try Self.assignment(), outcome: .applied, reason: nil)
+
+    #expect(transport.bodies.count == 2, "Expected one version-lock receipt retry after HTTP 401")
+    #expect(await sessions.invalidationCount == 1)
+    let body = try #require(transport.bodies.first)
+    #expect(transport.bodies == [body, body])
+    #expect(transport.credentials.first === sessions.initial)
+    #expect(transport.credentials.dropFirst().first === sessions.refreshed)
+    #expect(log.events == [acceptsRefreshedSession ? .delivered : .refused])
+    #expect(try await journal.pending().isEmpty)
+
+    await reporter.flushPending()
+    #expect(transport.bodies == [body, body])
+    #expect(await sessions.invalidationCount == 1)
+  }
+
+  @Test("a permanently refused receipt is not posted on later flushes",
+    arguments: [400, 409], [true, false])
+  func retiresPermanentRefusal(statusCode: Int, durable: Bool) async throws {
+    let key = P256.Signing.PrivateKey()
+    let directory = try makeVersionLockReceiptTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal: any VersionLockApplicationReceiptJournal = durable
+      ? DarwinVersionLockApplicationReceiptJournal(testDirectory: directory)
+      : InMemoryVersionLockApplicationReceiptJournal()
+    let sessions = try ReportingSessionCacheFixture()
+    let transport = VersionLockReceiptTransport(
+      response: .success(.init(statusCode: statusCode, retryAfter: nil, body: Data())))
+    let identity = try Self.identity(for: key)
+    let reporter = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: sessions, transport: transport, journal: journal,
+      identity: identity, signingKey: VersionLockReceiptSigningKey(key: key)
+    )
+    await reporter.recordAndDeliver(assignment: try Self.assignment(), outcome: .applied, reason: nil)
+    let refused = try #require(transport.bodies.first)
+
+    let reopened: any VersionLockApplicationReceiptJournal = durable
+      ? DarwinVersionLockApplicationReceiptJournal(testDirectory: directory) : journal
+    let retry = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: sessions, transport: transport, journal: reopened,
+      identity: identity, signingKey: VersionLockReceiptSigningKey(key: key)
+    )
+    await retry.flushPending()
+
+    #expect(transport.bodies == [refused], "A permanently refused receipt must not be resent")
+    #expect(try await reopened.pending().isEmpty)
+    #expect(await sessions.invalidationCount == 0)
+  }
+
+  @Test("a receipt from a different authority version never uses the current reporter's session",
+    arguments: [true, false])
+  func flushChecksAuthorityBeforeSending(superseded: Bool) async throws {
+    let key = P256.Signing.PrivateKey()
+    let directory = try makeVersionLockReceiptTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let journal = DarwinVersionLockApplicationReceiptJournal(testDirectory: directory)
+    let writer = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: VersionLockReceiptSessionAcquirer(),
+      transport: VersionLockReceiptTransport(
+        response: .success(.init(statusCode: 503, retryAfter: nil, body: Data()))),
+      journal: journal, identity: try Self.identity(for: key, authorityVersion: 2),
+      signingKey: VersionLockReceiptSigningKey(key: key)
+    )
+    await writer.recordAndDeliver(assignment: try Self.assignment(), outcome: .applied, reason: nil)
+    let persisted = try #require(journal.pending().first)
+
+    let sessions = try ReportingSessionCacheFixture()
+    let transport = VersionLockReceiptTransport(
+      response: .success(.init(statusCode: 401, retryAfter: nil, body: Data())))
+    let reopened = DarwinVersionLockApplicationReceiptJournal(testDirectory: directory)
+    let reporter = VersionLockApplicationReceiptReporter(
+      sessionAcquirer: sessions, transport: transport, journal: reopened,
+      identity: try Self.identity(for: key, authorityVersion: superseded ? 3 : 1),
+      signingKey: VersionLockReceiptSigningKey(key: key)
+    )
+    await reporter.flushPending()
+    await reporter.flushPending()
+
+    #expect(transport.bodies.isEmpty, "A different authority must not post the receipt")
+    #expect(await sessions.acquisitionCount == 0)
+    #expect(await sessions.invalidationCount == 0)
+    let pending = try DarwinVersionLockApplicationReceiptJournal(testDirectory: directory).pending()
+    #expect(pending == (superseded ? [] : [persisted]))
   }
 
   @Test("a rotated signing authority replaces an undelivered semantic receipt")
@@ -280,16 +385,20 @@ private struct VersionLockReceiptSessionAcquirer: DeviceSessionAcquiring {
 private final class VersionLockReceiptTransport: VersionLockApplicationReceiptTransport,
   @unchecked Sendable
 {
-  let response: Result<AgentHTTPResponse, AgentHTTPTransportError>
+  private let responses: [Result<AgentHTTPResponse, AgentHTTPTransportError>]
   private let lock = NSLock()
-  private var stored: [Data] = []
-  init(response: Result<AgentHTTPResponse, AgentHTTPTransportError>) { self.response = response }
-  var bodies: [Data] { lock.withLock { stored } }
-  func versionLockApplicationReceipt(body: Data, credential _: DeviceSessionCredential) throws
+  private var stored: [(body: Data, credential: DeviceSessionCredential)] = []
+  init(response: Result<AgentHTTPResponse, AgentHTTPTransportError>) { responses = [response] }
+  init(responses: [Result<AgentHTTPResponse, AgentHTTPTransportError>]) { self.responses = responses }
+  var bodies: [Data] { lock.withLock { stored.map { $0.body } } }
+  var credentials: [DeviceSessionCredential] { lock.withLock { stored.map { $0.credential } } }
+  func versionLockApplicationReceipt(body: Data, credential: DeviceSessionCredential) throws
     -> AgentHTTPResponse
   {
-    lock.withLock { stored.append(body) }
-    return try response.get()
+    try lock.withLock {
+      stored.append((body, credential))
+      return try responses[min(stored.count, responses.count) - 1].get()
+    }
   }
 }
 
