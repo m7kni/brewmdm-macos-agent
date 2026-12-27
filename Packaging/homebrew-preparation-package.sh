@@ -20,13 +20,26 @@ scripts=$(CDPATH= cd -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
 exec "$scripts/brewmdm-install-lifecycle" prepare-homebrew
 EOF
     /bin/chmod 755 "$preparation_scripts/postinstall"
+
+    # ManagedAppDistribution reads Distribution before it starts a component.
+    # Use the agent's arm64 system-volume template in a separate directory so
+    # its component name cannot resolve to the agent payload.
+    preparation_product="$preparation_scripts.product"
+    /bin/mkdir -m 700 "$preparation_product"
+    /usr/bin/sed \
+        -e "s/__BREWMDM_PACKAGE_IDENTIFIER__/$preparation_identifier/g" \
+        -e "s/__BREWMDM_PACKAGE_VERSION__/$preparation_version/g" \
+        "$repo_root/Packaging/Distribution.xml" > "$preparation_product/Distribution.xml"
     if [ "$#" -gt 0 ]; then
-        set -- brewmdm_run_timestamped_signing /usr/bin/pkgbuild "$@"
+        run_builder() { brewmdm_run_timestamped_signing "$@"; }
     else
-        set -- /usr/bin/pkgbuild
+        run_builder() { "$@"; }
     fi
-    "$@" --nopayload --scripts "$preparation_scripts" \
-        --identifier "$preparation_identifier" --version "$preparation_version" "$preparation_output"
+    run_builder /usr/bin/pkgbuild --nopayload --scripts "$preparation_scripts" \
+        --identifier "$preparation_identifier" --version "$preparation_version" \
+        "$@" "$preparation_product/BrewMDMAgent.pkg"
+    run_builder /usr/bin/productbuild --distribution "$preparation_product/Distribution.xml" \
+        --package-path "$preparation_product" "$@" "$preparation_output"
 )
 
 notarise_homebrew_preparation_package() {
