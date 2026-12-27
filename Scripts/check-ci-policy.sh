@@ -146,8 +146,8 @@ fi
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-pool|ci-fleet-|macos-26-(arm64|intel)|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
-revision='6db5c3cda055ebb513e7e8233df8672ff34fd1dc'
-core_revision='560cd1b3a2796a99c6873e8e93cc6937fff2c9bb'
+revision='1693dec1411d049a48e69c55e6d5fc418cb6fba3'
+core_revision='77df8dd21080371d5c0e7cef915a409ab9fef585'
 
 # Every job names a GitHub-hosted image, never a private runner. The assertions below also pin which
 # of the two images each job uses.
@@ -522,7 +522,7 @@ linux_neutral_section=$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '            for origin in "https://github.com/m7kni/brewmdm-protocol.git" "https://github.com/brewmdm/protocol.git"; do')" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '                --original "$origin" \')" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "                --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
-test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/brewmdm/protocol.git" \')" -eq 1 || fail
+test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/m7kni/brewmdm-protocol.git" \')" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/protocol-$revision\"")" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc '              --original "https://github.com/m7kni/brewmdm-agent-core.git" \')" -eq 1 || fail
 test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirror \"file:///src/.private-dependencies/agent-core-$core_revision\"")" -eq 1 || fail
