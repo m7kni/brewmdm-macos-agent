@@ -123,6 +123,13 @@ The daemon runs an app observation pass followed by a definition-file pass.
 Each pass can upload up to 8 receipts concurrently, so receipts can arrive out
 of scope order. This limit applies separately to each pass.
 
+Every authenticated `GET /agent/v1/app-reporting/definition-files/scope`,
+including each page, and `POST /agent/v1/app-reporting/definition-files` sends
+`BrewMDM-Definition-Reader: shared-labels-v1`. This advertises the agent's
+[fixed set of reviewed definition files](https://github.com/m7kni/brewmdm-macos-agent/blob/main/Sources/BrewMDMInventoryCollector/DefinitionFileReader.swift).
+The agent refuses a scope that names a path outside that set and sends no
+receipt for it.
+
 After a pass observes a missing route, a temporary server failure or an
 enrolment change, it stops scheduling uploads and cancels the remaining
 in-flight uploads. Some uploads may already have completed. A withdrawn scope
