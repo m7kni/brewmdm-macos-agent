@@ -206,12 +206,23 @@ package struct PolicyApplicationAcknowledgementReporter: Sendable {
     let acknowledgement = report.acknowledgement
     do {
       let body = try Self.encode(acknowledgement)
-      let credential = try await sessionAcquirer.acquireSession()
+      var credential = try await sessionAcquirer.acquireSession()
+      try Task.checkCancellation()
       guard !journal.backoff.isWaiting(at: now()) else { return }
-      let response = try await transport.policyApplicationAcknowledgement(
+      var response = try await transport.policyApplicationAcknowledgement(
         body: body, deliveryID: report.deliveryID, credential: credential
       )
       guard !Task.isCancelled else { throw PolicyApplicationAcknowledgementDeliveryError.cancelled }
+      if response.statusCode == 401 {
+        await sessionAcquirer.invalidateSession(rejectedCredential: credential)
+        credential = try await sessionAcquirer.acquireSession()
+        try Task.checkCancellation()
+        guard !journal.backoff.isWaiting(at: now()) else { return }
+        response = try await transport.policyApplicationAcknowledgement(
+          body: body, deliveryID: report.deliveryID, credential: credential
+        )
+        guard !Task.isCancelled else { throw PolicyApplicationAcknowledgementDeliveryError.cancelled }
+      }
       if response.statusCode == 429 || (response.isServerUnavailable && response.retryAfter != nil) {
         journal.backoff.pause(at: now(), retryAfter: response.retryAfter)
         logger(.refused)

@@ -89,6 +89,15 @@ package final class DarwinVersionLockApplicationReceiptJournal:
     }
   }
 
+  package func retire(receiptID: String) throws {
+    try withLock {
+      var entries = try readEntries()
+      guard let index = entries.firstIndex(where: { !$0.delivered && $0.receiptID == receiptID }) else { return }
+      entries.remove(at: index)
+      try persist(entries)
+    }
+  }
+
   private func withLock<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
     try Self.processLock.withLock { _ in
       try withLockUnlocked(body)

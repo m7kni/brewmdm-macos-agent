@@ -54,6 +54,37 @@ struct PolicyApplicationAcknowledgementReporterTests {
     #expect(await journal.pending().isEmpty)
   }
 
+  @Test("an acknowledgement retries a rejected session once", arguments: [true, false])
+  func retriesUnauthorizedOnce(acceptsRefreshedSession: Bool) async throws {
+    let journal = InMemoryPolicyApplicationAcknowledgementJournal()
+    let sessions = try ReportingSessionCacheFixture()
+    let unauthorized = AgentHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    let transport = AcknowledgementRetryTransport(
+      responses: [unauthorized, acceptsRefreshedSession ? Self.validReceipt : unauthorized])
+    let delivery = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000001"))
+    let reporter = PolicyApplicationAcknowledgementReporter(
+      sessionAcquirer: sessions, transport: transport, journal: journal)
+
+    await reporter.recordAndDeliver(effectiveRevision: 11, outcome: .applied, reason: nil, deliveryID: delivery)
+
+    let requests = await transport.requests
+    #expect(requests.count == 2, "Expected one acknowledgement retry after HTTP 401")
+    #expect(await sessions.invalidationCount == 1)
+    let first = try #require(requests.first)
+    #expect(first.credential === sessions.initial)
+    let retry = try #require(requests.dropFirst().first)
+    #expect(retry.credential === sessions.refreshed)
+    #expect(retry.body == first.body)
+    #expect(requests.map(\.deliveryID) == [delivery, delivery])
+    let pending = await journal.pending()
+    if acceptsRefreshedSession {
+      #expect(pending.isEmpty)
+    } else {
+      let acknowledgement = try PolicyApplicationAcknowledgementProtocolV1.decode(first.body)
+      #expect(pending == [.init(acknowledgement, deliveryID: delivery)])
+    }
+  }
+
   @Test func sameRevisionDeduplicatesPerDeliveryInMemory() async throws {
     let journal = InMemoryPolicyApplicationAcknowledgementJournal()
     let first = try #require(PolicyDeliveryID(wireValue: "b0000000-0000-4000-8000-000000000001"))
@@ -110,6 +141,53 @@ private struct AcknowledgementTransport: PolicyApplicationAcknowledgementTranspo
     body _: Data, deliveryID _: PolicyDeliveryID?, credential _: DeviceSessionCredential
   ) throws -> AgentHTTPResponse {
     try response.get()
+  }
+}
+
+private actor AcknowledgementRetryTransport: PolicyApplicationAcknowledgementTransport {
+  struct Request: Sendable {
+    let body: Data
+    let deliveryID: PolicyDeliveryID?
+    let credential: DeviceSessionCredential
+  }
+
+  private let responses: [AgentHTTPResponse]
+  private(set) var requests: [Request] = []
+
+  init(responses: [AgentHTTPResponse]) { self.responses = responses }
+
+  func policyApplicationAcknowledgement(
+    body: Data, deliveryID: PolicyDeliveryID?, credential: DeviceSessionCredential
+  ) throws -> AgentHTTPResponse {
+    requests.append(.init(body: body, deliveryID: deliveryID, credential: credential))
+    guard requests.count <= responses.count else { throw AgentHTTPTransportError.transportFailed }
+    return responses[requests.count - 1]
+  }
+}
+
+// Match custody's conditional invalidation: rejecting a different object must not refresh the cache.
+actor ReportingSessionCacheFixture: DeviceSessionAcquiring {
+  let initial: DeviceSessionCredential
+  let refreshed: DeviceSessionCredential
+  private var active: DeviceSessionCredential
+  private(set) var acquisitionCount = 0
+  private(set) var invalidationCount = 0
+
+  init() throws {
+    let initial = try DeviceSessionCredential(bytes: Data(repeating: 1, count: 32))
+    self.initial = initial
+    self.active = initial
+    self.refreshed = try DeviceSessionCredential(bytes: Data(repeating: 2, count: 32))
+  }
+
+  func acquireSession() -> DeviceSessionCredential {
+    acquisitionCount += 1
+    return active
+  }
+
+  func invalidateSession(rejectedCredential: DeviceSessionCredential) async {
+    invalidationCount += 1
+    if active === rejectedCredential { active = refreshed }
   }
 }
 
