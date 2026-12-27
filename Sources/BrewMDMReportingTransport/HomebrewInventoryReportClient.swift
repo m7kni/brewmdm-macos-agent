@@ -1,5 +1,6 @@
 import BrewMDMDeviceIdentity
 import BrewMDMProtocol
+import CoreFoundation
 import Foundation
 
 public struct HomebrewInventoryReportReceipt: Equatable, Sendable {
@@ -203,7 +204,11 @@ public struct HomebrewInventoryReportClient: Sendable {
             guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes else {
                 throw HomebrewInventoryReportError.terminal
             }
-            try JSONDuplicateKeyPreflight.validate(data)
+            try HomebrewInventoryReceiptJSONPreflight.validate(
+                data,
+                maximumNestingDepth: DeviceAuthenticationV2Limits.nestingDepth,
+                maximumNodes: DeviceAuthenticationV2Limits.aggregateJsonNodes
+            )
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                 Set(object.keys) == ["status", "receipt"],
                 let statusValue = object["status"] as? String,
@@ -215,7 +220,9 @@ public struct HomebrewInventoryReportClient: Sendable {
                 isCanonicalTimestamp(collectedAt),
                 let acceptedAt = receipt["acceptedAt"] as? String,
                 isCanonicalTimestamp(acceptedAt),
-                let becameCurrent = receipt["becameCurrent"] as? Bool
+                // Foundation also bridges JSON numbers 0 and 1 to Bool.
+                let becameCurrent = receipt["becameCurrent"] as? NSNumber,
+                CFGetTypeID(becameCurrent) == CFBooleanGetTypeID()
             else {
                 throw HomebrewInventoryReportError.terminal
             }
@@ -231,7 +238,7 @@ public struct HomebrewInventoryReportClient: Sendable {
                     id: id,
                     collectedAt: collectedAt,
                     acceptedAt: acceptedAt,
-                    becameCurrent: becameCurrent
+                    becameCurrent: becameCurrent.boolValue
                 )
             )
         } catch let error as HomebrewInventoryReportError {
@@ -250,36 +257,42 @@ public struct HomebrewInventoryReportClient: Sendable {
 
     private static func isCanonicalTimestamp(_ value: String) -> Bool {
         guard value.range(
-            of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$"#,
+            of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z\z"#,
             options: .regularExpression
         ) != nil
         else {
             return false
         }
+        // Round-trip the calendar fields, without rounding fractional seconds.
+        let wholeSeconds = String(value.prefix(19)) + "Z"
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = value.contains(".")
-            ? [.withInternetDateTime, .withFractionalSeconds]
-            : [.withInternetDateTime]
-        return formatter.date(from: value) != nil
+        formatter.formatOptions = [.withInternetDateTime]
+        guard let date = formatter.date(from: wholeSeconds) else { return false }
+        return formatter.string(from: date) == wholeSeconds
     }
 }
 
-private struct JSONDuplicateKeyPreflight {
+struct HomebrewInventoryReceiptJSONPreflight {
     private let source: String
+    private let maximumNestingDepth: Int
+    private let maximumNodes: Int
     private var index: String.Index
+    private var nodes = 0
 
-    private init(source: String) {
+    private init(source: String, maximumNestingDepth: Int, maximumNodes: Int) {
         self.source = source
+        self.maximumNestingDepth = maximumNestingDepth
+        self.maximumNodes = maximumNodes
         index = source.startIndex
     }
 
-    static func validate(_ data: Data) throws {
+    static func validate(_ data: Data, maximumNestingDepth: Int, maximumNodes: Int) throws {
         guard let source = String(data: data, encoding: .utf8), !source.hasPrefix("\u{feff}") else {
             throw HomebrewInventoryReportError.terminal
         }
-        var parser = Self(source: source)
+        var parser = Self(source: source, maximumNestingDepth: maximumNestingDepth, maximumNodes: maximumNodes)
         try parser.skipWhitespace()
-        try parser.parseValue()
+        try parser.parseValue(containerDepth: 0)
         try parser.skipWhitespace()
         guard parser.index == source.endIndex else { throw HomebrewInventoryReportError.terminal }
     }
@@ -290,11 +303,20 @@ private struct JSONDuplicateKeyPreflight {
         }
     }
 
-    private mutating func parseValue() throws {
-        guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
+    private mutating func parseValue(containerDepth: Int) throws {
+        nodes += 1
+        guard nodes <= maximumNodes, index < source.endIndex else {
+            throw HomebrewInventoryReportError.terminal
+        }
         switch source[index] {
-        case "{": try parseObject()
-        case "[": try parseArray()
+        case "{", "[":
+            let depth = containerDepth + 1
+            guard depth <= maximumNestingDepth else { throw HomebrewInventoryReportError.terminal }
+            if source[index] == "{" {
+                try parseObject(depth: depth)
+            } else {
+                try parseArray(depth: depth)
+            }
         case "\"": _ = try parseString()
         default:
             while index < source.endIndex,
@@ -306,7 +328,7 @@ private struct JSONDuplicateKeyPreflight {
         }
     }
 
-    private mutating func parseObject() throws {
+    private mutating func parseObject(depth: Int) throws {
         index = source.index(after: index)
         try skipWhitespace()
         var keys = Set<String>()
@@ -323,7 +345,7 @@ private struct JSONDuplicateKeyPreflight {
             }
             index = source.index(after: index)
             try skipWhitespace()
-            try parseValue()
+            try parseValue(containerDepth: depth)
             try skipWhitespace()
             guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
             if source[index] == "}" {
@@ -336,7 +358,7 @@ private struct JSONDuplicateKeyPreflight {
         }
     }
 
-    private mutating func parseArray() throws {
+    private mutating func parseArray(depth: Int) throws {
         index = source.index(after: index)
         try skipWhitespace()
         if index < source.endIndex, source[index] == "]" {
@@ -344,7 +366,7 @@ private struct JSONDuplicateKeyPreflight {
             return
         }
         while true {
-            try parseValue()
+            try parseValue(containerDepth: depth)
             try skipWhitespace()
             guard index < source.endIndex else { throw HomebrewInventoryReportError.terminal }
             if source[index] == "]" {
