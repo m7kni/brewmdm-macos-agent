@@ -13,6 +13,8 @@ package protocol VersionLockApplicationReceiptJournal: Sendable {
   func enqueue(_ receipt: Data) async throws -> Data?
   func pending() async throws -> [Data]
   func markDelivered(receiptID: String) async throws
+  /// Remove a pending envelope without counting it as a successful application report.
+  func retire(receiptID: String) async throws
 }
 
 package actor InMemoryVersionLockApplicationReceiptJournal: VersionLockApplicationReceiptJournal {
@@ -46,6 +48,10 @@ package actor InMemoryVersionLockApplicationReceiptJournal: VersionLockApplicati
   package func markDelivered(receiptID: String) {
     guard let index = records.firstIndex(where: { $0.receiptID == receiptID }) else { return }
     records[index].delivered = true
+  }
+
+  package func retire(receiptID: String) {
+    records.removeAll { !$0.delivered && $0.receiptID == receiptID }
   }
 }
 
@@ -221,9 +227,39 @@ package struct VersionLockApplicationReceiptReporter: Sendable {
       return
     }
     do {
-      let credential = try await sessionAcquirer.acquireSession()
-      let response = try await transport.versionLockApplicationReceipt(
+      try Task.checkCancellation()
+      let sameDevice = decoded.instanceId == identity.instanceID && decoded.deviceId == identity.deviceID
+      // The shared journal may already contain work from a newer binding than this reporter's.
+      if sameDevice, decoded.deviceAuthorityVersion > identity.deviceAuthorityVersion { return }
+      guard sameDevice, decoded.deviceAuthorityVersion == identity.deviceAuthorityVersion,
+        decoded.deviceKeyId == identity.keyID,
+        decoded.deviceKeyFingerprint == DeviceAuthenticationProtocolV1.encodeCanonicalBase64URL(
+          identity.keyFingerprint)
+      else {
+        try await journal.retire(receiptID: decoded.receiptId)
+        logger(.refused)
+        return
+      }
+
+      var credential = try await sessionAcquirer.acquireSession()
+      try Task.checkCancellation()
+      var response = try await transport.versionLockApplicationReceipt(
         body: receipt, credential: credential)
+      try Task.checkCancellation()
+      if response.statusCode == 401 {
+        await sessionAcquirer.invalidateSession(rejectedCredential: credential)
+        credential = try await sessionAcquirer.acquireSession()
+        try Task.checkCancellation()
+        response = try await transport.versionLockApplicationReceipt(body: receipt, credential: credential)
+        try Task.checkCancellation()
+      }
+      // The route uses the same 401 for a rejected bearer and a stale signing authority.
+      // Stop after the refreshed bearer is refused rather than clearing a good session on every flush.
+      if [400, 401, 409].contains(response.statusCode) {
+        try await journal.retire(receiptID: decoded.receiptId)
+        logger(.refused)
+        return
+      }
       guard response.statusCode == 200, Self.validResponse(response) else {
         logger(.refused)
         return
