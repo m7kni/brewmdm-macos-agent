@@ -159,11 +159,11 @@ perl -0pi -e 's/(library\/swift:6\.4\@sha256:)[0-9a-f]{64}/${1}aaaaaaaaaaaaaaaaa
 expect_failure changed-linux-neutral-swift-image-digest "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/1693dec1411d049a48e69c55e6d5fc418cb6fba3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/e859b8c0dbb0f004729634142920c3667a4463ed/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-protocol-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's/77df8dd21080371d5c0e7cef915a409ab9fef585/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
+perl -0pi -e 's/b47d8e6bde995caabca2b9fc5d0b476876650706/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/ci.yml"
 expect_failure changed-agent-core-revision "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -610,11 +610,11 @@ perl -0pi -e 's/ --filter "\$RUN_PATTERN"/ --filter "\x24{{ inputs.run_pattern }
 expect_failure red-proof-raw-input-in-run "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
-perl -0pi -e 's/1693dec1411d049a48e69c55e6d5fc418cb6fba3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
+perl -0pi -e 's/e859b8c0dbb0f004729634142920c3667a4463ed/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-changed-protocol-revision "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
-perl -0pi -e 's/77df8dd21080371d5c0e7cef915a409ab9fef585/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
+perl -0pi -e 's/b47d8e6bde995caabca2b9fc5d0b476876650706/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' "$temporary_root/red-proof.yml"
 expect_failure red-proof-changed-agent-core-revision "$temporary_root/red-proof.yml"
 
 cp "$red_proof" "$temporary_root/red-proof.yml"
