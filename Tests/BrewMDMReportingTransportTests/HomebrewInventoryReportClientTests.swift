@@ -194,6 +194,25 @@ struct HomebrewInventoryReportClientTests {
         }
     }
 
+    @Test("counts containers for depth and containers and values for the node budget")
+    func receiptPreflightBounds() throws {
+        func validate(_ json: String) throws {
+            try HomebrewInventoryReceiptJSONPreflight.validate(
+                Data(json.utf8),
+                maximumNestingDepth: 2,
+                maximumNodes: 4
+            )
+        }
+
+        try validate(#"{"a":[0,0]}"#)
+        #expect(throws: HomebrewInventoryReportError.terminal) {
+            try validate(#"{"a":[[0]]}"#)
+        }
+        #expect(throws: HomebrewInventoryReportError.terminal) {
+            try validate(#"{"a":[0,0,0]}"#)
+        }
+    }
+
     @Test("retries bounded session acquisition and upload 503 using Retry-After")
     func retriesAcquisitionAndServiceUnavailable() async throws {
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
