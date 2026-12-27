@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.68](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.67...v0.3.68) (2026-12-27)
+
+
+### Features
+
+* **reporting:** advertise the shared definition reader ([#877](https://github.com/m7kni/brewmdm-macos-agent/issues/877)) ([b3d7933](https://github.com/m7kni/brewmdm-macos-agent/commit/b3d793358d5a2582c98eb0c173c217633c9e386c))
+
 ## [0.3.67](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.66...v0.3.67) (2026-12-27)
 
 
