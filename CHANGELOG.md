@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.67](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.66...v0.3.67) (2026-12-27)
+
+
+### Features
+
+* **enrolment:** adopt commitment v2, receipt v2 and binding v5 on macOS ([#853](https://github.com/m7kni/brewmdm-macos-agent/issues/853)) ([19929cc](https://github.com/m7kni/brewmdm-macos-agent/commit/19929ccf3f4e1843b4402cae7b217dac7b020628))
+* **inventory:** read the reviewed Auto-Patch definition files ([#872](https://github.com/m7kni/brewmdm-macos-agent/issues/872)) ([9776292](https://github.com/m7kni/brewmdm-macos-agent/commit/97762924da79b63e24aeda53c8f228de520c5e67))
+* **packaging:** add BrewMDM application icon to BrewMDM.app bundle ([#856](https://github.com/m7kni/brewmdm-macos-agent/issues/856)) ([0ba2015](https://github.com/m7kni/brewmdm-macos-agent/commit/0ba20150dda3b7d8a464f1a500c8975deb7539f8))
+
+
+### Bug Fixes
+
+* **deps:** pin core 0.1.46 and protocol 4.2.1 ([#871](https://github.com/m7kni/brewmdm-macos-agent/issues/871)) ([443b6a1](https://github.com/m7kni/brewmdm-macos-agent/commit/443b6a1717c28bc1b16600b20663aeae0899b125))
+* **inventory:** check receipt types and dates strictly ([#869](https://github.com/m7kni/brewmdm-macos-agent/issues/869)) ([2ed9ad2](https://github.com/m7kni/brewmdm-macos-agent/commit/2ed9ad23d627f365ec5aca47f69db70f248576ca))
+* **receipts:** distinguish permanent refusals from retries ([#868](https://github.com/m7kni/brewmdm-macos-agent/issues/868)) ([503af4e](https://github.com/m7kni/brewmdm-macos-agent/commit/503af4e6ffbf0f8963915345fa2c9c81ccb5939d))
+
 ## [0.3.66](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.65...v0.3.66) (2026-12-26)
 
 
