@@ -119,6 +119,7 @@ struct AgentRequestEntry: Decodable {
     let idempotencyKey: Bool?
     let contentType: String?
     let contentEncoding: String?
+    let definitionReader: String?
     let body: String?
     /// Why no client on this Mac makes the body, or which part of it the test makes itself.
     let bodyNote: String?
@@ -172,6 +173,7 @@ struct AgentRequestEntry: Decodable {
         #expect(request.query == query, "\(name)")
         #expect(request.headers["content-type"] == contentType, "\(name)")
         #expect(request.headers["content-encoding"] == contentEncoding, "\(name)")
+        #expect(request.headers["brewmdm-definition-reader"] == definitionReader, "\(name)")
         #expect((request.headers["idempotency-key"] != nil) == (idempotencyKey ?? false), "\(name)")
         let authorization = request.headers["authorization"]
         switch auth {
