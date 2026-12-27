@@ -68,9 +68,37 @@ set -eu
 echo build >> calls
 n=$(wc -l < calls | tr -d ' ')
 case "$scenario:$n" in
-  recover:3|repeat:3|repeat:4|probe:2)
+  recover:3|repeat:3|repeat:4|probe:2|mixed:4)
     echo '*** Signal 11: Backtracing from ...'
     echo 'closure #1 in AsyncOperationQueue.signalCompletion(_:) + 292 in swift-package'
+    exit 139 ;;
+  dispatch*:2|dispatch-repeat:3|mixed:1|near-*:2)
+    offset=1130
+    manager=_dispatch_mgr_invoke
+    process=swift-package
+    case "$scenario" in
+      dispatch-alt) offset=1120 ;;
+      near-offset) offset=1131 ;;
+      near-manager) manager=_dispatch_other ;;
+      near-process) process=swift-frontend ;;
+    esac
+    if [ "$scenario" != near-signal ]; then
+      echo '*** Signal 11: Backtracing from ...'
+    fi
+    echo 'Thread 2 "DispatchWorker" crashed:'
+    echo
+    if [ "$scenario" = near-thread ]; then
+      echo '0  0xabc other_function + 12 in libdispatch.so'
+      echo 'Thread 3 "DispatchWorker":'
+    fi
+    echo "0  0xabc _dispatch_event_loop_drain + $offset in libdispatch.so"
+    echo "1  0xdef $manager + 42 in libdispatch.so"
+    echo 'Thread 4:'
+    if [ "$scenario" != near-planning ]; then
+      echo "0  0xabc TaskPlanning + 12 in $process at swift-build/Sources/SWBCore/TaskPlanning.swift:10:1"
+    fi
+    echo '1  0xdef other_function + 12 in swift-package'
+    if [ "$scenario" = near-status ]; then exit 1; fi
     exit 139 ;;
   other:3) exit 139 ;;
   compile:1) exit 1 ;;
@@ -99,6 +127,15 @@ BUILD
   check_build recover 0 4 1
   check_build probe 0 4 1
   check_build repeat 139 4 1
+  check_build dispatch 0 4 1
+  check_build dispatch-alt 0 4 1
+  check_build dispatch-repeat 139 3 1
+  # A crash in the restored build cannot spend a second retry on a different trace.
+  check_build mixed 139 4 1
+  for mismatch in offset manager process signal thread planning; do
+    check_build "near-$mismatch" 139 2 0
+  done
+  check_build near-status 1 2 0
   check_build other 139 3 0
   check_build compile 1 1 0
   check_build unrelated 1 2 0

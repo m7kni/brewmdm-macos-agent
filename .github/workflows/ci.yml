@@ -261,10 +261,22 @@ jobs:
               --original "https://github.com/m7kni/brewmdm-protocol.git" \
               --mirror "file:///src/.private-dependencies/protocol-1693dec1411d049a48e69c55e6d5fc418cb6fba3"
             export LINUX_NEUTRAL_SWIFTPM_SCRATCH=/tmp/linux-neutral-swiftpm
-            # Swift Build can crash in its own task queue while planning a target.
-            # Allow one retry across all phases, only for that SwiftPM backtrace.
+            # Share one retry across all phases for the two known SwiftPM planning crashes.
             build_log=/tmp/linux-neutral-build.log
             retried=0
+            dispatch_planning_crash() {
+              # The planning frame can be on another thread, but both dispatch frames
+              # must head the crashed worker stack, not merely appear in the log.
+              awk '"'"'
+                /^Thread 2 "DispatchWorker" crashed:$/ { worker = 1; next }
+                /^[[:space:]]*$/ { next }
+                worker == 1 && /^ *0 +.* _dispatch_event_loop_drain \+ 11[23]0 in libdispatch[.]so( |$)/ { worker = 2; next }
+                worker == 2 && /^ *1 +.* _dispatch_mgr_invoke \+ [0-9]+ in libdispatch[.]so( |$)/ { crashed = 1 }
+                { worker = 0 }
+                / in swift-package( |$)/ && /swift-build.*[Pp]lan|TaskPlanning/ { planning = 1 }
+                END { exit !(crashed && planning) }
+              '"'"' "$build_log"
+            }
             build_neutral() {
               local rc
               while true; do
@@ -272,11 +284,11 @@ jobs:
                 rc=$?
                 if (( rc != 139 || retried )) ||
                    ! grep -Fq "*** Signal 11:" "$build_log" ||
-                   ! grep -Eq "AsyncOperationQueue[.].* in swift-package( |$)" "$build_log"; then
+                   ! { grep -Eq "AsyncOperationQueue[.].* in swift-package( |$)" "$build_log" || dispatch_planning_crash; }; then
                   return "$rc"
                 fi
                 retried=1
-                echo "Retrying Linux-neutral build once after swift-package crashed in AsyncOperationQueue" >&2
+                echo "Retrying Linux-neutral build once after a known swift-package planning crash" >&2
               done
             }
             build_neutral
