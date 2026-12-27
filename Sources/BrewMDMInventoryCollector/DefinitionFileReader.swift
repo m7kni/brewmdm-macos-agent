@@ -10,6 +10,10 @@ public enum DefinitionFileLocations {
         "LabelVersionHelper.zsh",
         "fragments/functions.sh",
         "fragments/labels/audacity3.sh",
+        "fragments/labels/firefoxpkg.sh",
+        "fragments/labels/googlechromepkg.sh",
+        "fragments/labels/microsoftedge.sh",
+        "fragments/labels/nextcloud.sh",
     ]
 }
 
