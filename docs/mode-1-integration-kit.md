@@ -52,10 +52,10 @@ broader grant.
    digest before uploading the package to the device-management service.
 2. Confirm the package is a Developer ID package and that Gatekeeper accepts it:
 
-   ```sh
-   shasum -a 256 -c BrewMDM-<version>-<variant>.pkg.sha256
-   spctl --assess --type install --verbose=4 BrewMDM-<version>-<variant>.pkg
-   ```
+    ```sh
+    shasum -a 256 -c BrewMDM-<version>-<variant>.pkg.sha256
+    spctl --assess --type install --verbose=4 BrewMDM-<version>-<variant>.pkg
+    ```
 
 3. For a test package, use only a disposable lab group. A test package has
    prefix `uk.brewmdm`; a production package has prefix `app.brewmdm`.
