@@ -11,7 +11,7 @@ inventory client neither stores the report nor schedules a retry after it return
 
 ## Request flow
 
-1. Collect one `HomebrewInventorySnapshotV1`, encode it as JSON, and require a
+1. Collect one `HomebrewInventorySnapshotV2`, encode it as JSON, and require a
    successful protocol decode/verification before it can be sent.
 2. Obtain an in-memory device session through the fixed device-authentication
    challenge and session exchange.
@@ -65,8 +65,17 @@ are not diagnostic output.
 
 A successful inventory response must contain exactly `status` and `receipt`. The receipt
 must contain exactly `id`, `collectedAt`, `acceptedAt` and `becameCurrent`.
-The ID is a canonical lowercase UUIDv4 and timestamps must use canonical UTC
-milliseconds. Unknown, missing or substituted fields are terminal failures.
+The ID is a canonical lowercase UUIDv4. Timestamps must be valid UTC calendar
+dates in `YYYY-MM-DDTHH:MM:SSZ` form, with optional fractional seconds before
+`Z`. `becameCurrent` must be a JSON boolean, not a number. The response must
+fit the authentication ingress byte, nesting depth and aggregate JSON node
+limits in `DeviceAuthenticationV2Limits`. Unknown, missing or substituted fields,
+invalid values and responses exceeding those limits are terminal failures for
+that report call.
+
+If your inventory endpoint returns numeric values for `becameCurrent`, invalid
+dates or an over-limit response, change it to return a valid receipt. Otherwise
+the agent treats the upload as failed even if the server committed the snapshot.
 
 The module retains the encoded report in memory for the duration of a single
 call. `HomebrewInventoryReportClient.report()` sets the local attempt budgets
