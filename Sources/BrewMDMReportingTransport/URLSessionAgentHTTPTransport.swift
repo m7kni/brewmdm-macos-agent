@@ -1179,6 +1179,11 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
     request.httpMethod = method
     // Every caller refuses a Content-Encoding reply, so ask for an identity one on all requests.
     request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    // Advertise the fixed set in DefinitionFileLocations on every page and receipt.
+    // The server can still return the original Audacity scope.
+    if path == Self.definitionFileScopePath || path == Self.definitionFileReceiptPath {
+      request.setValue("shared-labels-v1", forHTTPHeaderField: "BrewMDM-Definition-Reader")
+    }
     if scriptReadiness {
       request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
     }
