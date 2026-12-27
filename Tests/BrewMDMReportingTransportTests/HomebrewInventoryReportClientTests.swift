@@ -158,6 +158,42 @@ struct HomebrewInventoryReportClientTests {
         }
     }
 
+    @Test("preserves genuine JSON booleans in the receipt", arguments: [false, true])
+    func receiptBooleanFlag(_ flag: Bool) async throws {
+        let client = try clientWithReceipt(committedResponse(becameCurrent: flag))
+        let result = try await client.report()
+        #expect(result.receipt.becameCurrent == flag)
+    }
+
+    @Test("rejects numeric becameCurrent as terminal", arguments: [0, 1])
+    func receiptNumericFlag(_ flag: Int) async throws {
+        let client = try clientWithReceipt(committedResponse(becameCurrent: flag))
+        await #expect(throws: HomebrewInventoryReportError.terminal, "Numeric becameCurrent must be terminal") {
+            _ = try await client.report()
+        }
+    }
+
+    @Test("rejects impossible receipt calendar dates", arguments: ["collectedAt", "acceptedAt"])
+    func receiptImpossibleDate(_ field: String) async throws {
+        let impossible = "2026-02-30T08:00:00.000Z"
+        let client = try clientWithReceipt(committedResponse(
+            collectedAt: field == "collectedAt" ? impossible : "2026-08-03T08:00:00Z",
+            acceptedAt: field == "acceptedAt" ? impossible : "2026-08-03T08:00:01.123456Z"
+        ))
+        await #expect(throws: HomebrewInventoryReportError.terminal, "Impossible receipt dates must be terminal") {
+            _ = try await client.report()
+        }
+    }
+
+    @Test("rejects an over-nested inventory receipt as terminal")
+    func receiptOverNested() async throws {
+        let nested = (0..<24).reduce(true as Any) { value, _ in [value] }
+        let client = try clientWithReceipt(committedResponse(becameCurrent: nested))
+        await #expect(throws: HomebrewInventoryReportError.terminal) {
+            _ = try await client.report()
+        }
+    }
+
     @Test("retries bounded session acquisition and upload 503 using Retry-After")
     func retriesAcquisitionAndServiceUnavailable() async throws {
         let credential = try DeviceSessionCredential(bytes: Data(0 ..< 32))
@@ -391,15 +427,30 @@ private func reportSnapshot() throws -> HomebrewInventorySnapshotV2 {
     )
 }
 
-private func committedResponse() throws -> Data {
+private func clientWithReceipt(_ body: Data) -> HomebrewInventoryReportClient {
+    HomebrewInventoryReportClient(
+        collect: { try reportSnapshot() },
+        sessionAcquirer: ReportTestSessions(),
+        transport: ReportTestTransport(inventoryResults: [
+            .success(AgentHTTPResponse(statusCode: 200, retryAfter: nil, body: body)),
+        ]),
+        sleep: { _ in }
+    )
+}
+
+private func committedResponse(
+    collectedAt: String = "2026-08-03T08:00:00Z",
+    acceptedAt: String = "2026-08-03T08:00:01.123456Z",
+    becameCurrent: Any = true
+) throws -> Data {
     try JSONSerialization.data(
         withJSONObject: [
             "status": "committed",
             "receipt": [
                 "id": "123e4567-e89b-42d3-a456-426614174001",
-                "collectedAt": "2026-08-03T08:00:00Z",
-                "acceptedAt": "2026-08-03T08:00:01.123456Z",
-                "becameCurrent": true,
+                "collectedAt": collectedAt,
+                "acceptedAt": acceptedAt,
+                "becameCurrent": becameCurrent,
             ],
         ],
         options: [.sortedKeys]
