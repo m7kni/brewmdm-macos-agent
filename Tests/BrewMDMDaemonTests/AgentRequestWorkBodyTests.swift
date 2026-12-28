@@ -148,6 +148,10 @@ enum AgentRequestConsole {
         "managed-items-query": { sender, _ in
             _ = await submitter(sender).managedCatalogue(try .init(search: nil, cursor: nil), for: user)
         },
+        "managed-items-query-store-apps": { sender, _ in
+            _ = await submitter(sender).managedCatalogue(
+                try .init(search: nil, cursor: nil, version: .storeApps), for: user)
+        },
         "managed-items-query-packages": { sender, _ in
             _ = await submitter(sender).managedCatalogue(
                 try .init(search: nil, cursor: nil, version: .packages), for: user)

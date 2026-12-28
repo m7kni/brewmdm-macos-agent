@@ -455,6 +455,9 @@ struct AgentRequestSender: Sendable {
                 body: $1.data, idempotencyKey: identifier, credential: $0.session)
         },
         "managed-items-query": { _ = try await $0.agent.managedCatalogueQuery(body: $1.data, credential: $0.session) },
+        "managed-items-query-store-apps": {
+            _ = try await $0.agent.managedCatalogueQuery(body: $1.data, credential: $0.session)
+        },
         "managed-items-query-packages": {
             _ = try await $0.agent.managedCatalogueQuery(body: $1.data, credential: $0.session)
         },

@@ -103,7 +103,7 @@ struct ManagedCataloguePayloadTests {
     let decoded = try #require(unarchived)
     #expect(decoded.query.category == "Productivity")
     #expect(decoded.query.search == "Synthetic")
-    #expect(decoded.query.version == .storeApps)
+    #expect(decoded.query.version == .installState)
   }
 
   @Test("a call from a companion that predates App Store items is read as a signed-package query")
@@ -119,7 +119,7 @@ struct ManagedCataloguePayloadTests {
   }
 
   // 259 and -253 would read as version 3 if the number were cut to one byte.
-  @Test("a query that names a version this daemon does not know is refused", arguments: [1, 4, 259, -253])
+  @Test("a query that names a version this daemon does not know is refused", arguments: [1, 5, 259, -253])
   func queryWithUnknownVersionIsRefused(_ version: Int) throws {
     #expect(try Self.query(version: 3)?.query.version == .storeApps)
     #expect(try Self.query(version: version) == nil)
