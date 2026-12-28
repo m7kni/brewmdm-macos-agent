@@ -191,13 +191,16 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
     do {
       let localUser = try Self.managedUser(user)
       let (transport, credential) = try await requestContext()
-      let result = try await Self.managedPage(query, for: localUser, transport: transport, credential: credential)
-      // A server that does not know v3 answers its first query with a data-free 400. A
+      var asked = query
+      var result = try await Self.managedPage(asked, for: localUser, transport: transport, credential: credential)
+      // A server that does not know a version answers its first query with a data-free 400. A
       // later page keeps the version of its cursor, so it has nothing to fall back to.
-      guard query.version == .storeApps, query.cursor == nil, result == .unavailable(.httpStatus(400)) else { return result }
-      let packages = try BrewMDMManagedCatalogueQuery(
-        search: query.search, category: query.category, cursor: nil, version: .packages)
-      return try await Self.managedPage(packages, for: localUser, transport: transport, credential: credential)
+      while asked.cursor == nil, result == .unavailable(.httpStatus(400)), let older = asked.version.older {
+        asked = try BrewMDMManagedCatalogueQuery(
+          search: query.search, category: query.category, cursor: nil, version: older)
+        result = try await Self.managedPage(asked, for: localUser, transport: transport, credential: credential)
+      }
+      return result
     } catch {
       return Self.managedTransportFailure(error)
     }
@@ -215,6 +218,9 @@ package struct BrewMDMDaemonSelfInstallSubmitter: BrewMDMDaemonSelfInstallSubmit
       case .storeApps:
         try encodeManaged(ManagedCatalogueQueryRequestV3(
           schemaVersion: 3, localUser: user, search: query.search, category: query.category, cursor: query.cursor))
+      case .installState:
+        try encodeManaged(ManagedCatalogueQueryRequestV4(
+          schemaVersion: 4, localUser: user, search: query.search, category: query.category, cursor: query.cursor))
       }
     let response = try await transport.managedCatalogueQuery(body: body, credential: credential)
     return managedResult(response, success: [200]) { data in

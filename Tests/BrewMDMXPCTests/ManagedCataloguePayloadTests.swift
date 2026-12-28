@@ -103,7 +103,7 @@ struct ManagedCataloguePayloadTests {
     let decoded = try #require(unarchived)
     #expect(decoded.query.category == "Productivity")
     #expect(decoded.query.search == "Synthetic")
-    #expect(decoded.query.version == .storeApps)
+    #expect(decoded.query.version == .installState)
   }
 
   @Test("a call from a companion that predates App Store items is read as a signed-package query")

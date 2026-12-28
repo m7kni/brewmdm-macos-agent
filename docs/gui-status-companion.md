@@ -27,6 +27,18 @@ The daemon validates the request, adds the local macOS user it learned from the 
 
 The **Packages and App Store** list works the same way. It shows signed packages, and App Store apps that the organisation has licensed and made optional for this Mac, each with the state of any request. A request names only the item and the offer it was shown, and for a signed package also the revision. The control plane decides it, and any install then reaches the Mac through device management, not through this app or the daemon. The daemon asks for a page that holds both kinds of item. A control plane that does not support App Store items refuses that page, and the daemon then asks again for signed packages alone.
 
+Each row also says whether this Mac has the app, from the inventory the control plane holds. The control plane decides; the app never compares versions. A request button appears only when the control plane says a request is possible.
+
+| Label | Button |
+| --- | --- |
+| Not installed | Request |
+| Installed, version, Up to date | None |
+| Installed, version, Update available | Update |
+| Installed, version | None |
+| Installed version: Unknown | Request |
+
+The version is left out when the control plane does not know it. An App Store request that has finished then reads **Last request: completed**, because the app may since have been removed. The daemon asks for this information first, then for both kinds of item without it, then for signed packages alone, moving on only when the control plane refuses a first page. A page from an older control plane has no label and offers **Request** as before.
+
 Choose **Refresh** to reload the current search, category and page, including the status of a recorded request. Editing the search field leaves the displayed results in place and cancels any open request confirmation. Choose **Search** or press Return to run the edited search. If the search is invalid, correct it and search again; refreshing instead starts at the beginning of the catalogue.
 
 ## Companion updates

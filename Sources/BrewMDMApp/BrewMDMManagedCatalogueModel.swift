@@ -33,6 +33,8 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     let key: UUID
     let target: Target
     let title: String
+    /// The Mac has an older copy, so the confirmation asks for an update.
+    let isUpdate: Bool
   }
 
   struct Page {
@@ -40,6 +42,8 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     let version: BrewMDMManagedCatalogueVersion
     var rows: [ManagedCatalogueItemV2]
     var storeRows: [ManagedCatalogueStoreItemV3]
+    /// Keyed by item ID. Empty for a page from a server older than v4.
+    var installs: [String: BrewMDMManagedInstall] = [:]
     let next: String?
     /// The category this page is filtered to; nil browses every category.
     var category: String?
@@ -119,7 +123,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   /// Reloads the current search, category and page position, or browses from the start when idle.
   func refresh() async {
-    let target = currentQuery ?? PageQuery(search: nil, category: nil, cursor: nil, lastItemID: nil, version: .storeApps)
+    let target = currentQuery ?? PageQuery(search: nil, category: nil, cursor: nil, lastItemID: nil, version: .installState)
     await load(
       search: target.search, category: target.category, cursor: target.cursor,
       after: target.lastItemID, version: target.version)
@@ -137,7 +141,7 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   private func load(
     search: String?, category: String?, cursor: String?, after lastItemID: String?,
-    version: BrewMDMManagedCatalogueVersion = .storeApps, clearsRecordedIntent: Bool = true
+    version: BrewMDMManagedCatalogueVersion = .installState, clearsRecordedIntent: Bool = true
   ) async {
     guard !Task.isCancelled else { return }
     let ticket = UUID()
@@ -167,8 +171,8 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
         return
       }
       present(Page(
-        version: reply.version, rows: reply.items, storeRows: reply.storeItems, next: reply.nextCursor,
-        category: query.category))
+        version: reply.version, rows: reply.items, storeRows: reply.storeItems, installs: reply.installs,
+        next: reply.nextCursor, category: query.category))
     } catch {
       guard exchange == ticket else { return }
       guard !Task.isCancelled else { invalidatePage(); return }
@@ -213,7 +217,16 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
 
   private func selection(_ target: Target?, title: String, in page: Page) -> Selection? {
     guard let target, selectable(target, in: page) else { return nil }
-    return Selection(pageID: page.id, key: UUID(), target: target, title: title)
+    return Selection(pageID: page.id, key: UUID(), target: target, title: title, isUpdate: isUpdate(target, in: page))
+  }
+
+  private func isUpdate(_ target: Target, in page: Page) -> Bool {
+    let itemID =
+      switch target {
+      case .package(let selection): selection.itemID
+      case .storeApp(let selection): selection.itemID
+      }
+    return page.installs[itemID]?.state == .updateAvailable
   }
 
   private func selectable(_ target: Target, in page: Page) -> Bool {
@@ -325,7 +338,9 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
         page.action = .submitting
       case .retry:
         if let offer = self.offer(for: intent.target, in: page), offer.requestAvailable {
-          page.action = .retry(Selection(pageID: page.id, key: intent.key, target: intent.target, title: offer.title))
+          page.action = .retry(Selection(
+            pageID: page.id, key: intent.key, target: intent.target, title: offer.title,
+            isUpdate: isUpdate(intent.target, in: page)))
         }
       case .recorded:
         if offer(for: intent.target, in: page) != nil { page.action = .recorded }
@@ -346,16 +361,63 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
   }
 }
 
+/// What a catalogue row says about the app on this Mac. The server decides the state and
+/// whether a request is possible; nothing here compares versions. A nil install is a page
+/// from a server older than v4, which reads as it did before.
+enum BrewMDMCatalogueRowText {
+  static func installLabel(_ install: BrewMDMManagedInstall?) -> String? {
+    guard let install else { return nil }
+    let installed = install.version.map { "Installed \($0)" } ?? "Installed"
+    return switch install.state {
+    case .notInstalled: "Not installed"
+    case .upToDate: "\(installed) · Up to date"
+    case .updateAvailable: "\(installed) · Update available"
+    case .installed: installed
+    case .unknown: "Installed version: Unknown"
+    }
+  }
+
+  /// The row's button, or nil when there is nothing to request.
+  static func buttonTitle(_ install: BrewMDMManagedInstall?, requestAvailable: Bool) -> String? {
+    guard requestAvailable else { return nil }
+    return switch install?.state {
+    case .updateAvailable: "Update"
+    case .upToDate, .installed: nil
+    case .notInstalled, .unknown, nil: "Request"
+    }
+  }
+
+  /// A current or installed app needs no explanation for having no button.
+  static func showsNotAvailable(_ install: BrewMDMManagedInstall?, requestAvailable: Bool) -> Bool {
+    !requestAvailable && install?.state != .upToDate && install?.state != .installed
+  }
+
+  static func confirmation(_ selection: BrewMDMManagedCatalogueModel.Selection) -> String {
+    switch selection.target {
+    case .package(let package):
+      let request = selection.isUpdate
+        ? "Request an update of \(selection.title) to version \(package.targetVersion)."
+        : "Request \(selection.title), version \(package.targetVersion)."
+      return "\(request) The app sends a request only; it does not install the package."
+    case .storeApp:
+      let request = selection.isUpdate ? "Request an update of \(selection.title)" : "Request \(selection.title)"
+      return "\(request) from the App Store, using your organisation's licence. This app sends a request only; it does not install anything."
+    }
+  }
+}
+
 /// What the companion says about a licensed App Store request. The server reports a state
 /// and, for a held or ended request, a short code or a sentence from the device.
 enum BrewMDMStoreRequestText {
-  static func state(_ state: ManagedCatalogueStoreStateV3) -> String {
+  /// Beside an install state, a finished request is about the request, not the app: it must
+  /// not read "Installed" under "Not installed".
+  static func state(_ state: ManagedCatalogueStoreStateV3, besideInstallState: Bool = false) -> String {
     switch state {
     case .awaitingLicence: "Requested, waiting for a licence"
     case .onHold: "On hold"
     case .queued: "Requested, waiting to install"
     case .awaitingConfirmation: "Requested, waiting for this Mac to confirm the install"
-    case .confirmed: "Installed"
+    case .confirmed: besideInstallState ? "Last request: completed" : "Installed"
     case .failed: "Not installed"
     }
   }

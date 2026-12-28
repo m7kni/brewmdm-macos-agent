@@ -343,22 +343,28 @@ struct BrewMDMDaemonSelfInstallSubmitterTests {
         }
     }
 
-    @Test("a browse asks for App Store items; only a server that refuses that page is asked for packages alone")
+    @Test("a browse asks for install state, then App Store items, then packages, only while the server refuses")
     func managedStoreBrowseFallsBack() async throws {
+        let installs = Data(#"{"schemaVersion":4,"items":[],"storeItems":[],"nextCursor":null}"#.utf8)
         let both = Data(#"{"schemaVersion":3,"items":[],"storeItems":[],"nextCursor":null}"#.utf8)
         let packages = Data(#"{"schemaVersion":2,"items":[],"nextCursor":null}"#.utf8)
         let cursor = "012345678901234567890123456789012345678901234567890123456789abcdeQ"
         let first = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: nil)
         let later = try BrewMDMManagedCatalogueQuery(search: "Synthetic", cursor: cursor)
         let cases: [StoreBrowseCase] = [
-            .init(first, [Self.jsonResponse(200, both)], [3], .available(both)),
-            .init(first, [Self.jsonResponse(400, Data()), Self.jsonResponse(200, packages)], [3, 2], .available(packages)),
-            .init(first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data())], [3, 2], .unavailable(.httpStatus(400))),
-            .init(later, [Self.jsonResponse(400, Data())], [3], .unavailable(.httpStatus(400))),
-            .init(first, [Self.jsonResponse(503, Data())], [3], .unavailable(.httpStatus(503))),
-            .init(first, [Self.jsonResponse(403, Data())], [3], .denied),
+            .init(first, [Self.jsonResponse(200, installs)], [4], .available(installs)),
+            .init(first, [Self.jsonResponse(400, Data()), Self.jsonResponse(200, both)], [4, 3], .available(both)),
+            .init(
+                first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data()), Self.jsonResponse(200, packages)],
+                [4, 3, 2], .available(packages)),
+            .init(
+                first, [Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data()), Self.jsonResponse(400, Data())],
+                [4, 3, 2], .unavailable(.httpStatus(400))),
+            .init(later, [Self.jsonResponse(400, Data())], [4], .unavailable(.httpStatus(400))),
+            .init(first, [Self.jsonResponse(503, Data())], [4], .unavailable(.httpStatus(503))),
+            .init(first, [Self.jsonResponse(403, Data())], [4], .denied),
             // A server answers in the version it was asked for.
-            .init(first, [Self.jsonResponse(200, packages)], [3], .unavailable(.invalidResponse)),
+            .init(first, [Self.jsonResponse(200, both)], [4], .unavailable(.invalidResponse)),
         ]
         for browse in cases {
             let transport = CatalogueTransportRecorder(

@@ -539,7 +539,8 @@ public struct URLSessionAgentHTTPTransport: AgentHTTPTransport, PolicyHTTPTransp
       body: body,
       bodyLimit: 2048,
       responseBodyLimit: max(
-        CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, CatalogueLimitsV1.managedPageV3ResponseBytesMaximum),
+        CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, CatalogueLimitsV1.managedPageV3ResponseBytesMaximum,
+        CatalogueLimitsV1.managedPageV4ResponseBytesMaximum),
       path: Self.managedCatalogueQueryPath,
       idempotencyKey: nil,
       credential: credential

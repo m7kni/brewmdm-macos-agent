@@ -8,6 +8,23 @@ package enum BrewMDMManagedCatalogueVersion: UInt8, Equatable, Sendable {
   case packages = 2
   /// Signed packages and licensed App Store apps.
   case storeApps = 3
+  /// Both kinds of item, each with what the server knows is installed on this Mac.
+  case installState = 4
+
+  /// The version to browse with when a server does not know this one.
+  package var older: Self? { Self(rawValue: rawValue - 1) }
+}
+
+/// What the server says about a listed item on this Mac. The companion never compares
+/// versions itself.
+package struct BrewMDMManagedInstall: Equatable, Sendable {
+  package let state: ManagedCatalogueInstallStateV4
+  package let version: String?
+
+  package init(state: ManagedCatalogueInstallStateV4, version: String? = nil) {
+    self.state = state
+    self.version = version
+  }
 }
 
 package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
@@ -19,7 +36,7 @@ package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
   package let cursor: String?
 
   package init(
-    search: String?, category: String? = nil, cursor: String?, version: BrewMDMManagedCatalogueVersion = .storeApps
+    search: String?, category: String? = nil, cursor: String?, version: BrewMDMManagedCatalogueVersion = .installState
   ) throws {
     guard search.map({ $0.utf8.count <= CatalogueLimitsV1.managedSearchUtf8BytesMaximum }) ?? true,
       category.map(BrewMDMManagedCataloguePayload.validCategory) ?? true,
@@ -33,20 +50,25 @@ package struct BrewMDMManagedCatalogueQuery: Equatable, Sendable {
   }
 }
 
-/// A checked page of either version. A signed-package page has no store items.
+/// A checked page of any version. A signed-package page has no store items, and only a
+/// v4 page says what is installed.
 package struct BrewMDMManagedCataloguePage: Equatable, Sendable {
   package let version: BrewMDMManagedCatalogueVersion
   package let items: [ManagedCatalogueItemV2]
   package let storeItems: [ManagedCatalogueStoreItemV3]
+  /// Keyed by item ID. Empty for a page from a server older than v4.
+  package let installs: [String: BrewMDMManagedInstall]
   package let nextCursor: String?
 
   package init(
     version: BrewMDMManagedCatalogueVersion, items: [ManagedCatalogueItemV2],
-    storeItems: [ManagedCatalogueStoreItemV3] = [], nextCursor: String?
+    storeItems: [ManagedCatalogueStoreItemV3] = [], installs: [String: BrewMDMManagedInstall] = [:],
+    nextCursor: String?
   ) {
     self.version = version
     self.items = items
     self.storeItems = storeItems
+    self.installs = installs
     self.nextCursor = nextCursor
   }
 }
@@ -106,7 +128,8 @@ package enum BrewMDMManagedCataloguePayload {
   // Only the page has the 4 MiB frame. A selection result contains one summary;
   // 32 KiB fits its maximum 4096-byte reason even escaped six-fold.
   package static let pageBytes = max(
-    CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, CatalogueLimitsV1.managedPageV3ResponseBytesMaximum)
+    CatalogueLimitsV1.managedPageV2ResponseBytesMaximum, CatalogueLimitsV1.managedPageV3ResponseBytesMaximum,
+    CatalogueLimitsV1.managedPageV4ResponseBytesMaximum)
   package static let resultBytes = 32 * 1024
   package static let requestBytes = 2048
   private static let itemKeys: Set<String> = [
@@ -114,6 +137,7 @@ package enum BrewMDMManagedCataloguePayload {
   ]
   // Each presentation member is optional: absent means the administrator set no value.
   private static let presentationKeys: Set<String> = ["description", "category", "iconPng"]
+  private static let installOptionalKeys: Set<String> = presentationKeys.union(["installedVersion"])
   private static let summaryKeys: Set<String> = [
     "id", "source", "itemId", "offerId", "revisionId", "targetVersion", "requestedAt", "state", "stateAt", "reason",
   ]
@@ -124,13 +148,13 @@ package enum BrewMDMManagedCataloguePayload {
     "id", "source", "itemId", "offerId", "appStoreId", "requestedAt", "state", "stateAt", "reason",
   ]
 
-  /// Reads a managed catalogue page. The first page of a v3 browse may be v2, because the
-  /// daemon browses again with v2 when the server does not know v3. Every later page keeps
+  /// Reads a managed catalogue page. The first page of a browse may be older than asked for,
+  /// because the daemon browses again when the server does not know the version. Every later page keeps
   /// the version of its cursor. A v1 page is refused: the companion never asks for one.
   package static func page(_ data: Data, for query: BrewMDMManagedCatalogueQuery) throws -> BrewMDMManagedCataloguePage {
     let page = try versionedPage(data)
     let categories = page.items.map(\.category) + page.storeItems.map(\.category)
-    guard page.version == query.version || (page.version == .packages && query.cursor == nil),
+    guard page.version == query.version || (page.version.rawValue < query.version.rawValue && query.cursor == nil),
       page.items.count + page.storeItems.count <= CatalogueLimitsV1.managedPageSizeMaximum,
       page.items.allSatisfy(validItem), page.storeItems.allSatisfy(validStoreItem),
       query.category.map({ category in categories.allSatisfy { sameCategory($0, category) } }) ?? true,
@@ -164,6 +188,53 @@ package enum BrewMDMManagedCataloguePayload {
         let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV3.self, from: data)
       else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
       return .init(version: version, items: page.items, storeItems: page.storeItems, nextCursor: page.nextCursor)
+    case .installState:
+      let object = try root(
+        data, keys: ["schemaVersion", "items", "storeItems", "nextCursor"],
+        limit: CatalogueLimitsV1.managedPageV4ResponseBytesMaximum, depth: 4, version: 4)
+      guard exactRows(object["items"], exactInstallItem), exactRows(object["storeItems"], exactInstallStoreItem),
+        let page = try? JSONDecoder().decode(ManagedCatalogueQueryResponseV4.self, from: data),
+        page.items.allSatisfy({ validInstall($0.installState, $0.installedVersion, $0.requestAvailable) }),
+        page.storeItems.allSatisfy({ validInstall($0.installState, $0.installedVersion, $0.requestAvailable) })
+      else { throw BrewMDMDaemonCatalogueClientError.invalidReply }
+      return installStatePage(page)
+    }
+  }
+
+  /// Rows keep the shapes a request is made from; the install state travels beside them,
+  /// so rewriting a row after a request cannot drop it.
+  private static func installStatePage(_ page: ManagedCatalogueQueryResponseV4) -> BrewMDMManagedCataloguePage {
+    let installs =
+      page.items.map { ($0.itemId, BrewMDMManagedInstall(state: $0.installState, version: $0.installedVersion)) }
+      + page.storeItems.map { ($0.itemId, BrewMDMManagedInstall(state: $0.installState, version: $0.installedVersion)) }
+    return .init(
+      version: .installState,
+      items: page.items.map { row in
+        ManagedCatalogueItemV2(
+          itemId: row.itemId, displayName: row.displayName, offerId: row.offerId, revisionId: row.revisionId,
+          targetVersion: row.targetVersion, approval: row.approval, requestAvailable: row.requestAvailable,
+          request: row.request, description: row.description, category: row.category, iconPng: row.iconPng)
+      },
+      storeItems: page.storeItems.map { row in
+        ManagedCatalogueStoreItemV3(
+          itemId: row.itemId, displayName: row.displayName, offerId: row.offerId, appStoreId: row.appStoreId,
+          requestAvailable: row.requestAvailable, request: row.request,
+          description: row.description, category: row.category, iconPng: row.iconPng)
+      },
+      // A repeated ID is refused by the page checks; it must not trap here first.
+      installs: Dictionary(installs, uniquingKeysWith: { first, _ in first }),
+      nextCursor: page.nextCursor)
+  }
+
+  /// A version is only ever reported for an app the Mac has, and a current or unplaceable
+  /// app is never offered.
+  private static func validInstall(
+    _ state: ManagedCatalogueInstallStateV4, _ version: String?, _ requestAvailable: Bool
+  ) -> Bool {
+    switch state {
+    case .notInstalled, .unknown: version == nil
+    case .updateAvailable: version.map(validText) ?? true
+    case .upToDate, .installed: !requestAvailable && (version.map(validText) ?? true)
     }
   }
 
@@ -258,9 +329,19 @@ package enum BrewMDMManagedCataloguePayload {
     exactRow(row, keys: storeItemKeys, summary: storeSummaryKeys)
   }
 
-  private static func exactRow(_ row: [String: Any], keys required: Set<String>, summary: Set<String>) -> Bool {
+  private static func exactInstallItem(_ row: [String: Any]) -> Bool {
+    exactRow(row, keys: itemKeys.union(["installState"]), optional: installOptionalKeys, summary: summaryKeys)
+  }
+
+  private static func exactInstallStoreItem(_ row: [String: Any]) -> Bool {
+    exactRow(row, keys: storeItemKeys.union(["installState"]), optional: installOptionalKeys, summary: storeSummaryKeys)
+  }
+
+  private static func exactRow(
+    _ row: [String: Any], keys required: Set<String>, optional: Set<String> = presentationKeys, summary: Set<String>
+  ) -> Bool {
     let keys = Set(row.keys)
-    return required.isSubset(of: keys) && keys.isSubset(of: required.union(presentationKeys))
+    return required.isSubset(of: keys) && keys.isSubset(of: required.union(optional))
       && (row["request"] is NSNull || exactSummary(row["request"], summary))
   }
 
@@ -383,10 +464,10 @@ private enum ManagedCatalogueJSONMembers {
     _ bytes: [UInt8], name: ClosedRange<Int>, colon: Int, version: UInt8, frames: inout [Set<String>?]
   ) -> Bool {
     // The longest member name is shorter than 32 bytes even before JSON escaping,
-    // and a signed-package item, with eleven members, is the widest record.
+    // and a v4 signed-package item, with thirteen members, is the widest record.
     guard name.count <= 193, let frame = frames.indices.last, frames[frame] != nil,
       let key = try? JSONDecoder().decode(String.self, from: Data(bytes[name])),
-      (frames[frame]?.count ?? 0) < 11
+      (frames[frame]?.count ?? 0) < 13
     else { return false }
     if key == "schemaVersion" {
       let value = afterWhitespace(bytes, from: colon + 1)

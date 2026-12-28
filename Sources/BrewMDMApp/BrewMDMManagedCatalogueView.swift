@@ -58,12 +58,7 @@ struct BrewMDMManagedCatalogueView: View {
       }
       Button("Cancel", role: .cancel) { model.cancelConfirmation() }
     } message: { selection in
-      switch selection.target {
-      case .package(let package):
-        Text("Request \(selection.title), version \(package.targetVersion). The app sends a request only; it does not install the package.")
-      case .storeApp:
-        Text("Request \(selection.title) from the App Store, using your organisation's licence. This app sends a request only; it does not install anything.")
-      }
+      Text(BrewMDMCatalogueRowText.confirmation(selection))
     }
   }
 
@@ -108,46 +103,52 @@ struct BrewMDMManagedCatalogueView: View {
   }
 
   private func packageRow(_ row: ManagedCatalogueItemV2, on page: BrewMDMManagedCatalogueModel.Page) -> some View {
-    HStack(alignment: .top) {
+    let install = page.installs[row.itemId]
+    return HStack(alignment: .top) {
       icon(row.iconPng)
       VStack(alignment: .leading, spacing: 4) {
         Text(row.displayName).font(.headline)
         Text("Version \(row.targetVersion) · \(row.approval == .required ? "Approval required" : "No approval required")")
           .foregroundStyle(.secondary)
+        installLabel(install)
         presentation(description: row.description, category: row.category, on: page)
         if let request = row.request {
           Text("Request for version \(request.targetVersion): \(stateName(request.state))")
           stateDetail(at: request.stateAt, reason: request.reason)
         }
-        if !row.requestAvailable {
+        if BrewMDMCatalogueRowText.showsNotAvailable(install, requestAvailable: row.requestAvailable) {
           Text("Not available to request").foregroundStyle(.secondary)
         }
       }
       Spacer()
-      if row.requestAvailable {
-        Button("Request") { model.beginConfirmation(for: row) }
+      if let title = BrewMDMCatalogueRowText.buttonTitle(install, requestAvailable: row.requestAvailable) {
+        Button(title) { model.beginConfirmation(for: row) }
           .disabled(!model.canSelect(row))
       }
     }
   }
 
   private func storeRow(_ row: ManagedCatalogueStoreItemV3, on page: BrewMDMManagedCatalogueModel.Page) -> some View {
-    HStack(alignment: .top) {
+    let install = page.installs[row.itemId]
+    return HStack(alignment: .top) {
       icon(row.iconPng)
       VStack(alignment: .leading, spacing: 4) {
         Text(row.displayName).font(.headline)
         Text("App Store · Licensed by your organisation").foregroundStyle(.secondary)
+        installLabel(install)
         presentation(description: row.description, category: row.category, on: page)
         if let request = row.request {
-          Text(BrewMDMStoreRequestText.state(request.state))
+          Text(BrewMDMStoreRequestText.state(request.state, besideInstallState: install != nil))
           stateDetail(at: request.stateAt, reason: request.reason.map(BrewMDMStoreRequestText.reason))
-        } else {
-          Text(row.requestAvailable ? "Available" : "Not available to request").foregroundStyle(.secondary)
+        } else if row.requestAvailable {
+          Text("Available").foregroundStyle(.secondary)
+        } else if BrewMDMCatalogueRowText.showsNotAvailable(install, requestAvailable: false) {
+          Text("Not available to request").foregroundStyle(.secondary)
         }
       }
       Spacer()
-      if row.requestAvailable {
-        Button("Request") { model.beginConfirmation(for: row) }
+      if let title = BrewMDMCatalogueRowText.buttonTitle(install, requestAvailable: row.requestAvailable) {
+        Button(title) { model.beginConfirmation(for: row) }
           .disabled(!model.canSelect(row))
       }
     }
@@ -168,6 +169,13 @@ struct BrewMDMManagedCatalogueView: View {
       } else {
         Text(category).foregroundStyle(.secondary)
       }
+    }
+  }
+
+  @ViewBuilder
+  private func installLabel(_ install: BrewMDMManagedInstall?) -> some View {
+    if let label = BrewMDMCatalogueRowText.installLabel(install) {
+      Text(label)
     }
   }
 

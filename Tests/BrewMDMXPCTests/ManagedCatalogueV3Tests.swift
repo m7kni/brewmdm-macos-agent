@@ -108,7 +108,7 @@ struct ManagedCatalogueV3Tests {
     let older: [String: Any] = ["schemaVersion": 2, "items": [Self.package(1)], "nextCursor": NSNull()]
     let newer = Self.frame(items: [Self.package(1)])
     let first = try BrewMDMManagedCatalogueQuery(search: nil, cursor: nil)
-    let later = try BrewMDMManagedCatalogueQuery(search: nil, cursor: Self.cursor)
+    let later = try BrewMDMManagedCatalogueQuery(search: nil, cursor: Self.cursor, version: .storeApps)
     let packages = try BrewMDMManagedCatalogueQuery(search: nil, cursor: Self.cursor, version: .packages)
     #expect(try Self.page(older, for: first).version == .packages)
     #expect(try Self.page(newer, for: later).version == .storeApps)

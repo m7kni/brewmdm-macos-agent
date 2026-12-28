@@ -338,7 +338,7 @@ struct BrewMDMManagedCatalogueModelTests {
     let model = BrewMDMManagedCatalogueModel(client: client)
     await model.browse("", category: "Productivity")
     await model.nextPage()
-    #expect(client.queries.map(\.version) == [.storeApps, .packages])
+    #expect(client.queries.map(\.version) == [.installState, .packages])
 
     await model.browse("store")
     await model.nextPage()
@@ -358,6 +358,68 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(!BrewMDMStoreRequestText.reason("patcher-title-held").contains("patcher-title-held"))
     #expect(BrewMDMStoreRequestText.reason("The device gave a sentence.") == "The device gave a sentence.")
     #expect(BrewMDMStoreRequestText.reason("new-code") == "Reported reason: new-code")
+  }
+
+  struct InstallRow: Sendable {
+    let install: BrewMDMManagedInstall
+    let requestAvailable: Bool
+    let label: String
+    let button: String?
+
+    init(
+      _ state: ManagedCatalogueInstallStateV4, _ version: String?, _ requestAvailable: Bool,
+      _ label: String, _ button: String?
+    ) {
+      install = .init(state: state, version: version)
+      self.requestAvailable = requestAvailable
+      self.label = label
+      self.button = button
+    }
+  }
+
+  @Test("each install state reads as its label and offers Request, Update or no button", arguments: [
+    InstallRow(.notInstalled, nil, true, "Not installed", "Request"),
+    InstallRow(.upToDate, "2.1", false, "Installed 2.1 · Up to date", nil),
+    InstallRow(.upToDate, nil, false, "Installed · Up to date", nil),
+    InstallRow(.updateAvailable, "2.0", true, "Installed 2.0 · Update available", "Update"),
+    InstallRow(.updateAvailable, nil, false, "Installed · Update available", nil),
+    InstallRow(.installed, "2.0", false, "Installed 2.0", nil),
+    InstallRow(.installed, nil, false, "Installed", nil),
+    InstallRow(.unknown, nil, true, "Installed version: Unknown", "Request"),
+  ])
+  func installStateRow(_ row: InstallRow) {
+    #expect(BrewMDMCatalogueRowText.installLabel(row.install) == row.label)
+    #expect(BrewMDMCatalogueRowText.buttonTitle(row.install, requestAvailable: row.requestAvailable) == row.button)
+  }
+
+  @Test("a page from an older server has no label and keeps the Request button")
+  func olderPageRow() {
+    #expect(BrewMDMCatalogueRowText.installLabel(nil) == nil)
+    #expect(BrewMDMCatalogueRowText.buttonTitle(nil, requestAvailable: true) == "Request")
+    #expect(BrewMDMCatalogueRowText.buttonTitle(nil, requestAvailable: false) == nil)
+    #expect(BrewMDMCatalogueRowText.showsNotAvailable(nil, requestAvailable: false))
+  }
+
+  @Test("an older copy is confirmed as an update, and recording the request keeps the row's install state")
+  func updateRequestKeepsInstallState() async throws {
+    let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    let model = BrewMDMManagedCatalogueModel(client: client)
+    await model.browse("outdated")
+    let selection = try #require(model.selection(for: ManagedCatalogueModelClient.initial))
+    #expect(selection.isUpdate)
+    #expect(BrewMDMCatalogueRowText.confirmation(selection).hasPrefix("Request an update of Initial package to version 2.1."))
+    let sending = Task { await model.request(selection) }
+    await client.waitForSubmission()
+    client.finishSubmission()
+    await sending.value
+    let page = try #require(readyPage(model))
+    #expect(page.rows.first?.requestAvailable == false)
+    #expect(page.installs[ManagedCatalogueModelClient.initial.itemId] == .init(state: .updateAvailable, version: "2.0"))
+  }
+
+  @Test("a finished store request does not read as installed beside an install state")
+  func finishedStoreRequestBesideInstallState() {
+    #expect(BrewMDMStoreRequestText.state(.confirmed, besideInstallState: true) == "Last request: completed")
   }
 
   @Test("refresh after a recorded request reads the updated state and clears the recorded prompt")
@@ -579,6 +641,10 @@ private final class ManagedCatalogueModelClient:
         : .init(version: .packages, items: [], nextCursor: nil)
     }
     switch query.search {
+    case "outdated":
+      return .init(
+        version: .installState, items: [Self.initial],
+        installs: [Self.initial.itemId: .init(state: .updateAvailable, version: "2.0")], nextCursor: nil)
     case "older":
       return await withCheckedContinuation { continuation in
         older = continuation
