@@ -52,7 +52,9 @@ The Owner approves each package and its digest. Do not queue all three packages
 at once: an MDM acknowledgement only tells you the Mac received the command.
 
 1. Deliver the signed `BrewMDM-Homebrew-Preparation-<version>-<variant>.pkg`
-   from the matching agent release. This separate package creates or checks the
+   from the matching agent release. This is a distribution installer for the
+   system volume. For declarative package installation, deliver the outer package.
+   This separate package creates or checks the
    fixed `brewmdm` service account and writes Homebrew's `HOMEBREW_PKG_USER`
    preference to `/private/var/tmp/.homebrew_pkg_user.plist`. The preference is
    root:wheel, mode `0600`, with no ACL. No agent or Homebrew is installed,
