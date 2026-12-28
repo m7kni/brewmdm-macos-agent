@@ -236,6 +236,26 @@ operation's cask upgrade policy includes self-updating casks) and is authorised
 only for an installed cask that the captured pre-state reports as outdated.
 Cask install stays fail-closed on this path as on the local one.
 
+When a cask is outdated only with `--greedy`, the agent requires evidence that
+its installed artefact changed. It can observe supported `homebrew/cask`
+receipts for a single app bundle, optionally with command wrappers, or for one
+or more binary artefacts. Receipts may also contain `zap` cleanup entries.
+Mixed app and binary receipts and other artefact types are not supported for
+this evidence. The installed receipt, version, paths and links must also pass
+the observer's checks. If the agent cannot
+observe them, it refuses the upgrade before accepting its start and records
+`prediction-unavailable-or-ambiguous`. It also refuses to launch Homebrew if
+the launch-time observation is unavailable.
+
+The agent compares observations taken at launch and after Homebrew exits.
+An unchanged artefact cannot be reported as a successful upgrade, even if
+Homebrew exits successfully. If evidence is unavailable after start, the
+outcome is `containment-unknown`, unless a denied unexpected change takes
+precedence. The `greedy-cask-witness` unified-log event in the `containment`
+category records `status` and the `pre_sha256` and `post_sha256` values;
+unavailable values are `-`. An early observation refusal emits status
+`unavailable`.
+
 Read-only commands are a separate non-mutating capability with their own
 journal, run in the daemon's non-root context and never reach the mutation
 worker. The signed companion may submit self-service catalogue requests only to
