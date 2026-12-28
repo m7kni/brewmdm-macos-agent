@@ -418,7 +418,7 @@ enum BrewMDMStoreRequestText {
     case .queued: "Requested, waiting to install"
     case .awaitingConfirmation: "Requested, waiting for this Mac to confirm the install"
     case .confirmed: besideInstallState ? "Last request: completed" : "Installed"
-    case .failed: "Not installed"
+    case .failed: besideInstallState ? "Last request: failed" : "Not installed"
     }
   }
 

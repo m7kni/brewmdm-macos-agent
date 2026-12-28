@@ -417,9 +417,10 @@ struct BrewMDMManagedCatalogueModelTests {
     #expect(page.installs[ManagedCatalogueModelClient.initial.itemId] == .init(state: .updateAvailable, version: "2.0"))
   }
 
-  @Test("a finished store request does not read as installed beside an install state")
+  @Test("a finished store request does not speak for the app beside an install state")
   func finishedStoreRequestBesideInstallState() {
     #expect(BrewMDMStoreRequestText.state(.confirmed, besideInstallState: true) == "Last request: completed")
+    #expect(BrewMDMStoreRequestText.state(.failed, besideInstallState: true) == "Last request: failed")
   }
 
   @Test("refresh after a recorded request reads the updated state and clears the recorded prompt")

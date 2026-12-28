@@ -37,7 +37,7 @@ Each row also says whether this Mac has the app, from the inventory the control 
 | Installed, version | None |
 | Installed version: Unknown | Request |
 
-The version is left out when the control plane does not know it. An App Store request that has finished then reads **Last request: completed**, because the app may since have been removed. The daemon asks for this information first, then for both kinds of item without it, then for signed packages alone, moving on only when the control plane refuses a first page. A page from an older control plane has no label and offers **Request** as before.
+The version is left out when the control plane does not know it. A finished App Store request then reads **Last request: completed** or **Last request: failed**, so that it does not contradict what the Mac has now. The daemon asks for this information first, then for both kinds of item without it, then for signed packages alone, moving on only when the control plane refuses a first page. A page from an older control plane has no label and offers **Request** as before.
 
 Choose **Refresh** to reload the current search, category and page, including the status of a recorded request. Editing the search field leaves the displayed results in place and cancels any open request confirmation. Choose **Search** or press Return to run the edited search. If the search is invalid, correct it and search again; refreshing instead starts at the beginning of the catalogue.
 
