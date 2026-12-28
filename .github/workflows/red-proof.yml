@@ -115,36 +115,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-protocol
-          ref: e859b8c0dbb0f004729634142920c3667a4463ed
+          ref: ee075a2b2a23df710dc88ac3f4813a5033c02d8d
           fetch-depth: 0
-          path: .private-dependencies/protocol-e859b8c0dbb0f004729634142920c3667a4463ed
+          path: .private-dependencies/protocol-ee075a2b2a23df710dc88ac3f4813a5033c02d8d
           persist-credentials: false
 
       - name: Check out agent-core dependency
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: m7kni/brewmdm-agent-core
-          ref: b47d8e6bde995caabca2b9fc5d0b476876650706
+          ref: e46439565e25250b53b6d8b38c5db486a652ae28
           fetch-depth: 0
-          path: .private-dependencies/agent-core-b47d8e6bde995caabca2b9fc5d0b476876650706
+          path: .private-dependencies/agent-core-e46439565e25250b53b6d8b38c5db486a652ae28
           persist-credentials: false
 
       - name: Configure immutable dependency mirrors
         shell: bash
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-e859b8c0dbb0f004729634142920c3667a4463ed" rev-parse HEAD)" = \
-            'e859b8c0dbb0f004729634142920c3667a4463ed'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/protocol-ee075a2b2a23df710dc88ac3f4813a5033c02d8d" rev-parse HEAD)" = \
+            'ee075a2b2a23df710dc88ac3f4813a5033c02d8d'
           # Mirror the canonical protocol origin and its legacy alias.
           for origin in 'https://github.com/m7kni/brewmdm-protocol.git' 'https://github.com/brewmdm/protocol.git'; do
             swift package config set-mirror \
               --original "$origin" \
-              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-e859b8c0dbb0f004729634142920c3667a4463ed"
+              --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/protocol-ee075a2b2a23df710dc88ac3f4813a5033c02d8d"
           done
-          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-b47d8e6bde995caabca2b9fc5d0b476876650706" rev-parse HEAD)" = \
-            'b47d8e6bde995caabca2b9fc5d0b476876650706'
+          test "$(git -C "$GITHUB_WORKSPACE/.private-dependencies/agent-core-e46439565e25250b53b6d8b38c5db486a652ae28" rev-parse HEAD)" = \
+            'e46439565e25250b53b6d8b38c5db486a652ae28'
           swift package config set-mirror \
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
-            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-b47d8e6bde995caabca2b9fc5d0b476876650706"
+            --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-e46439565e25250b53b6d8b38c5db486a652ae28"
 
       # A hosted runner is discarded after its job, so no build product crosses jobs.
       - name: Resolve SwiftPM scratch path
@@ -163,7 +163,7 @@ jobs:
       - name: Run focused Swift tests
         shell: bash
         env:
-          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-e859b8c0dbb0f004729634142920c3667a4463ed
+          PROTOCOL_CLONE: ${{ github.workspace }}/.private-dependencies/protocol-ee075a2b2a23df710dc88ac3f4813a5033c02d8d
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
           RUN_PATTERN: ${{ inputs.run_pattern }}
           RUN_REPEAT: ${{ inputs.repeat }}
