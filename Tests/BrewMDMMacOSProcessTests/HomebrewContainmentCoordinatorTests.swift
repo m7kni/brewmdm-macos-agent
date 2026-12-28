@@ -1759,7 +1759,7 @@ struct HomebrewContainmentCoordinatorTests {
         #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
     }
 
-    @Test("remote greedy-only cask upgrade with unavailable installed-artifact evidence is unknown")
+    @Test("remote greedy-only cask upgrade with unavailable installed-artifact evidence refuses before start")
     func remoteGreedyOnlyCaskUpgradeWithUnavailableArtifactEvidenceIsUnknown() async throws {
         let target = reference(.cask, "homebrew/cask/latest")
         let policy = try await makePolicyContext(
@@ -1768,13 +1768,15 @@ struct HomebrewContainmentCoordinatorTests {
         let state = try authoritativeState([
             stateEntry(target, marker: 0x31, isOutdatedGreedy: true),
         ])
+        let executor = FixedExecutor()
+        let committer = RecordingRemoteCommitter()
         let coordinator = HomebrewContainmentCoordinator(
             policyProvider: PolicyProvider(contexts: [policy, policy, policy]),
             predictor: PlanPredictor(plan: HomebrewDependencyPlanV2(
                 operation: .upgrade, target: target, references: [target]
             )),
             stateCollector: StateCollector(states: [state, state, state, state]),
-            executor: FixedExecutor(),
+            executor: executor,
             greedyCaskArtifactObserver: UnavailableGreedyCaskArtifactObserver(),
             reportSink: ReportSink(),
             mirrorAdmission: NoHomebrewMirrorAdmission()
@@ -1787,11 +1789,13 @@ struct HomebrewContainmentCoordinatorTests {
                 policy: policy,
                 caskUpgradePolicy: .includeSelfUpdating
             ),
-            committer: RecordingRemoteCommitter()
+            committer: committer
         )
 
-        #expect(result.outcome == .containmentUnknown)
+        #expect(result.outcome == .predictionUnavailableOrAmbiguous)
         #expect(result.greedyCaskArtifactWitness.nativeDiagnostic.status == .unavailable)
+        #expect(await executor.executionCount == 0)
+        #expect(await committer.startCount == 0)
     }
 
     @Test("greedy cask artifact observer rejects Caskroom disagreement and escaping bundle links")
@@ -2303,6 +2307,7 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: stateCollector,
             executor: executor,
+            greedyCaskArtifactObserver: AvailableGreedyCaskArtifactObserver(),
             reportSink: ReportSink(),
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
@@ -2339,6 +2344,7 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: stateCollector,
             executor: executor,
+            greedyCaskArtifactObserver: AvailableGreedyCaskArtifactObserver(),
             reportSink: ReportSink(),
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
@@ -3025,6 +3031,7 @@ struct HomebrewContainmentCoordinatorTests {
             predictor: PlanPredictor(plan: .init(operation: .upgrade, target: target, references: [target])),
             stateCollector: StateCollector(states: [state, state, state, state, state, state, state]),
             executor: executor,
+            greedyCaskArtifactObserver: AvailableGreedyCaskArtifactObserver(),
             reportSink: ReportSink(),
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
@@ -3060,6 +3067,7 @@ struct HomebrewContainmentCoordinatorTests {
             )),
             stateCollector: StateCollector(states: [before, before, before, before, try authoritativeState([])]),
             executor: executor,
+            greedyCaskArtifactObserver: AvailableGreedyCaskArtifactObserver(),
             reportSink: ReportSink(),
             mirrorAdmission: NoHomebrewMirrorAdmission()
         )
@@ -4969,6 +4977,12 @@ private actor NonLaunchBoundCapturingExecutor: HomebrewFixedOperationOutputCaptu
     ) -> HomebrewOperationOutputCapture {
         captureCalls += 1
         return successfulCapture()
+    }
+}
+
+private struct AvailableGreedyCaskArtifactObserver: HomebrewGreedyCaskArtifactObserving {
+    func observe(target _: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation {
+        .available(Data(repeating: 0x41, count: 32))
     }
 }
 

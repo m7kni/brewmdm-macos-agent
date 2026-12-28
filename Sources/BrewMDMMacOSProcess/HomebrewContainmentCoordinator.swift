@@ -324,7 +324,17 @@ package protocol HomebrewFixedOperationExecuting: Sendable {
 }
 
 package protocol HomebrewGreedyCaskArtifactObserving: Sendable {
+    func canObserve(target: HomebrewPackageReferenceV1) -> Bool
     func observe(target: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation
+}
+
+extension HomebrewGreedyCaskArtifactObserving {
+    package func canObserve(target: HomebrewPackageReferenceV1) -> Bool {
+        if case .available = observe(target: target) {
+            return true
+        }
+        return false
+    }
 }
 
 // This request is deliberately capability-local. The coordinator selects it, but
@@ -492,6 +502,15 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         self.beforeFinalStabilityCheck = beforeFinalStabilityCheck
     }
 
+    package func canObserve(target: HomebrewPackageReferenceV1) -> Bool {
+        do {
+            try canObserveOrThrow(
+                target: target, deadline: Date().addingTimeInterval(Self.maximumDuration)
+            )
+            return true
+        } catch { return false }
+    }
+
     package func observe(target: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation {
         do {
             return .available(try observeOrThrow(
@@ -500,7 +519,44 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         } catch { return .unavailable }
     }
 
-    private func observeOrThrow(target: HomebrewPackageReferenceV1, deadline: Date) throws -> Data {
+    private struct PreparedObservation {
+        let cask: String
+        let prefixBaseline: DescriptorBaseline
+        let caskroomBaseline: DescriptorBaseline
+        let caskDirectoryBaseline: DescriptorBaseline
+        let metadataBaseline: DescriptorBaseline
+        let version: String
+        let installedVersions: [String]
+        let receipt: ReadJSON
+        let config: ReadJSON
+        let receiptShape: SupportedReceiptShape
+
+        var stableMetadataParents: [DescriptorBaseline] {
+            [prefixBaseline, caskroomBaseline, caskDirectoryBaseline, metadataBaseline]
+        }
+    }
+
+    private struct StagedBinary {
+        let parentBaselines: [DescriptorBaseline]
+        let fileBaseline: DescriptorBaseline
+    }
+
+    private struct ObservedBinary {
+        let spec: BinaryArtifactSpec
+        let staged: StagedBinary
+        let binLink: LinkObservation
+    }
+
+    private struct BinaryObservationLocations {
+        let prepared: PreparedObservation
+        let versionDirectory: DescriptorBaseline
+        let binDirectory: DescriptorBaseline
+        let observed: [ObservedBinary]
+    }
+
+    private func prepareObservation(
+        target: HomebrewPackageReferenceV1, deadline: Date
+    ) throws -> PreparedObservation {
         guard target.kind == .cask, let cask = Self.greedyCaskToken(from: target.identity) else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
@@ -522,26 +578,129 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
               let artifacts = receipt.object["uninstall_artifacts"] as? [[String: Any]]
         else { throw HomebrewContainmentCoordinatorError.invalidState }
         let receiptShape = try Self.supportedReceiptShape(from: artifacts)
-        let appName = receiptShape.appName
         let installedVersions = try directoryNames(from: caskDirectory, deadline: deadline)
             .filter { $0 != ".metadata" }
         guard installedVersions == [version] else { throw HomebrewContainmentCoordinatorError.invalidState }
         let config = try jsonObject(named: "config.json", from: metadata, deadline: deadline)
         try stable(stableMetadataParents)
+        return PreparedObservation(
+            cask: cask,
+            prefixBaseline: prefixBaseline,
+            caskroomBaseline: caskroomBaseline,
+            caskDirectoryBaseline: caskDirectoryBaseline,
+            metadataBaseline: metadataBaseline,
+            version: version,
+            installedVersions: installedVersions,
+            receipt: receipt,
+            config: config,
+            receiptShape: receiptShape
+        )
+    }
 
-        let explicit = config.object["explicit"] as? [String: Any]
+    private func canObserveOrThrow(target: HomebrewPackageReferenceV1, deadline: Date) throws {
+        let prepared = try prepareObservation(target: target, deadline: deadline)
+        switch prepared.receiptShape {
+        case let .app(appName, wrapperExecutables):
+            let explicit = prepared.config.object["explicit"] as? [String: Any]
+            let appDirectoryPath = explicit?["appdir"] as? String ?? "/Applications"
+            guard appDirectoryPath.utf8.first == 0x2F else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            let appDirectory = try openAbsoluteDirectory(appDirectoryPath)
+            let appDirectoryBaseline = try baseline(appDirectory)
+            let bundle = try openDirectory(appName, from: appDirectory)
+            let bundleBaseline = try baseline(bundle)
+            let versionDirectory = try openDirectory(
+                prepared.version, from: prepared.caskDirectoryBaseline.descriptor
+            )
+            let versionDirectoryBaseline = try baseline(versionDirectory)
+            let stagingLink = try readLink(appName, from: versionDirectory)
+            try validateStagingLink(stagingLink.target, bundle: bundleBaseline)
+            for executable in wrapperExecutables {
+                try validateWrapperExecutable(executable, bundle: bundleBaseline)
+            }
+            try stable(prepared.stableMetadataParents + [
+                appDirectoryBaseline, bundleBaseline, versionDirectoryBaseline,
+            ])
+            try stableFile(
+                named: "INSTALL_RECEIPT.json",
+                from: prepared.metadataBaseline.descriptor,
+                expected: prepared.receipt.identity
+            )
+            try stableFile(
+                named: "config.json",
+                from: prepared.metadataBaseline.descriptor,
+                expected: prepared.config.identity
+            )
+            try stableLink(named: appName, from: versionDirectory, expected: stagingLink)
+        case let .binaries(binaries):
+            let versionDirectory = try openDirectory(
+                prepared.version, from: prepared.caskDirectoryBaseline.descriptor
+            )
+            let versionDirectoryBaseline = try baseline(versionDirectory)
+            let binDirectory = try openDirectory("bin", from: prepared.prefixBaseline.descriptor)
+            let binDirectoryBaseline = try baseline(binDirectory)
+            var observed: [ObservedBinary] = []
+            for spec in binaries {
+                guard Date() <= deadline else { throw HomebrewContainmentCoordinatorError.invalidState }
+                let staged = try openStagedBinary(spec, in: versionDirectory)
+                let binLink = try readLink(spec.targetName, from: binDirectory)
+                try validateBinaryLink(binLink.target, binary: staged.fileBaseline)
+                observed.append(ObservedBinary(spec: spec, staged: staged, binLink: binLink))
+            }
+            let binaryBaselines = observed.flatMap { $0.staged.parentBaselines + [$0.staged.fileBaseline] }
+            try stable(
+                prepared.stableMetadataParents + [versionDirectoryBaseline, binDirectoryBaseline] + binaryBaselines
+            )
+            try stableFile(
+                named: "INSTALL_RECEIPT.json",
+                from: prepared.metadataBaseline.descriptor,
+                expected: prepared.receipt.identity
+            )
+            try stableFile(
+                named: "config.json",
+                from: prepared.metadataBaseline.descriptor,
+                expected: prepared.config.identity
+            )
+            for entry in observed {
+                try stableLink(named: entry.spec.targetName, from: binDirectory, expected: entry.binLink)
+            }
+        }
+    }
+
+    private func observeOrThrow(target: HomebrewPackageReferenceV1, deadline: Date) throws -> Data {
+        let prepared = try prepareObservation(target: target, deadline: deadline)
+        switch prepared.receiptShape {
+        case let .app(appName, wrapperExecutables):
+            return try observeAppBundle(
+                prepared, appName: appName, wrapperExecutables: wrapperExecutables, deadline: deadline
+            )
+        case let .binaries(binaries):
+            return try observeBinaries(prepared, binaries: binaries, deadline: deadline)
+        }
+    }
+
+    private func observeAppBundle(
+        _ prepared: PreparedObservation,
+        appName: String,
+        wrapperExecutables: [String],
+        deadline: Date
+    ) throws -> Data {
+        let explicit = prepared.config.object["explicit"] as? [String: Any]
         let appDirectoryPath = explicit?["appdir"] as? String ?? "/Applications"
         guard appDirectoryPath.utf8.first == 0x2F else { throw HomebrewContainmentCoordinatorError.invalidState }
         let appDirectory = try openAbsoluteDirectory(appDirectoryPath)
         let appDirectoryBaseline = try baseline(appDirectory)
         let bundle = try openDirectory(appName, from: appDirectory)
         let bundleBaseline = try baseline(bundle)
-        let versionDirectory = try openDirectory(version, from: caskDirectory)
+        let versionDirectory = try openDirectory(
+            prepared.version, from: prepared.caskDirectoryBaseline.descriptor
+        )
         let versionDirectoryBaseline = try baseline(versionDirectory)
         let stagingLink = try readLink(appName, from: versionDirectory)
         func validateBundlePaths() throws {
             try validateStagingLink(stagingLink.target, bundle: bundleBaseline)
-            for executable in receiptShape.wrapperExecutables {
+            for executable in wrapperExecutables {
                 try validateWrapperExecutable(executable, bundle: bundleBaseline)
             }
         }
@@ -551,32 +710,189 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         try validateLinks(in: inventory, root: bundle, deadline: deadline)
         beforeFinalStabilityCheck()
         try validateInventory(inventory, root: bundle, deadline: deadline)
-        let finalVersions = try directoryNames(from: caskDirectory, deadline: deadline)
-            .filter { $0 != ".metadata" }
-        guard finalVersions == installedVersions else {
+        let finalVersions = try directoryNames(
+            from: prepared.caskDirectoryBaseline.descriptor, deadline: deadline
+        ).filter { $0 != ".metadata" }
+        guard finalVersions == prepared.installedVersions else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        try stable(stableMetadataParents + [
+        try stable(prepared.stableMetadataParents + [
             appDirectoryBaseline, bundleBaseline, versionDirectoryBaseline,
         ])
-        try stableFile(named: "INSTALL_RECEIPT.json", from: metadata, expected: receipt.identity)
-        try stableFile(named: "config.json", from: metadata, expected: config.identity)
+        try stableFile(
+            named: "INSTALL_RECEIPT.json",
+            from: prepared.metadataBaseline.descriptor,
+            expected: prepared.receipt.identity
+        )
+        try stableFile(
+            named: "config.json",
+            from: prepared.metadataBaseline.descriptor,
+            expected: prepared.config.identity
+        )
         try stableLink(named: appName, from: versionDirectory, expected: stagingLink)
         try stableLocations(ObservationLocations(
-            prefix: prefixBaseline,
-            cask: cask,
-            caskroom: caskroomBaseline,
-            caskDirectory: caskDirectoryBaseline,
-            metadata: metadataBaseline,
+            prefix: prepared.prefixBaseline,
+            cask: prepared.cask,
+            caskroom: prepared.caskroomBaseline,
+            caskDirectory: prepared.caskDirectoryBaseline,
+            metadata: prepared.metadataBaseline,
             appDirectoryPath: appDirectoryPath,
             appDirectory: appDirectoryBaseline,
             bundle: bundleBaseline,
             appName: appName,
             versionDirectory: versionDirectoryBaseline,
-            version: version
+            version: prepared.version
         ))
         try validateBundlePaths()
         return Data(SHA256.hash(data: try manifestBytes(inventory, deadline: deadline)))
+    }
+
+    private func observeBinaries(
+        _ prepared: PreparedObservation,
+        binaries: [BinaryArtifactSpec],
+        deadline: Date
+    ) throws -> Data {
+        let versionDirectory = try openDirectory(
+            prepared.version, from: prepared.caskDirectoryBaseline.descriptor
+        )
+        let versionDirectoryBaseline = try baseline(versionDirectory)
+        let binDirectory = try openDirectory("bin", from: prepared.prefixBaseline.descriptor)
+        let binDirectoryBaseline = try baseline(binDirectory)
+        var observed: [ObservedBinary] = []
+        for spec in binaries {
+            guard Date() <= deadline else { throw HomebrewContainmentCoordinatorError.invalidState }
+            let staged = try openStagedBinary(spec, in: versionDirectory)
+            let binLink = try readLink(spec.targetName, from: binDirectory)
+            try validateBinaryLink(binLink.target, binary: staged.fileBaseline)
+            observed.append(ObservedBinary(spec: spec, staged: staged, binLink: binLink))
+        }
+        beforeManifest()
+        var totalBytes = 0
+        var manifest = Data()
+        for entry in observed {
+            guard Date() <= deadline else { throw HomebrewContainmentCoordinatorError.invalidState }
+            let contentDigest = try digest(
+                entry.staged.fileBaseline.descriptor, bytes: &totalBytes, deadline: deadline
+            )
+            try appendFrame(Data("binary".utf8), to: &manifest)
+            try appendFrame(Data(entry.spec.targetName.utf8), to: &manifest)
+            try appendFrame(Data(entry.spec.sourcePath.utf8), to: &manifest)
+            try appendFrame(contentDigest, to: &manifest)
+        }
+        beforeFinalStabilityCheck()
+        let finalVersions = try directoryNames(
+            from: prepared.caskDirectoryBaseline.descriptor, deadline: deadline
+        ).filter { $0 != ".metadata" }
+        guard finalVersions == prepared.installedVersions else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let binaryBaselines = observed.flatMap { $0.staged.parentBaselines + [$0.staged.fileBaseline] }
+        try stable(
+            prepared.stableMetadataParents + [versionDirectoryBaseline, binDirectoryBaseline] + binaryBaselines
+        )
+        try stableFile(
+            named: "INSTALL_RECEIPT.json",
+            from: prepared.metadataBaseline.descriptor,
+            expected: prepared.receipt.identity
+        )
+        try stableFile(
+            named: "config.json",
+            from: prepared.metadataBaseline.descriptor,
+            expected: prepared.config.identity
+        )
+        for entry in observed {
+            try stableLink(named: entry.spec.targetName, from: binDirectory, expected: entry.binLink)
+        }
+        try stableBinaryLocations(BinaryObservationLocations(
+            prepared: prepared,
+            versionDirectory: versionDirectoryBaseline,
+            binDirectory: binDirectoryBaseline,
+            observed: observed
+        ))
+        return Data(SHA256.hash(data: manifest))
+    }
+
+    private func openStagedBinary(
+        _ spec: BinaryArtifactSpec, in versionDirectory: Descriptor
+    ) throws -> StagedBinary {
+        guard let finalName = spec.sourceComponents.last else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var current = versionDirectory
+        var parentBaselines: [DescriptorBaseline] = []
+        for component in spec.sourceComponents.dropLast() {
+            current = try openDirectory(component, from: current)
+            parentBaselines.append(try baseline(current))
+        }
+        let file = try openRegular(finalName, from: current)
+        return StagedBinary(parentBaselines: parentBaselines, fileBaseline: try baseline(file))
+    }
+
+    private func openAbsoluteRegular(_ path: String) throws -> Descriptor {
+        guard path.utf8.first == 0x2F else { throw HomebrewContainmentCoordinatorError.invalidState }
+        let components = path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        guard components.count >= 2,
+              components.dropFirst().allSatisfy(Self.safeGreedyCaskPathComponent),
+              let finalName = components.last
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        var parent = try Descriptor(open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW))
+        for component in components.dropFirst().dropLast() {
+            parent = try openDirectory(component, from: parent)
+        }
+        return try openRegular(finalName, from: parent)
+    }
+
+    private func validateBinaryLink(_ target: String, binary: DescriptorBaseline) throws {
+        let descriptor = try openAbsoluteRegular(target)
+        guard try identity(of: descriptor.rawValue) == binary.identity else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+    }
+
+    private func stableBinaryLocations(_ locations: BinaryObservationLocations) throws {
+        let prepared = locations.prepared
+        let currentPrefix = try openAbsoluteDirectory(self.prefix.path)
+        guard try identity(of: currentPrefix.rawValue) == prepared.prefixBaseline.identity else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let currentCaskroom = try openDirectory("Caskroom", from: currentPrefix)
+        guard try identity(of: currentCaskroom.rawValue) == prepared.caskroomBaseline.identity else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let currentCaskDirectory = try openDirectory(prepared.cask, from: currentCaskroom)
+        guard try identity(of: currentCaskDirectory.rawValue) == prepared.caskDirectoryBaseline.identity else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let currentMetadata = try openDirectory(".metadata", from: currentCaskDirectory)
+        let currentVersion = try openDirectory(prepared.version, from: currentCaskDirectory)
+        let currentBin = try openDirectory("bin", from: currentPrefix)
+        guard try identity(of: currentMetadata.rawValue) == prepared.metadataBaseline.identity,
+              try identity(of: currentVersion.rawValue) == locations.versionDirectory.identity,
+              try identity(of: currentBin.rawValue) == locations.binDirectory.identity
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        for entry in locations.observed {
+            var parent = currentVersion
+            for (index, component) in entry.spec.sourceComponents.dropLast().enumerated() {
+                parent = try openDirectory(component, from: parent)
+                guard try identity(of: parent.rawValue) == entry.staged.parentBaselines[index].identity else {
+                    throw HomebrewContainmentCoordinatorError.invalidState
+                }
+            }
+            guard let finalName = entry.spec.sourceComponents.last else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            let currentFile = try openRegular(finalName, from: parent)
+            guard try identity(of: currentFile.rawValue) == entry.staged.fileBaseline.identity else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            try stableLink(named: entry.spec.targetName, from: currentBin, expected: entry.binLink)
+            try validateBinaryLink(entry.binLink.target, binary: entry.staged.fileBaseline)
+        }
     }
 
     static func manifestKey(_ path: String) -> Data { Data(path.utf8) }
@@ -1308,14 +1624,21 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
         output.append(value)
     }
 
-    private struct SupportedReceiptShape {
-        let appName: String
-        let wrapperExecutables: [String]
+    private struct BinaryArtifactSpec {
+        let sourceComponents: [String]
+        let sourcePath: String
+        let targetName: String
+    }
+
+    private enum SupportedReceiptShape {
+        case app(appName: String, wrapperExecutables: [String])
+        case binaries([BinaryArtifactSpec])
     }
 
     private static func supportedReceiptShape(from artifacts: [[String: Any]]) throws -> SupportedReceiptShape {
         var appNames: [String] = []
         var wrapperExecutables: [String] = []
+        var binaries: [BinaryArtifactSpec] = []
         for artifact in artifacts {
             guard artifact.count == 1, let (key, value) = artifact.first else {
                 throw HomebrewContainmentCoordinatorError.invalidState
@@ -1332,24 +1655,81 @@ private static func greedyCaskPathComponents(of path: String) -> [String] {
                       Self.safeGreedyCaskArtifactName(name), values.count == 2 else {
                     throw HomebrewContainmentCoordinatorError.invalidState
                 }
-                if values.count == 2 {
-                    guard let descriptor = values[1] as? [String: Any], descriptor.count == 1,
-                          let executable = descriptor["executable"] as? String,
-                          executable.utf8.first == 0x2F else {
-                        throw HomebrewContainmentCoordinatorError.invalidState
-                    }
-                    wrapperExecutables.append(executable)
+                guard let descriptor = values[1] as? [String: Any], descriptor.count == 1,
+                      let executable = descriptor["executable"] as? String,
+                      executable.utf8.first == 0x2F else {
+                    throw HomebrewContainmentCoordinatorError.invalidState
                 }
+                wrapperExecutables.append(executable)
+            case "binary":
+                binaries.append(try Self.parseBinaryArtifact(value))
             case "zap": guard value is [[String: Any]] else {
                 throw HomebrewContainmentCoordinatorError.invalidState
             }
             default: throw HomebrewContainmentCoordinatorError.invalidState
             }
         }
-        guard appNames.count == 1, let appName = appNames.first else {
+        if !appNames.isEmpty {
+            guard appNames.count == 1, let appName = appNames.first, binaries.isEmpty else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            return .app(appName: appName, wrapperExecutables: wrapperExecutables)
+        }
+        guard !binaries.isEmpty, wrapperExecutables.isEmpty, binaries.count <= Self.maximumEntries else {
             throw HomebrewContainmentCoordinatorError.invalidState
         }
-        return SupportedReceiptShape(appName: appName, wrapperExecutables: wrapperExecutables)
+        let targetKeys = Set(binaries.map { Data($0.targetName.utf8) })
+        let sourceKeys = Set(binaries.map { Data($0.sourcePath.utf8) })
+        guard targetKeys.count == binaries.count, sourceKeys.count == binaries.count else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let sorted = binaries.sorted { lhs, rhs in
+            let lhsTarget = Data(lhs.targetName.utf8)
+            let rhsTarget = Data(rhs.targetName.utf8)
+            if lhsTarget != rhsTarget { return lhsTarget.lexicographicallyPrecedes(rhsTarget) }
+            return Data(lhs.sourcePath.utf8).lexicographicallyPrecedes(Data(rhs.sourcePath.utf8))
+        }
+        return .binaries(sorted)
+    }
+
+    private static func parseBinaryArtifact(_ value: Any) throws -> BinaryArtifactSpec {
+        guard let values = value as? [Any],
+              values.count == 1 || values.count == 2,
+              let rawSource = values[0] as? String,
+              !rawSource.isEmpty,
+              rawSource.utf8.first != 0x2F,
+              rawSource.utf8.first != 0x7E
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let components = rawSource.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        guard !components.isEmpty,
+              components.count <= Self.maximumPhysicalDepth,
+              rawSource.lengthOfBytes(using: .utf8) <= Self.maximumRelativePathBytes,
+              components.allSatisfy(Self.safeGreedyCaskPathComponent),
+              let defaultTarget = components.last
+        else {
+            throw HomebrewContainmentCoordinatorError.invalidState
+        }
+        let targetName: String
+        if values.count == 2 {
+            guard let options = values[1] as? [String: Any],
+                  options.count == 1,
+                  let explicitTarget = options["target"] as? String,
+                  Self.safeGreedyCaskArtifactName(explicitTarget)
+            else {
+                throw HomebrewContainmentCoordinatorError.invalidState
+            }
+            targetName = explicitTarget
+        } else {
+            targetName = defaultTarget
+        }
+        return BinaryArtifactSpec(
+            sourceComponents: components,
+            sourcePath: rawSource,
+            targetName: targetName
+        )
     }
 
     private static func directoryEntryName(_ entry: UnsafeMutablePointer<dirent>) -> String? {
@@ -2248,6 +2628,34 @@ package actor HomebrewContainmentCoordinator:
                 preState: preState
             )
             return mirrorRefusesTarget ? Self.refusedByPackageMirror(result) : result
+        }
+
+        if Self.requiresGreedyCaskArtifactEvidence(
+            operation: operation,
+            target: target,
+            preState: preState,
+            caskUpgradePolicy: caskUpgradePolicy
+        ), !greedyCaskArtifactObserver.canObserve(target: target) {
+            if let remoteOperation = activeRemoteOperation {
+                await upgradeSafetyGate?.closeOfferIfActive(
+                    operation: remoteOperation,
+                    currentPolicy: policy,
+                    fallbackReason: .supersededOperationInvalidated
+                )
+            }
+            greedyCaskArtifactDiagnosticEmitter.emit(
+                HomebrewGreedyCaskArtifactWitness.unavailable.nativeDiagnostic
+            )
+            return try await record(
+                outcome: .predictionUnavailableOrAmbiguous,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState,
+                greedyCaskArtifactWitness: .unavailable
+            )
         }
 
         var upgradeSafetyToken: HomebrewUpgradeSafetyProceedToken?
