@@ -326,9 +326,13 @@ package protocol HomebrewFixedOperationExecuting: Sendable {
 package protocol HomebrewGreedyCaskArtifactObserving: Sendable {
     func canObserve(target: HomebrewPackageReferenceV1) -> Bool
     func observe(target: HomebrewPackageReferenceV1) -> HomebrewGreedyCaskArtifactObservation
+    /// The installed app that Homebrew could not replace, for a cask of either upgrade policy.
+    func replacementRefusal(target: HomebrewPackageReferenceV1) -> HomebrewCaskReplacementRefusal?
 }
 
 extension HomebrewGreedyCaskArtifactObserving {
+    package func replacementRefusal(target _: HomebrewPackageReferenceV1) -> HomebrewCaskReplacementRefusal? { nil }
+
     package func canObserve(target: HomebrewPackageReferenceV1) -> Bool {
         if case .available = observe(target: target) {
             return true
@@ -500,6 +504,11 @@ package struct DarwinHomebrewGreedyCaskArtifactObserver: HomebrewGreedyCaskArtif
         self.prefix = prefix
         self.beforeManifest = beforeManifest
         self.beforeFinalStabilityCheck = beforeFinalStabilityCheck
+    }
+
+    package func replacementRefusal(target: HomebrewPackageReferenceV1) -> HomebrewCaskReplacementRefusal? {
+        guard target.kind == .cask else { return nil }
+        return HomebrewCaskReplacementProbe(prefix: prefix).refusal(caskIdentity: target.identity)
     }
 
     package func canObserve(target: HomebrewPackageReferenceV1) -> Bool {
@@ -2628,6 +2637,36 @@ package actor HomebrewContainmentCoordinator:
                 preState: preState
             )
             return mirrorRefusesTarget ? Self.refusedByPackageMirror(result) : result
+        }
+
+        // Homebrew would start, fail and leave only a generic failure, so refuse first. The report has
+        // no field for the cause, so the log carries it.
+        if operation == .upgrade, target.kind == .cask,
+           let refusal = greedyCaskArtifactObserver.replacementRefusal(target: target)
+        {
+            if let remoteOperation = activeRemoteOperation {
+                await upgradeSafetyGate?.closeOfferIfActive(
+                    operation: remoteOperation,
+                    currentPolicy: policy,
+                    fallbackReason: .supersededOperationInvalidated
+                )
+            }
+            Logger(subsystem: "app.brewmdm", category: "containment").error(
+                """
+                cask-upgrade-refused reason=app-not-replaceable cask=\(target.identity, privacy: .public) \
+                app=\(refusal.appName, privacy: .public) blocked=\(refusal.blockedItem, privacy: .public) \
+                owner_uid=\(refusal.ownerUID, privacy: .public)
+                """
+            )
+            return try await record(
+                outcome: .predictionUnavailableOrAmbiguous,
+                executionID: executionID,
+                operation: operation,
+                target: target,
+                policy: policy,
+                planDigest: targetOnlyPlanDigest,
+                preState: preState
+            )
         }
 
         if Self.requiresGreedyCaskArtifactEvidence(
