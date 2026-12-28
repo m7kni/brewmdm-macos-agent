@@ -61,7 +61,8 @@ broader grant.
    prefix `uk.brewmdm`; a production package has prefix `app.brewmdm`.
 4. If the Mac will receive cask upgrades, deploy the matching exact-daemon PPPC
    profile from [Daemon privacy grants](daemon-privacy-grants.md). Formula-only
-   deployments need no profile.
+   deployments need no profile. An app also has to belong to the managed Homebrew
+   account: see [which app casks can be upgraded](daemon-privacy-grants.md#which-app-casks-can-be-upgraded).
 5. Deliver the [enrolment configuration](enrollment-transport.md#browser-approval-origin)
    before installation. For unattended setup, choose [managed enrolment](#managed-enrolment).
 

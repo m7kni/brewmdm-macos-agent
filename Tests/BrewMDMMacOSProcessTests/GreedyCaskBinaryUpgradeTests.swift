@@ -169,6 +169,92 @@ struct GreedyCaskBinaryUpgradeTests {
     }
 
     @Test(
+        "app the account cannot replace is refused before launching the upgrade",
+        arguments: [
+            (HomebrewCaskUpgradePolicyV1.skipSelfUpdating, AppBundleCaskFixture.Target.defaultName),
+            (.includeSelfUpdating, .defaultName),
+            (.skipSelfUpdating, .explicitName),
+            (.skipSelfUpdating, .explicitPath),
+        ]
+    )
+    func unreplaceableAppIsRefusedBeforeLaunchingUpgrade(
+        caskUpgradePolicy: HomebrewCaskUpgradePolicyV1,
+        appTarget: AppBundleCaskFixture.Target
+    ) async throws {
+        let fixture = try AppBundleCaskFixture(cask: "exampleapp", version: "1.0.0", target: appTarget)
+        defer { fixture.remove() }
+        try fixture.setBundleMode(0o555)
+
+        let run = try await runAppUpgrade(prefix: fixture.root, caskUpgradePolicy: caskUpgradePolicy)
+
+        #expect(run.launchCount == 0)
+        #expect(run.startCount == 0)
+        #expect(run.outcome == .predictionUnavailableOrAmbiguous)
+        #expect(try fixture.executableContents() == Data("before".utf8))
+    }
+
+    @Test(
+        "upgrade still launches when nothing shows that the app cannot be replaced",
+        arguments: AppBundleCaskFixture.PermittedState.allCases
+    )
+    func upgradeStillLaunchesWithoutProofThatAppCannotBeReplaced(
+        state: AppBundleCaskFixture.PermittedState
+    ) async throws {
+        let fixture = try AppBundleCaskFixture(cask: "exampleapp", version: "1.0.0")
+        defer { fixture.remove() }
+        try fixture.apply(state)
+
+        let run = try await runAppUpgrade(prefix: fixture.root, caskUpgradePolicy: .skipSelfUpdating)
+
+        #expect(run.launchCount == 1)
+        #expect(run.startCount == 1)
+    }
+
+    private struct AppUpgradeRun {
+        let outcome: HomebrewContainmentOutcomeV1
+        let launchCount: Int
+        let startCount: Int
+    }
+
+    private func runAppUpgrade(
+        prefix: URL, caskUpgradePolicy: HomebrewCaskUpgradePolicyV1
+    ) async throws -> AppUpgradeRun {
+        let target = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/exampleapp")
+        let policy = try await makeOpenPolicyContext()
+        let state = try makeAuthoritativeState(
+            target: target, marker: 0x61,
+            isOutdated: caskUpgradePolicy == .skipSelfUpdating, isOutdatedGreedy: true
+        )
+        let executor = LaunchBoundShellExecutor(command: "exit 0")
+        let committer = BinaryUpgradeCommitter()
+        let coordinator = HomebrewContainmentCoordinator(
+            policyProvider: StaticPolicyProvider(context: policy),
+            predictor: StaticPlanPredictor(plan: HomebrewDependencyPlanV2(
+                operation: .upgrade, target: target, references: [target]
+            )),
+            stateCollector: SequencedStateCollector(states: [state]),
+            executor: executor,
+            greedyCaskArtifactObserver: DarwinHomebrewGreedyCaskArtifactObserver(prefix: prefix),
+            reportSink: NullReportSink(),
+            mirrorAdmission: NoHomebrewMirrorAdmission()
+        )
+        let result = try await coordinator.executeRemote(
+            try makeRemoteUpgradeOperation(
+                id: "10000000-0000-4000-8000-000000000895",
+                target: target,
+                policy: policy,
+                caskUpgradePolicy: caskUpgradePolicy
+            ),
+            committer: committer
+        )
+        return AppUpgradeRun(
+            outcome: result.outcome,
+            launchCount: await executor.launchCount,
+            startCount: await committer.startCount
+        )
+    }
+
+    @Test(
         "unsupported cask shape refuses before launching the upgrade",
         arguments: [
             ("pkg-cask", #"[{"pkg":["Example.pkg"]}]"#),
@@ -491,17 +577,27 @@ private struct BinaryCaskFixture: Sendable {
     }
 }
 
-private struct AppBundleCaskFixture: Sendable {
-    let root: URL
+struct AppBundleCaskFixture: Sendable {
+    enum Target: Sendable {
+        case defaultName, explicitName, explicitPath
+    }
 
-    init(cask: String, version: String) throws {
+    enum PermittedState: CaseIterable, Sendable {
+        case replaceable, missingApp, missingReceipt, malformedReceipt, malformedConfig
+    }
+
+    let root: URL
+    private let metadata: URL
+    private var bundle: URL { root.appendingPathComponent("Applications/Example.app", isDirectory: true) }
+
+    init(cask: String, version: String, target: Target = .defaultName) throws {
         root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appendingPathComponent("brewmdm-greedy-app-K-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
         let caskDirectory = root.appendingPathComponent("Caskroom/\(cask)", isDirectory: true)
-        let metadata = caskDirectory.appendingPathComponent(".metadata", isDirectory: true)
+        metadata = caskDirectory.appendingPathComponent(".metadata", isDirectory: true)
         let appBundle = root.appendingPathComponent("Applications/Example.app", isDirectory: true)
         let executable = appBundle.appendingPathComponent("Contents/MacOS/example")
         try FileManager.default.createDirectory(
@@ -510,9 +606,14 @@ private struct AppBundleCaskFixture: Sendable {
         )
         try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
         try Data("before".utf8).write(to: executable, options: .atomic)
+        let app = switch target {
+        case .defaultName: #"["Example.app"]"#
+        case .explicitName: #"["Source.app",{"target":"Example.app"}]"#
+        case .explicitPath: #"["Source.app",{"target":"\#(appBundle.path)"}]"#
+        }
         try Data("""
         {"source":{"tap":"homebrew/cask","version":"\(version)"},
-        "uninstall_artifacts":[{"app":["Example.app"]},{"zap":[{"trash":"~/Library/Example"}]}]}
+        "uninstall_artifacts":[{"app":\(app)},{"zap":[{"trash":"~/Library/Example"}]}]}
         """.utf8).write(to: metadata.appendingPathComponent("INSTALL_RECEIPT.json"), options: .atomic)
         try Data("""
         {"explicit":{"appdir":"\(root.appendingPathComponent("Applications").path)"}}
@@ -524,7 +625,36 @@ private struct AppBundleCaskFixture: Sendable {
         }
     }
 
+    func setBundleMode(_ mode: Int) throws {
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: bundle.path)
+    }
+
+    func executableContents() throws -> Data {
+        try Data(contentsOf: bundle.appendingPathComponent("Contents/MacOS/example"))
+    }
+
+    /// Everything except `replaceable` keeps the bundle read-only where it exists, so that only the
+    /// missing or unreadable input explains why the upgrade goes ahead.
+    func apply(_ state: PermittedState) throws {
+        let receipt = metadata.appendingPathComponent("INSTALL_RECEIPT.json")
+        switch state {
+        case .replaceable:
+            return
+        case .missingApp:
+            try FileManager.default.removeItem(at: bundle)
+            return
+        case .missingReceipt:
+            try FileManager.default.removeItem(at: receipt)
+        case .malformedReceipt:
+            try Data("{".utf8).write(to: receipt, options: .atomic)
+        case .malformedConfig:
+            try Data("{".utf8).write(to: metadata.appendingPathComponent("config.json"), options: .atomic)
+        }
+        try setBundleMode(0o555)
+    }
+
     func remove() {
+        try? setBundleMode(0o755)
         try? FileManager.default.removeItem(at: root)
     }
 }
@@ -729,7 +859,8 @@ private func makeAuthoritativeState(
 private func makeRemoteUpgradeOperation(
     id: String,
     target: HomebrewPackageReferenceV1,
-    policy: PolicyEnforcementContext
+    policy: PolicyEnforcementContext,
+    caskUpgradePolicy: HomebrewCaskUpgradePolicyV1 = .includeSelfUpdating
 ) throws -> HomebrewContainmentRemoteOperation {
     guard let operationID = UUID(uuidString: id),
           let attemptID = UUID(uuidString: "40000000-0000-4000-8000-000000000891")
@@ -742,7 +873,7 @@ private func makeRemoteUpgradeOperation(
         canonicalOfferDigest: Data(repeating: 0x55, count: Int(HomebrewContainmentReportV1Limits.digestBytes)),
         operation: .upgrade,
         target: target,
-        caskUpgradePolicy: .includeSelfUpdating,
+        caskUpgradePolicy: caskUpgradePolicy,
         targetBinding: HomebrewContainmentRemoteTargetBinding(
             endpointID: "20000000-0000-4000-8000-000000000001",
             deviceKeyID: "30000000-0000-4000-8000-000000000001",

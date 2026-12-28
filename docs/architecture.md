@@ -256,6 +256,12 @@ category records `status` and the `pre_sha256` and `post_sha256` values;
 unavailable values are `-`. An early observation refusal emits status
 `unavailable`.
 
+Before any cask upgrade the agent also checks that its account can replace the
+installed app bundles that the receipt names. If it cannot, it refuses with the
+same outcome before accepting the start and logs `cask-upgrade-refused` in the
+`containment` category. [Which app casks can be upgraded](daemon-privacy-grants.md#which-app-casks-can-be-upgraded)
+says what the Mac needs.
+
 Read-only commands are a separate non-mutating capability with their own
 journal, run in the daemon's non-root context and never reach the mutation
 worker. The signed companion may submit self-service catalogue requests only to
