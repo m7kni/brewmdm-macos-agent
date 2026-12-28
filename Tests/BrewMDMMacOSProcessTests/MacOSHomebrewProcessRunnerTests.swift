@@ -299,7 +299,7 @@ func fixedSpawnerTakesTerminalWitnessAfterTerminateAndReap() async throws {
     #expect(observer.observedPostReap)
 }
 
-@Test("pre-observation failure is unavailable and never succeeds")
+@Test("pre-observation failure refuses launch and remains unavailable")
 func fixedSpawnerPreObservationFailureIsUnavailable() async {
     let target = HomebrewPackageReferenceV1(kind: .cask, identity: "homebrew/cask/latest")
     let executor = POSIXHomebrewProcessExecutor(
@@ -314,7 +314,7 @@ func fixedSpawnerPreObservationFailureIsUnavailable() async {
         environment: [:], redactionValues: [], launchObservation: request
     )
 
-    #expect(result.capture.succeeded)
+    #expect(!result.capture.succeeded)
     #expect(result.greedyCaskArtifactWitness == .unavailable)
 }
 

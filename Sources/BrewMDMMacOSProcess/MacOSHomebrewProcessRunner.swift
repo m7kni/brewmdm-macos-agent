@@ -1092,6 +1092,11 @@ struct FixedHomebrewProcessSpawner: HomebrewProcessSpawning {
                     // All setup and callbacks precede the final grant check.
                     beforeLaunchObservation()
                     let preObservation = launchObservation?.observe()
+                    if launchObservation != nil {
+                        guard case .available = preObservation else {
+                            throw MacOSHomebrewProcessError.launchFailed
+                        }
+                    }
                     try beforeSpawn?()
                     // Grant callbacks can read the trust store, so run them
                     // before taking the final policy lock, never inside it.
