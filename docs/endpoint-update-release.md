@@ -1,7 +1,7 @@
 # Endpoint update release windows
 
-What the `release-package.yml` compatibility inputs mean, and why the obvious
-value for the agent-version floor was wrong until 2026-08-10.
+Choose compatible versions for `release-package.yml`, publish both installers
+for new Macs and record the rollback floor for each build.
 
 ## The version shape
 
@@ -94,6 +94,70 @@ maximum_agent_version=0.3.17      # admits 0.3.17-wave.8.<sha>
 minimum_macos_version=27.0
 maximum_macos_version=27.9
 ```
+
+## Publish both installers for new Macs
+
+A successful restricted build leaves the installers in GitHub Actions.
+Keep test builds private. If you intentionally withhold a production build,
+record it as unpublished in the ledger. Automatic setup on new Macs reads
+public GitHub releases. Publishing a pair can change what new Macs receive
+on the next sweep. Updating existing Macs is a separate rollout.
+
+### Check and publish a qualified build
+
+1. Find the successful `release-package.yml` dispatch on `main` for stable
+   production. Record its commit. In the run's artefacts, find
+   `brewmdm-macos-agent-production-<commit>` and record its numeric artefact
+   ID before it expires. Check that the provenance
+   identifies this build and that the broad manifest names the same version.
+2. Verify the downloaded ZIP against the Actions digest. Independently hash
+   both installers with `shasum -a 256` and compare each with its own
+   `.sha256` file. Keep the four files for the publication check.
+3. Confirm that the maintainer's tag `v<version>` resolves to the exact build
+   commit. Check for an existing release or draft as described below.
+   Verify that the public repository enforces
+   [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+   in its settings. Publication locks the tag and assets.
+4. As the maintainer authorised by
+   [the publisher](https://github.com/m7kni/brewmdm-macos-agent/blob/main/.github/workflows/publish-package.yml),
+   select **Actions > Publish qualified macOS package > Run workflow** on
+   `main`. Use a fresh dispatch. The workflow only accepts the first attempt.
+
+| Input | Value |
+| --- | --- |
+| `version` | `X.Y.Z-wave.N.<sha>` without the leading `v` or trailing `-production`. Use the first 7 to 12 lowercase hex digits of the build commit hash. |
+| `artifact_id` | The numeric ID of the production artefact from step 1. |
+| `package_sha256` | The 64 lowercase hex digits you calculated for the whole agent installer. The ZIP and preparation package have separate digests. |
+| `immutable_releases_confirmed` | Set to true only after checking enforcement in step 3. |
+
+### Verify publication before any retry
+
+The publisher checks the four uploads on a draft, publishes it, then checks
+the public release and tag again. A failed final check can leave a published
+release. With access to drafts, read every page of the releases API and
+match the exact tag. For one match, read that release by ID and resolve the
+tag to the build commit again.
+
+Require `draft=false`, `prerelease=false`, `immutable=true` and exactly four
+assets in state `uploaded`. Expect `BrewMDM-<version>-production.pkg`,
+`BrewMDM-Homebrew-Preparation-<version>-production.pkg` and each filename
+with `.sha256` appended. Match all four sizes and `sha256:` digests against
+the qualified files. Check that the public `GET /repos/m7kni/brewmdm-macos-agent/releases?per_page=100`
+response the control plane reads includes both package digests and their
+download URLs under the exact tag.
+
+| What you find | Next step |
+| --- | --- |
+| No release or draft | Confirm no publication is running and recheck the build inputs before a fresh authorised dispatch. |
+| Draft | Record the release ID and matching assets for the maintainer to reconcile. The publisher refuses an existing draft. |
+| Matching public release | Record the release and checks in the ledger. Publication is complete even if the final workflow read failed. |
+| Mismatched public release or tag | Stop and ask the maintainer to investigate. Leave the release, assets and tag untouched. |
+| Incomplete read, ambiguous result or missing digest | Repeat only the read until you can establish the state. |
+
+The maintainer published waves 47 and 48 manually with `gh`. Both releases
+match the publisher's tag, commit and four file digests. Their titles and
+notes differ from the workflow defaults. A release check alone cannot prove
+installation on a Mac.
 
 ## The rollback floor has no other durable home
 
