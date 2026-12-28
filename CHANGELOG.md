@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.70](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.69...v0.3.70) (2026-12-28)
+
+
+### Features
+
+* show install state in the Packages and App Store list ([#897](https://github.com/m7kni/brewmdm-macos-agent/issues/897)) ([4a57233](https://github.com/m7kni/brewmdm-macos-agent/commit/4a57233ccbf99ee705f7b75ebbd0bbacab1b3fad))
+
 ## [0.3.69](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.68...v0.3.69) (2026-12-28)
 
 
