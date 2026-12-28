@@ -119,7 +119,7 @@ struct ManagedCataloguePayloadTests {
   }
 
   // 259 and -253 would read as version 3 if the number were cut to one byte.
-  @Test("a query that names a version this daemon does not know is refused", arguments: [1, 4, 259, -253])
+  @Test("a query that names a version this daemon does not know is refused", arguments: [1, 5, 259, -253])
   func queryWithUnknownVersionIsRefused(_ version: Int) throws {
     #expect(try Self.query(version: 3)?.query.version == .storeApps)
     #expect(try Self.query(version: version) == nil)
