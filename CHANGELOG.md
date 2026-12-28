@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.69](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.68...v0.3.69) (2026-12-28)
+
+
+### Bug Fixes
+
+* build the Homebrew preparation installer as a distribution package ([#884](https://github.com/m7kni/brewmdm-macos-agent/issues/884)) ([aa843d5](https://github.com/m7kni/brewmdm-macos-agent/commit/aa843d539fdb3340ebc48afa0bff050afd5919be))
+* **containment:** confirm command-line cask upgrades and refuse unobservable shapes pre-start ([#893](https://github.com/m7kni/brewmdm-macos-agent/issues/893)) ([f69966c](https://github.com/m7kni/brewmdm-macos-agent/commit/f69966c8fc875d905c1ea39ddd8c1b30a00e09c4))
+* **containment:** refuse a cask upgrade of an app Homebrew cannot replace ([#895](https://github.com/m7kni/brewmdm-macos-agent/issues/895)) ([ae02f99](https://github.com/m7kni/brewmdm-macos-agent/commit/ae02f9949e79c2939230369c3d4777bd1d8e02df))
+
 ## [0.3.68](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.67...v0.3.68) (2026-12-27)
 
 
