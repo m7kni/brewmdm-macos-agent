@@ -146,7 +146,7 @@ fi
 # ci.yml is the heavy workflow; pr-metadata.yml holds the three pull request metadata checks under
 # their own required sentinel, pr-metadata-success, so that a title or body edit reruns only it.
 forbidden_pattern='brewmdm-signing|macos-pool|ci-fleet-|macos-26-(arm64|intel)|pull_request_target:|workflow_run:|[[:space:]]token:|ssh-strict:[[:space:]]*false|persist-credentials:[[:space:]]*true|^[[:space:]]*permissions:[[:space:]]*(write-all|read-all)'
-revision='ee075a2b2a23df710dc88ac3f4813a5033c02d8d'
+revision='293533c66d7dd7dfd567f40813a4a0fdfa33bea0'
 core_revision='e46439565e25250b53b6d8b38c5db486a652ae28'
 
 # Every job names a GitHub-hosted image, never a private runner. The assertions below also pin which
