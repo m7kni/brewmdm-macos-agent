@@ -396,7 +396,7 @@ jobs:
         #
         # A failure here is infrastructure - OpenBao down or sealed, or the
         # tailnet - not the commit.
-        uses: rknightion/.github/.github/actions/bao-secret@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+        uses: rknightion/.github/.github/actions/bao-secret@471c35488af9ce2b07b3efff63f94a9fe3d5a84d # v1.69.10
         with:
           role: brewmdm-macos-agent
           path: brewmdm/macos-agent
@@ -414,7 +414,7 @@ jobs:
       # the key selection below, because the variable is then unset under set -u.
       - name: Read the production endpoint-update release key from OpenBao
         if: inputs.build_variant == 'production'
-        uses: rknightion/.github/.github/actions/bao-secret@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+        uses: rknightion/.github/.github/actions/bao-secret@471c35488af9ce2b07b3efff63f94a9fe3d5a84d # v1.69.10
         with:
           role: brewmdm-macos-agent-production
           path: brewmdm/macos-agent-production
@@ -425,7 +425,7 @@ jobs:
       # may read the shared Apple material never receives either update key.
       - name: Read the test endpoint-update release key from OpenBao
         if: inputs.build_variant == 'test'
-        uses: rknightion/.github/.github/actions/bao-secret@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
+        uses: rknightion/.github/.github/actions/bao-secret@471c35488af9ce2b07b3efff63f94a9fe3d5a84d # v1.69.10
         with:
           role: brewmdm-macos-agent-update-test
           path: brewmdm/macos-agent-update-test
