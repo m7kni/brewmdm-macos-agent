@@ -217,8 +217,14 @@ perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
 expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
 
 for mutation in \
-  'cache-build-products:s{path: \.build/repositories}{path: .build}' \
-  'cache-test-products:s#outputs\.path }}/repositories#outputs.path }}#' \
+  'cache-build-products:s{\.build/repositories/swift-asn1-\*}{.build}' \
+  'cache-test-products:s#(  swift-test:.*?)(\.build/repositories/swift-crypto-\*)#$1.build#s' \
+  'cache-all-mirrors:s{\.build/repositories/swift-crypto-\*}{.build/repositories}' \
+  'serial-missing-protocol:s/^          BREWMDM_PROTOCOL_ROOT: .*\n//m' \
+  'trial-missing-protocol:s/(Trial parallel Swift tests.*?\n)          BREWMDM_PROTOCOL_ROOT: [^\n]+\n/$1/s' \
+  'trial-other-scratch:s/(Trial parallel Swift tests.*?SWIFTPM_SCRATCH_PATH:) [^\n]+/$1 other/s' \
+  'trial-rebuilds:s/--parallel --skip-build/--parallel/' \
+  'trial-unconditional:s/^        if: .*inputs\.parallel_trial\n//m' \
   'cache-ignores-lock:s/Package\.swift Package\.resolved/Package.swift/' \
   'cache-ignores-xcode:s/xcodebuild -version && //' \
   'cache-prefix:s/          key: swiftpm/          restore-keys: swiftpm\n          key: swiftpm/'; do
@@ -301,7 +307,7 @@ perl -0pi -e 's#^        run: just lint-workflows$#        run: true#m' "$tempor
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#\$RUNNER_TEMP/swiftpm-scratch#\$HOME/.brewmdm-swiftpm#' "$temporary_root/ci.yml"
+perl -0pi -e 's#\$GITHUB_WORKSPACE/\.build#\$HOME/.brewmdm-swiftpm#' "$temporary_root/ci.yml"
 expect_failure persistent-swiftpm-scratch "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
@@ -647,7 +653,7 @@ done
 reject_runner linux-image-on-a-mac-job ci xcode-27 ubuntu-24.04
 reject_runner mac-image-on-a-linux-job ci ubuntu-24.04 xcode-27
 
-# The hosted Mac image needs its Xcode selected, and nothing from an earlier job is reused.
+# The hosted Mac image needs its Xcode selected and job-local build products.
 reject_hosted_step() {
   for file in ci red-proof; do
     cp "$repo_root/.github/workflows/$file.yml" "$temporary_root/$file.yml"
@@ -657,7 +663,7 @@ reject_hosted_step() {
 }
 reject_hosted_step other-xcode 's/Xcode_27\.3\.app/Xcode.app/'
 reject_hosted_step xcode-not-exported 's/^          echo "DEVELOPER_DIR=.*\n//m'
-reject_hosted_step persistent-scratch 's#"\$RUNNER_TEMP/swiftpm-scratch"#"\$HOME/swiftpm-scratch"#'
+reject_hosted_step persistent-scratch 's#"\$(?:RUNNER_TEMP/swiftpm-scratch|GITHUB_WORKSPACE/\.build)"#"\$HOME/swiftpm-scratch"#'
 
 # The focused red-proof runner dispatches arbitrary refs, so it keeps isolated scratch, pinned
 # dependencies, zero-test rejection and env-only input passing.
