@@ -48,6 +48,27 @@ expect_failure() {
   test "$(cat "$temporary_root/$name.stderr")" = 'private dependency CI policy failed'
 }
 
+# Exercise the default-directory release build command with a Swift stand-in
+# that reports the variant it receives, without compiling on the policy runner.
+default_package_build=$(sed -n '/^[^$]*\/usr\/bin\/swift build .* -c release$/ {s|/usr/bin/swift|swift|;p;q;}' \
+  "$repo_root/Packaging/test-package-skeleton.sh")
+test -n "$default_package_build"
+variant_probe='swift() { printf "%s\n" "${BREWMDM_BUILD_VARIANT-production}"; }'
+for expected_variant in production test; do
+  actual_variant=$(
+    unset BREWMDM_BUILD_VARIANT
+    if [ "$expected_variant" = test ]; then
+      export BREWMDM_BUILD_VARIANT=test
+    fi
+    /bin/sh -eu -c "$variant_probe
+$default_package_build"
+  )
+  if [ "$actual_variant" != "$expected_variant" ]; then
+    echo "default packaging build selected $actual_variant, expected $expected_variant" >&2
+    exit 1
+  fi
+done
+
 "$checker" "$repo_root/.github/workflows/ci.yml"
 "$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
@@ -363,10 +384,15 @@ for mutation in \
   expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 done
 
-# The second packaging build takes its dependencies from the first, not from the network again.
+# The default build inherits the variant; the opposite variant uses the scratch directory.
+# The scratch build takes its dependencies from the default build, not the network.
 for mutation in \
-  'test-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
-  'test-build-updates-dependencies:s/ --skip-update//g'; do
+  'default-build-forces-production:s{^/usr/bin/swift build}{BREWMDM_BUILD_VARIANT=production /usr/bin/swift build}m' \
+  'default-bin-path-forces-production:s{^default_artifacts=\$\(/usr/bin/swift}{default_artifacts=\$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift}m' \
+  'scratch-build-repeats-test:s/test\) scratch_variant=production/test) scratch_variant=test/' \
+  'scratch-build-uses-default-directory:s/ --scratch-path "\$scratch_build_root" --skip-update/ --skip-update/g' \
+  'scratch-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
+  'scratch-build-updates-dependencies:s/ --skip-update//g'; do
   cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
   perl -0pi -e "${mutation#*:}" "$temporary_root/test-package-skeleton.sh"
   expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
@@ -416,7 +442,7 @@ expect_failure plain-checkout-regression "$repo_root/.github/workflows/ci.yml" "
 # Likewise, pin matching must remain delegated to the reader that accepts a
 # mirror-rewritten identity, rather than reverting to the canonical spelling.
 cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
-perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$test_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$test_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
+perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$scratch_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$scratch_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
 expect_failure plain-identity-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 
 # ci-success covers the heavy jobs only: a dropped need must fail the checker.
