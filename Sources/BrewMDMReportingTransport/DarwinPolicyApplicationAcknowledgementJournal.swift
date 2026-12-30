@@ -13,7 +13,6 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   package static let shared = DarwinPolicyApplicationAcknowledgementJournal()
   package let backoff = PolicyAcknowledgementBackoff()
 
-  private static let productionDirectory = "/private/var/db/brewmdm"
   private static let recordName = "policy-application-acknowledgements.v1"
   private static let temporaryName = ".policy-application-acknowledgements.v1.tmp"
   private static let lockName = ".policy-application-acknowledgements.v1.lock"
@@ -31,23 +30,21 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   private static let deliveredRetentionLimit = 32
   private static let processLock = Mutex(())
 
-  private let directory: String
+  private let storage: DarwinReportingJournalStorage
   private let onLock: (@Sendable (Int32) -> Void)?
-  private let expectedOwnerID: uid_t
-  private let expectedGroupID: gid_t
 
-  private init() {
-    onLock = nil
-    directory = Self.productionDirectory
-    expectedOwnerID = geteuid()
-    expectedGroupID = getegid()
+  private init(directory: String = "/private/var/db/brewmdm", onLock: (@Sendable (Int32) -> Void)? = nil) {
+    self.onLock = onLock
+    storage = DarwinReportingJournalStorage(
+      directory: directory, owner: geteuid(), group: getegid(), maximumRecordBytes: Self.maximumFileBytes,
+      unavailable: PolicyApplicationAcknowledgementDeliveryError.unavailable,
+      invalidRecord: PolicyApplicationAcknowledgementDeliveryError.unavailable,
+      overLimit: PolicyApplicationAcknowledgementDeliveryError.rejected
+    )
   }
 
-  package init(testDirectory: URL, onLock: (@Sendable (Int32) -> Void)? = nil) {
-    self.onLock = onLock
-    directory = testDirectory.path
-    expectedOwnerID = geteuid()
-    expectedGroupID = getegid()
+  package convenience init(testDirectory: URL, onLock: (@Sendable (Int32) -> Void)? = nil) {
+    self.init(directory: testDirectory.path, onLock: onLock)
   }
 
   package func enqueue(_ report: PolicyAcknowledgementReport) throws -> PolicyAcknowledgementReport? {
@@ -93,93 +90,21 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
   }
 
   private func readEntries() throws -> [PolicyAcknowledgementEntry] {
-    try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.recordName,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
-      )
-      guard descriptor >= 0 else {
-        if errno == ENOENT { return [] }
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-      }
-      defer { _ = close(descriptor) }
-      return try readEntries(from: descriptor)
+    try storage.withDirectory { directoryDescriptor in
+      guard let bytes = try storage.readRecord(named: Self.recordName, in: directoryDescriptor) else { return [] }
+      return try Self.decode(bytes)
     }
-  }
-
-  private func readEntries(from descriptor: Int32) throws -> [PolicyAcknowledgementEntry] {
-    var status = stat()
-    guard fstat(descriptor, &status) == 0,
-      (status.st_mode & S_IFMT) == S_IFREG,
-      status.st_uid == expectedOwnerID,
-      status.st_gid == expectedGroupID,
-      (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-      status.st_size > 0,
-      status.st_size <= Self.maximumFileBytes
-    else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-
-    var bytes = Data()
-    var buffer = [UInt8](repeating: 0, count: min(Self.maximumFileBytes, 64 * 1_024))
-    while true {
-      let count = Darwin.read(descriptor, &buffer, buffer.count)
-      guard count >= 0 else {
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-      }
-      if count == 0 { break }
-      guard bytes.count <= Self.maximumFileBytes - count else {
-        throw PolicyApplicationAcknowledgementDeliveryError.rejected
-      }
-      bytes.append(buffer, count: count)
-    }
-    return try Self.decode(bytes)
   }
 
   private func persist(_ allEntries: [PolicyAcknowledgementEntry]) throws {
     let entries = Self.retainedEntries(allEntries)
     let bytes = try Self.encode(entries)
-    try withDirectory { directoryDescriptor in
-      _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.temporaryName,
-        O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-        S_IRUSR | S_IWUSR
-      )
-      guard descriptor >= 0 else {
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-      }
-      var published = false
-      defer {
-        _ = close(descriptor)
-        if !published { _ = unlinkat(directoryDescriptor, Self.temporaryName, 0) }
-      }
-      guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
-        fchmod(descriptor, S_IRUSR | S_IWUSR) == 0
-      else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      try bytes.withUnsafeBytes { raw in
-        var offset = 0
-        while offset < raw.count {
-          let count = Darwin.write(
-            descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset
-          )
-          guard count > 0 else {
-            throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-          }
-          offset += count
+    try storage.withDirectory { directoryDescriptor in
+      try storage.publish(bytes, as: Self.recordName, stagingAt: Self.temporaryName, in: directoryDescriptor) {
+        guard try Self.decode($0) == entries else {
+          throw PolicyApplicationAcknowledgementDeliveryError.unavailable
         }
       }
-      guard fsync(descriptor) == 0 else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      guard try readEntries(from: descriptor) == entries else {
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-      }
-      guard fsync(directoryDescriptor) == 0 else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      guard renameat(
-        directoryDescriptor, Self.temporaryName,
-        directoryDescriptor, Self.recordName
-      ) == 0 else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      published = true
       // The rename is the commit point; a later directory-sync error cannot
       // truthfully turn the visible replacement into an uncommitted write.
       _ = fsync(directoryDescriptor)
@@ -190,54 +115,8 @@ package final class DarwinPolicyApplicationAcknowledgementJournal:
     _ body: @Sendable () throws -> Result
   ) throws -> Result {
     try Self.processLock.withLock { _ in
-      try withExclusiveLockUnlocked(body)
+      try storage.withLock(named: Self.lockName, onLock: onLock) { _ in try body() }
     }
-  }
-
-  private func withExclusiveLockUnlocked<Result: Sendable>(
-    _ body: @Sendable () throws -> Result
-  ) throws -> Result {
-    try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor,
-        Self.lockName,
-        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-        S_IRUSR | S_IWUSR
-      )
-      guard descriptor >= 0 else {
-        throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-      }
-      defer { _ = close(descriptor) }
-      var status = stat()
-      guard fchown(descriptor, expectedOwnerID, expectedGroupID) == 0,
-        fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-        fstat(descriptor, &status) == 0,
-        (status.st_mode & S_IFMT) == S_IFREG,
-        status.st_uid == expectedOwnerID,
-        status.st_gid == expectedGroupID,
-        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-        flock(descriptor, LOCK_EX) == 0
-      else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-      defer { _ = flock(descriptor, LOCK_UN) }
-      onLock?(descriptor)
-      return try body()
-    }
-  }
-
-  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
-    let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
-    guard descriptor >= 0 else {
-      throw PolicyApplicationAcknowledgementDeliveryError.unavailable
-    }
-    defer { _ = close(descriptor) }
-    var status = stat()
-    guard fstat(descriptor, &status) == 0,
-      (status.st_mode & S_IFMT) == S_IFDIR,
-      status.st_uid == expectedOwnerID,
-      status.st_gid == expectedGroupID,
-      (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
-    else { throw PolicyApplicationAcknowledgementDeliveryError.unavailable }
-    return try body(descriptor)
   }
 
   /// Drops the oldest delivered entries beyond the retention window and never
