@@ -1348,27 +1348,6 @@ struct BrewMDMStatusViewModelTests {
     }
 }
 
-// Comparator only: exercise the unmodified model with no accessibility result output.
-// The fix supplies the real injection point without changing the test calls.
-extension BrewMDMStatusViewModel {
-    convenience init(
-        client: any BrewMDMDaemonStatusRequesting,
-        catalogueClient: (any BrewMDMDaemonCatalogueRequesting)? = nil,
-        selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)? = nil,
-        postResultAnnouncement: @escaping @MainActor (String) -> Void,
-        now: @escaping @Sendable () -> Date = Date.init,
-        installedAgentVersion: @escaping () -> String? = { nil }
-    ) {
-        self.init(
-            client: client,
-            catalogueClient: catalogueClient,
-            selfInstallClient: selfInstallClient,
-            now: now,
-            installedAgentVersion: installedAgentVersion
-        )
-    }
-}
-
 private struct StatusClientFixture: BrewMDMDaemonStatusRequesting {
     let snapshot: BrewMDMDaemonStatusSnapshot?
 

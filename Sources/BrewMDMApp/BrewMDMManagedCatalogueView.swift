@@ -78,12 +78,12 @@ struct BrewMDMManagedCatalogueView: View {
     case .submitting:
       ProgressView("Sending request…")
     case .retry(let selection):
-      Text("The request result is unknown. Retry the same request or refresh the catalogue.")
+      Text(BrewMDMManagedCatalogueModel.retryMessage)
       Button("Retry request for \(selection.title)") { Task { await model.request(selection) } }
     case .recorded:
-      Text("Request recorded. Refresh the catalogue to check its status.")
+      Text(BrewMDMManagedCatalogueModel.recordedMessage)
     case .refused:
-      Text("The request was refused. Refresh the catalogue before trying again.")
+      Text(BrewMDMManagedCatalogueModel.refusedMessage)
     case .idle:
       EmptyView()
     }

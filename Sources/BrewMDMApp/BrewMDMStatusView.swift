@@ -689,7 +689,7 @@ struct BrewMDMMainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      BrewMDMCommandLineToolsView()
+      BrewMDMCommandLineToolsView(model: viewModel.commandLineTools)
       exportDiagnosticsBundleButton
       copyAllDiagnosticsButton
     }

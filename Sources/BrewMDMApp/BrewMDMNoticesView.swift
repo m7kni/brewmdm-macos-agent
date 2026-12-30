@@ -64,7 +64,7 @@ struct BrewMDMNoticesView: View {
         Text(verbatim: deadline).foregroundStyle(.secondary)
       }
       if message.acknowledged || model.acknowledgedIDs.contains(message.id) {
-        Label("Acknowledged", systemImage: "checkmark.circle")
+        Label(BrewMDMNoticesModel.acknowledgedText, systemImage: "checkmark.circle")
       } else {
         Button("Acknowledge") {
           Task { await model.acknowledge(message.id) }
@@ -72,7 +72,7 @@ struct BrewMDMNoticesView: View {
         .accessibilityLabel("Acknowledge message: \(message.title)")
         .disabled(model.acknowledgementInFlight.contains(message.id))
         if model.acknowledgementFailures.contains(message.id) {
-          Text("Could not confirm acknowledgement. Try again.")
+          Text(BrewMDMNoticesModel.acknowledgementFailureText)
             .foregroundStyle(.secondary)
         }
       }
