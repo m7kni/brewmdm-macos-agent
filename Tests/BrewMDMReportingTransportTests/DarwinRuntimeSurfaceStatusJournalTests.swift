@@ -49,6 +49,23 @@ struct DarwinRuntimeSurfaceStatusJournalTests {
     }
   }
 
+  @Test("a non-regular lock is refused without changing its permissions")
+  func nonRegularLockIsRefusedWithoutChangingMode() async throws {
+    let fixture = try RuntimeSurfaceStatusJournalFixture()
+    let lock = fixture.directory.appendingPathComponent(".runtime-surface-status.v1.lock").path
+    let mode: mode_t = S_IRUSR | S_IWUSR | S_IRGRP
+    try #require(mkfifo(lock, mode) == 0)
+    try #require(chmod(lock, mode) == 0)
+
+    await #expect(throws: RuntimeSurfaceStatusReporterError.unavailable) {
+      _ = try await fixture.journal.current()
+    }
+    var status = stat()
+    try #require(lstat(lock, &status) == 0)
+    #expect((status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == mode,
+      "Refusing a non-regular lock must not change its mode")
+  }
+
   @Test("unsafe record metadata is refused without altering the record")
   func unsafeRecordIsRefused() async throws {
     let fixture = try RuntimeSurfaceStatusJournalFixture()
