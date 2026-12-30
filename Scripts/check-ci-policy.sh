@@ -10,7 +10,7 @@ test "$#" -ge 1 && test "$#" -le 3 || fail
 workflow=$1
 # The exact action pins the workflows use. Renovate moves them here in the same update.
 checkout_action='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4
+just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4.0.0
 test -f "$workflow" || fail
 
 # Scope the publisher's hosted-runner exception to this checkout's exact
