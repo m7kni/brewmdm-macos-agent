@@ -541,27 +541,33 @@ test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -
 test "$(sed -n '/^  installer:/,/^  installer-uninstall:/p' "$workflow" | grep -Fxc '      - name: Enforce SwiftLint baseline')" -eq 1 || fail
 test "$(grep -Fxc '    swiftlint lint --config .swiftlint.yml Sources Tests --reporter json > "$report"' "$justfile")" -eq 1 || fail
 
-test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
+# The default build inherits the caller's variant; only the scratch build overrides it.
+test "$(grep -Fxc 'case "${BREWMDM_BUILD_VARIANT-production}" in' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    test) scratch_variant=production ;;' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    *) scratch_variant=test ;;' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/usr/bin/swift build --disable-dependency-cache -c release' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'default_artifacts=$(/usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift build --disable-dependency-cache \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'scratch_artifacts=$(BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift build --disable-dependency-cache \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'protocol_checkout=${BREWMDM_PROTOCOL_ROOT:-$("$repo_root/Scripts/resolve-protocol-root.sh")}' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-$("$repo_root/Scripts/resolve-agent-core-root.sh")}' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc 'test_package_root="$temporary_root/test-variant-package"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc 'scratch_package_root="$temporary_root/other-variant-package"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$scratch_package_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/ln -s "$repo_root/Sources" "$scratch_package_root/Sources"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/ln -s "$repo_root/Tests" "$scratch_package_root/Tests"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc 'for origin in https://github.com/m7kni/brewmdm-protocol.git https://github.com/brewmdm/protocol.git; do' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    /usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    /usr/bin/swift package --package-path "$scratch_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '        --original "$origin" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '        --mirror "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --original https://github.com/m7kni/brewmdm-agent-core.git \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    --mirror "file://$agent_core_checkout"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '/usr/bin/swift package --package-path "$test_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fc '/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original' "$package_skeleton")" -eq 2 || fail
-test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fxc '    --package-path "$test_package_root" \' "$package_skeleton")" -eq 2 || fail
-test "$(grep -Fxc '    --scratch-path "$test_build_root" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/usr/bin/swift package --package-path "$scratch_package_root" config set-mirror \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    test "$(/usr/bin/swift package --package-path "$scratch_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc '/usr/bin/swift package --package-path "$scratch_package_root" config get-mirror --original' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc 'BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift package --package-path "$scratch_package_root" \' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '    --package-path "$scratch_package_root" \' "$package_skeleton")" -eq 2 || fail
+test "$(grep -Fxc '    --scratch-path "$scratch_build_root" \' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fxc '    show-dependencies --format json > "$protocol_dependency_graph"' "$package_skeleton")" -eq 1 || fail
 # The pinned revision must come out of the committed lockfile, never out of a
 # second resolution of the same checkout -- that compared a value to itself. And
@@ -572,14 +578,12 @@ test "$(grep -Fc '$("$repo_root/Scripts/resolve-protocol-root.sh")' "$package_sk
 test "$(grep -Fc 'if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc 'if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then' "$package_skeleton")" -eq 1 || fail
 # Same class of defect, one dependency across: the agent-core pin must come out
-# of the lockfile the test-variant build consumes -- the copy under
-# $test_package_root, never $repo_root/Package.resolved -- read through the
+# of the lockfile the scratch build consumes -- the copy under
+# $scratch_package_root, never $repo_root/Package.resolved -- read through the
 # shared reader that tolerates the mirror-rewritten `agent-core-<revision>`
-# identity, and the checkout must be RESOLVED rather than assumed at a path
-# SwiftPM stops producing under a mirror. ci.yml passes
-# BREWMDM_AGENT_CORE_ROOT explicitly and never exercised the fallback;
-# release-package.yml passes nothing and died on it (run 32655446203).
-test "$(grep -Fxc 'agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$test_package_root/Package.resolved" agent-core)' "$package_skeleton")" -eq 1 || fail
+# identity. Resolve the checkout rather than assuming a bare path that SwiftPM
+# stops producing under a mirror (release run 32655446203).
+test "$(grep -Fxc 'agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$scratch_package_root/Package.resolved" agent-core)' "$package_skeleton")" -eq 1 || fail
 test "$(grep -Fc '$("$repo_root/Scripts/resolve-agent-core-root.sh")' "$package_skeleton")" -eq 1 || fail
 if grep -F 'protocol_checkouts_root=' "$package_skeleton" >/dev/null; then fail; fi
 if grep -E '\.build/checkouts/(brewmdm-)?protocol/schema/homebrew-containment-runtime-limits\.v1\.json' "$package_skeleton" >/dev/null; then fail; fi
@@ -595,9 +599,10 @@ recipe_has "$packaging_recipe" '    Packaging/test-package-skeleton.sh'
 for compiled in '"$release_artifacts/brewmdmd" production' '"$test_release_artifacts/brewmdmd" test'; do
   test "$(grep -Fxc "\"\$repo_root/Scripts/check-build-variant-consistency.sh\" \"\$repo_root/Package.swift\" $compiled" "$package_skeleton")" -eq 1 || fail
 done
-# The test-variant build reuses the production build's clones, so a network fault cannot fail it.
-test "$(grep -Fxc '/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"' "$package_skeleton")" -eq 1 || fail
-test "$(grep -Fc -- '--scratch-path "$test_build_root" --skip-update -c release' "$package_skeleton")" -eq 2 || fail
+# The scratch build reuses the default build's clones, so a network fault cannot fail it.
+test "$(grep -Fxc 'scratch_build_root="$temporary_root/other-variant-build"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fxc '/bin/cp -R "$repo_root/.build/repositories" "$scratch_build_root/"' "$package_skeleton")" -eq 1 || fail
+test "$(grep -Fc -- '--scratch-path "$scratch_build_root" --skip-update -c release' "$package_skeleton")" -eq 2 || fail
 if printf '%s\n' "$packaging_section" | grep -F 'BREWMDM_AGENT_CORE_ROOT=' >/dev/null; then fail; fi
 test "$(printf '%s\n' "$packaging_section" | grep -Fc 'BREWMDM_PROTOCOL_ROOT=')" -eq 1 || fail
 test "$(grep -Fxc "        run: BREWMDM_PROTOCOL_ROOT=\"\$GITHUB_WORKSPACE/.private-dependencies/protocol-$revision\" just packaging-check" "$workflow")" -eq 1 || fail

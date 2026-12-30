@@ -384,10 +384,15 @@ for mutation in \
   expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 done
 
-# The second packaging build takes its dependencies from the first, not from the network again.
+# The default build inherits the variant; the opposite variant uses the scratch directory.
+# The scratch build takes its dependencies from the default build, not the network.
 for mutation in \
-  'test-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
-  'test-build-updates-dependencies:s/ --skip-update//g'; do
+  'default-build-forces-production:s{^/usr/bin/swift build}{BREWMDM_BUILD_VARIANT=production /usr/bin/swift build}m' \
+  'default-bin-path-forces-production:s{^default_artifacts=\$\(/usr/bin/swift}{default_artifacts=\$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift}m' \
+  'scratch-build-repeats-test:s/test\) scratch_variant=production/test) scratch_variant=test/' \
+  'scratch-build-uses-default-directory:s/ --scratch-path "\$scratch_build_root" --skip-update/ --skip-update/g' \
+  'scratch-build-clones-dependencies-again:s/^\/bin\/cp -R "\$repo_root\/\.build\/repositories".*\n//m' \
+  'scratch-build-updates-dependencies:s/ --skip-update//g'; do
   cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
   perl -0pi -e "${mutation#*:}" "$temporary_root/test-package-skeleton.sh"
   expect_failure "${mutation%%:*}" "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
@@ -437,7 +442,7 @@ expect_failure plain-checkout-regression "$repo_root/.github/workflows/ci.yml" "
 # Likewise, pin matching must remain delegated to the reader that accepts a
 # mirror-rewritten identity, rather than reverting to the canonical spelling.
 cp "$repo_root/Packaging/test-package-skeleton.sh" "$temporary_root/test-package-skeleton.sh"
-perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$test_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$test_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
+perl -0pi -e 's#agent_core_revision=\$\("\$repo_root/Scripts/protocol-pinned-revision\.sh" "\$scratch_package_root/Package\.resolved" agent-core\)#agent_core_revision=\$(/usr/bin/grep -F brewmdm-agent-core "\$scratch_package_root/Package.resolved")#' "$temporary_root/test-package-skeleton.sh"
 expect_failure plain-identity-regression "$repo_root/.github/workflows/ci.yml" "$temporary_root/test-package-skeleton.sh"
 
 # ci-success covers the heavy jobs only: a dropped need must fail the checker.
