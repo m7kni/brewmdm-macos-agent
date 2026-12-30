@@ -64,7 +64,8 @@ struct BrewMDMNativePresentationTests {
 
   @Test("names the rendered Install button after its catalogue item")
   @MainActor
-  func installButtonNamesCatalogueItem() throws {
+  func installButtonNamesCatalogueItem() async throws {
+    _ = NSApplication.shared
     let entry = CatalogueEntryV1(
       identity: "homebrew/core/example",
       kind: .formula,
@@ -84,18 +85,36 @@ struct BrewMDMNativePresentationTests {
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.contentView = host
     defer { window.contentView = nil }
-    host.layoutSubtreeIfNeeded()
 
-    let button = try #require(Self.accessibilityButton(in: host))
-    let names = [button.accessibilityLabel(), button.accessibilityTitle()].compactMap { $0 }
+    // SwiftUI can publish the accessibility children after the first layout pass.
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(3)
+    var mountedNames: [String]?
+    repeat {
+      host.layoutSubtreeIfNeeded()
+      mountedNames = Self.accessibilityButtonNames(in: host)
+      if mountedNames != nil { break }
+      try await Task.sleep(for: .milliseconds(20))
+    } while clock.now < deadline
+
+    let names = try #require(mountedNames, "The mounted catalogue row must expose an accessibility button")
     #expect(names.contains("Install Example Tool"), "The Install button must name Example Tool")
   }
 
   @MainActor
-  private static func accessibilityButton(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
-    if element.accessibilityRole() == .button { return element }
-    for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
-      if let button = accessibilityButton(in: child) { return button }
+  private static func accessibilityButtonNames(in node: Any) -> [String]? {
+    if let element = node as? any NSAccessibilityProtocol {
+      if element.accessibilityRole() == .button {
+        return [element.accessibilityLabel(), element.accessibilityTitle()].compactMap { $0 }
+      }
+      let navigation = element.accessibilityChildrenInNavigationOrder() ?? []
+      let children = (element.accessibilityChildren() ?? []) + navigation.map { $0 as Any }
+      for child in children + NSAccessibility.unignoredChildren(from: children) {
+        if let names = accessibilityButtonNames(in: child) { return names }
+      }
+    }
+    if let button = node as? any NSAccessibilityButton {
+      return [button.accessibilityLabel()].compactMap { $0 }
     }
     return nil
   }
