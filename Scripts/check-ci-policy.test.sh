@@ -51,6 +51,23 @@ expect_failure() {
 "$checker" "$repo_root/.github/workflows/ci.yml"
 "$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
+# Plan the real gate and both standalone recipes. The portable CI job does not
+# install actionlint; the dry run resolves its path but never runs it.
+ln -s /usr/bin/false "$temporary_root/actionlint"
+for entry in check policy policy-macos; do
+  if ! PATH="$temporary_root:$PATH" just --justfile "$repo_root/justfile" --dry-run --color never "$entry" \
+    </dev/null >"$temporary_root/plan" 2>&1; then
+    cat "$temporary_root/plan" >&2
+    exit 1
+  fi
+  runs=$(awk '$0 == "Scripts/check-release-workflow-policy.test.sh" { runs++ } END { print runs + 0 }' \
+    "$temporary_root/plan")
+  if test "$runs" -ne 1; then
+    echo "just $entry must schedule the release workflow policy suite once, planned $runs" >&2
+    exit 1
+  fi
+done
+
 # Exercise the container's three builds with a synthetic agent-core checkout.
 (
   cd "$temporary_root"
@@ -292,16 +309,16 @@ expect_failure ci-only-protocol-root "$repo_root/.github/workflows/ci.yml" "" "$
 # these recipes without a pin fails here too.
 drop_recipe_line() {
   awk -v recipe="$1" -v drop="$2" '
-    $0 == recipe ":" { in_recipe = 1; print; next }
+    index($0, recipe ":") == 1 { in_recipe = 1; print; next }
     in_recipe && /^[a-z][a-z0-9_-]*([^:]*)?:/ { in_recipe = 0 }
     in_recipe && !dropped && $0 == drop { dropped = 1; next }
     { print }
   ' "$repo_root/justfile" > "$temporary_root/justfile"
 }
 
-for recipe in policy policy-macos installer-check uninstall-check packaging-check; do
+for recipe in policy policy-macos policy-release installer-check uninstall-check packaging-check; do
   awk -v recipe="$recipe" '
-    $0 == recipe ":" { in_recipe = 1; next }
+    index($0, recipe ":") == 1 { in_recipe = 1; next }
     in_recipe && /^[a-z][a-z0-9_-]*([^:]*)?:/ { in_recipe = 0 }
     in_recipe && /^    / { print }
   ' "$repo_root/justfile" > "$temporary_root/$recipe.lines"
@@ -318,6 +335,13 @@ for line in '    just --fmt --check' '        git diff --check "origin/$GITHUB_B
   index=$((${index:-0} + 1))
   drop_recipe_line fmt-check "$line"
   expect_failure "dropped-fmt-check-line-$index" "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
+done
+
+# Both standalone recipes must keep the shared release policy dependency.
+for recipe in policy policy-macos; do
+  awk -v recipe="$recipe" '$0 == recipe ": policy-release" { $0 = recipe ":" } { print }' \
+    "$repo_root/justfile" > "$temporary_root/justfile"
+  expect_failure "dropped-$recipe-release-dependency" "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 done
 
 # The gate recipe and the variant recipe CI mirrors cannot lose a leg or a dependency.
