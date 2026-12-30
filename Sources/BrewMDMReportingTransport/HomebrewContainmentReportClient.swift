@@ -204,7 +204,7 @@ public struct HomebrewContainmentReportClient: Sendable {
     }
   }
 
-  private static func decodeResult(
+  static func decodeResult(
     _ data: Data,
     for executionID: String
   ) throws -> HomebrewContainmentReportResult {

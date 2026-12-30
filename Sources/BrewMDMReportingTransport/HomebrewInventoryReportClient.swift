@@ -199,7 +199,7 @@ public struct HomebrewInventoryReportClient: Sendable {
         }
     }
 
-    private static func decodeResult(_ data: Data) throws -> HomebrewInventoryReportResult {
+    static func decodeResult(_ data: Data) throws -> HomebrewInventoryReportResult {
         do {
             guard data.count <= DeviceAuthenticationV2Limits.authenticationIngressBytes else {
                 throw HomebrewInventoryReportError.terminal

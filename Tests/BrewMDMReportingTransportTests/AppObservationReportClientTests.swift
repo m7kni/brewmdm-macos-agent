@@ -87,6 +87,8 @@ struct AppObservationReportClientTests {
         #expect(await client.retainedScopeIdentifiers() == [Self.pendingScopeID])
         let oldPage = try AppReportingScopeDecoder.decodePage(Self.pendingScopePageData(scopeID: Self.pendingScopeID))
         #expect(try AppReportingScopeDecoder.decodePage(datedPage) == oldPage)
+        let escaped = String(decoding: datedPage, as: UTF8.self).replacing("issuedAt", with: #"\u0069ssuedAt"#)
+        #expect(try AppReportingScopeDecoder.decodePage(Data(escaped.utf8)) == oldPage)
         let datedRequests = Array(AppReportingStubURLProtocol.capturedRequests().dropFirst(requests.count))
         try #require(datedRequests.count == 2)
         verifyScopeRequest(datedRequests[0], expectedQuery: nil)
@@ -632,6 +634,7 @@ struct AppObservationReportClientTests {
             Data(#"{"protocolVersion":1,"protocolVersion":1,"scopes":[],"nextAfter":null}"#.utf8),
             Data(#"{"protocolVersion":2,"scopes":[],"nextAfter":null}"#.utf8),
             Data(#"{"protocolVersion":true,"scopes":[],"nextAfter":null}"#.utf8),
+            Data(#"{"protocolVersion":1e0,"scopes":[],"nextAfter":null}"#.utf8),
             Data(#"{"protocolVersion":1,"scopes":[],"nextAfter":null,"extra":1}"#.utf8),
             Data(#"{"protocolVersion":1,"scopes":[],"nextAfter":"00000000-0000-0000-0000-000000000000"}"#.utf8),
             Data(#"{"protocolVersion":1,"scopes":[],"nextAfter":"A0000000-0000-4000-8000-000000000001"}"#.utf8),
@@ -641,6 +644,7 @@ struct AppObservationReportClientTests {
             Data(badRelease.utf8),
             Data(traversalLabel.utf8),
             Data(leadingZeroIssuedAt.utf8),
+            Data(leadingZeroIssuedAt.replacing(#""issuedAt":01"#, with: #""\u0069ssuedAt":1.0"#).utf8),
         ]
     }
 
@@ -658,6 +662,9 @@ struct AppObservationReportClientTests {
             #""title":"Example Editor","deadlineAt":"1800172800","#,
             #""title":"Example Editor","deadlineAt":1800172800.0,"#,
             #""title":"Example Editor","deadlineAt":18e8,"#,
+            #""title":"Example Editor","deadlineAt":18446744073709551616,"#,
+            #""t\u0069tle":"Example Editor","title":"Example Editor","deadlineAt":1800172800,"#,
+            #""é":1,"e\u0301":2,"title":"Example Editor","deadlineAt":1800172800,"#,
             #""title":"Example Editor","deadlineAt":-1,"#,
             #""title":"Example Editor","deadlineAt":0,"#,
             #""title":"Example Editor","deadlineAt":253402300800,"#,
