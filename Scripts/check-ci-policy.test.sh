@@ -51,6 +51,23 @@ expect_failure() {
 "$checker" "$repo_root/.github/workflows/ci.yml"
 "$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
+# Plan the real gate and both standalone recipes. The portable CI job does not
+# install actionlint; the dry run resolves its path but never runs it.
+ln -s /usr/bin/false "$temporary_root/actionlint"
+for entry in check policy policy-macos; do
+  if ! PATH="$temporary_root:$PATH" just --justfile "$repo_root/justfile" --dry-run --color never "$entry" \
+    </dev/null >"$temporary_root/plan" 2>&1; then
+    cat "$temporary_root/plan" >&2
+    exit 1
+  fi
+  runs=$(awk '$0 == "Scripts/check-release-workflow-policy.test.sh" { runs++ } END { print runs + 0 }' \
+    "$temporary_root/plan")
+  if test "$runs" -ne 1; then
+    echo "just $entry must schedule the release workflow policy suite once, planned $runs" >&2
+    exit 1
+  fi
+done
+
 # Exercise the container's three builds with a synthetic agent-core checkout.
 (
   cd "$temporary_root"
