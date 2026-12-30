@@ -12,6 +12,8 @@ actor UpgradeSafetyOperationServerFixture {
     private var reports: [String: HomebrewContainmentReportV1] = [:]
     private var startResponseLost = false
     private(set) var startAttempts: [Data] = []
+    private(set) var pollCount = 0
+    private(set) var failureCount = 0
     var startCount: Int { startAttempts.count }
 
     init(initialOffers: [OperationOfferV1], now: @escaping @Sendable () -> UInt64) {
@@ -43,6 +45,7 @@ actor UpgradeSafetyOperationServerFixture {
     }
 
     private func nextOfferBytes() throws -> Data? {
+        pollCount += 1
         guard !offers.isEmpty else { return nil }
         let offer = offers.removeFirst()
         leaseEnds[offer.deliveryAttemptId] = offer.leaseExpiresAt
@@ -119,6 +122,7 @@ actor UpgradeSafetyOperationServerFixture {
     }
 
     private func failure(_ body: Data) throws -> Data {
+        failureCount += 1
         let request = try decodeOperationFailureRequestV1(body)
         return try JSONSerialization.data(withJSONObject: [
             "schemaId": OperationSchemaIDsV1.operation_failure_receipt,

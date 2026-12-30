@@ -467,72 +467,6 @@ struct UpgradeSafetyIntegrationTests {
         #expect(allStatuses[4].deferralCount == 2)
     }
 
-    @Test("an expired upgrade recovers its lost start receipt before polling another offer")
-    func expiredUpgradeRecoversPersistedStart() async throws {
-        let startTime: UInt64 = 1_800_000_000
-        let harness = try await UpgradeSafetyHarness(
-            blockingBehavior: .defer,
-            deadlineAt: startTime + 86_400,
-            initialNow: startTime,
-            initialRunning: [],
-            leaseDuration: 120
-        )
-        defer { harness.cleanup() }
-
-        // The server accepts the start, but the daemon never sees the receipt.
-        await harness.operationServer.setStartResponseLost(true)
-        let retry = HomebrewRemoteOperationWorkerCycleOutcome.recoveryRetry(
-            afterSeconds: OperationTransportLimitsV1.recoveryPollSeconds
-        )
-        #expect(await harness.worker.runCycle() == retry)
-        let pending = try #require(try harness.journal.read())
-        let startRequest = try #require(pending.startRequest)
-        #expect(pending.startReceipt == nil)
-        #expect(try decodeOperationJournalRecordV1(pending.record).phase == "preflight-accepted")
-        #expect(await harness.executor.executionCount == 0)
-        let firstAttemptCount = await harness.operationServer.startCount
-
-        harness.clock.set(startTime + 120)
-        harness.detector.setRunning(["com.example.FixtureEditor"])
-        #expect(await harness.worker.runCycle() == retry)
-        #expect(try harness.journal.read()?.record == pending.record)
-        #expect(try harness.journal.read()?.startRequest == startRequest)
-        #expect(await harness.operationServer.startCount > firstAttemptCount)
-        #expect(await harness.statusServer.statuses().map(\.state) == [.evaluating, .ready])
-
-        await harness.operationServer.setStartResponseLost(false)
-        #expect(await harness.worker.runCycle() == .immediateRepoll)
-        let terminal = try #require(try harness.journal.read())
-        #expect(terminal.startRequest == startRequest)
-        let receipt = try decodeOperationStartReceiptV1(try #require(terminal.startReceipt))
-        #expect(receipt.acceptedAt == startTime)
-        #expect(terminal.acknowledgementReceipt == pending.acknowledgementReceipt)
-        #expect(terminal.recoveryContext == pending.recoveryContext)
-        let report = try decodeHomebrewContainmentReportV1(try #require(terminal.report))
-        #expect(report.executionId == receipt.operationId)
-        #expect(report.outcome == .containmentUnknown)
-        let resultReceipt = try decodeOperationResultReceiptV1(try #require(terminal.resultReceipt))
-        #expect(resultReceipt.operationId == receipt.operationId)
-        #expect(resultReceipt.targetState == "failed")
-        #expect(await harness.executor.executionCount == 0)
-        let attempts = await harness.operationServer.startAttempts
-        #expect(attempts.last == startRequest)
-        #expect(attempts.allSatisfy { $0 == startRequest })
-
-        let replacement = try harness.makeOffer(
-            operationID: "40000000-0000-4000-8000-000000000099",
-            deliveryAttemptID: "50000000-0000-4000-8000-000000000099",
-            offeredAt: startTime + 120,
-            leaseExpiresAt: startTime + 240
-        )
-        await harness.operationServer.enqueueOffer(replacement)
-        #expect(await harness.worker.runCycle() == .recoveryRetry(afterSeconds: 60))
-        let statuses = await harness.statusServer.statuses()
-        #expect(statuses.last?.operationId == replacement.operationId)
-        #expect(statuses.last?.state == .deferredBlockingProcess)
-        #expect(await harness.executor.executionCount == 0)
-    }
-
     @Test("AC1: policy requirement removal closes active deferral chain and prunes companion state")
     func policyRequirementRemovalClosesChainAndPrunesCompanion() async throws {
         let startTime: UInt64 = 1_800_000_000
@@ -683,7 +617,7 @@ struct UpgradeSafetyIntegrationTests {
 
 // MARK: - Synthetic Test Harness
 
-private final class UpgradeSafetyHarness: Sendable {
+final class UpgradeSafetyHarness: Sendable {
     static let target = HomebrewPackageReferenceV1(
         kind: .cask,
         identity: "homebrew/cask/fixture-editor"
@@ -701,7 +635,8 @@ private final class UpgradeSafetyHarness: Sendable {
     let journal: DarwinHomebrewRemoteOperationJournal
     let policy: PolicyEnforcementContext
     let remoteOperation: HomebrewContainmentRemoteOperation
-    let predictor: HookablePlanPredictor
+    let targetBindingProvider: MutableTargetBindingProvider
+    fileprivate let predictor: HookablePlanPredictor
     let executor: RecordingUpgradeExecutor
     let upgradeSafety: UpgradeSafetyDeferralCoordinator
     let worker: HomebrewRemoteOperationWorker
@@ -807,10 +742,11 @@ private final class UpgradeSafetyHarness: Sendable {
             mirrorAdmission: NoHomebrewMirrorAdmission(),
             upgradeSafetyGate: upgradeSafety
         )
+        targetBindingProvider = MutableTargetBindingProvider(binding: remoteOperation.targetBinding)
         let adapter = HomebrewContainmentRemoteOperationAdapter(
             invocationGate: NoopInvocationGate(),
             reportLatch: reportLatch,
-            targetBindingProvider: StaticTargetBindingProvider(binding: remoteOperation.targetBinding),
+            targetBindingProvider: targetBindingProvider,
             policyRefresher: NoopPolicyRefresher(),
             policyIdentityProvider: policyProvider,
             runner: coordinator,
@@ -979,14 +915,14 @@ private final class UpgradeState: Sendable {
     let applied = Mutex(false)
 }
 
-private final class TestClock: Sendable {
+final class TestClock: Sendable {
     private let value: Mutex<UInt64>
     init(now: UInt64) { value = Mutex(now) }
     func current() -> UInt64 { value.withLock { $0 } }
     func set(_ next: UInt64) { value.withLock { $0 = next } }
 }
 
-private final class MutableDetector: UpgradeSafetyBlockingProcessDetecting, Sendable {
+final class MutableDetector: UpgradeSafetyBlockingProcessDetecting, Sendable {
     private struct State: Sendable {
         var running: [String]
         var failing: Bool
@@ -1029,7 +965,7 @@ private final class HookablePlanPredictor: HomebrewDependencyPlanPredicting, Sen
     }
 }
 
-private actor RecordingUpgradeExecutor: HomebrewFixedOperationExecuting {
+actor RecordingUpgradeExecutor: HomebrewFixedOperationExecuting {
     private let onExecute: @Sendable () -> Void
     private(set) var executionCount = 0
 
@@ -1076,9 +1012,19 @@ private struct StaticPolicyProvider:
     }
 }
 
-private struct StaticTargetBindingProvider: HomebrewContainmentRemoteTargetBindingProviding {
-    let binding: HomebrewContainmentRemoteTargetBinding
-    func currentTargetBinding() async throws -> HomebrewContainmentRemoteTargetBinding { binding }
+actor MutableTargetBindingProvider: HomebrewContainmentRemoteTargetBindingProviding {
+    private enum BindingError: Error { case unavailable }
+
+    private var binding: HomebrewContainmentRemoteTargetBinding?
+
+    init(binding: HomebrewContainmentRemoteTargetBinding) { self.binding = binding }
+
+    func setBinding(_ binding: HomebrewContainmentRemoteTargetBinding?) { self.binding = binding }
+
+    func currentTargetBinding() throws -> HomebrewContainmentRemoteTargetBinding {
+        guard let binding else { throw BindingError.unavailable }
+        return binding
+    }
 }
 
 private struct NoopPolicyRefresher: HomebrewContainmentRemotePolicyRefreshing {
