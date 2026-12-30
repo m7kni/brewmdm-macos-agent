@@ -32,7 +32,7 @@ core_revision='c260b7a0628e31951c988050500dfe41713a63b4'
 checkout_pin='actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
 checkout_action=${checkout_pin% #*}
 upload_action='actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
-bao_action='rknightion/.github/.github/actions/bao-secret@5219cef42be4ef05913f17b3a601b6abf7e1f003' # v1.69.13
+bao_action='rknightion/.github/.github/actions/bao-secret@1e8d0545db8143b484dcd2bf2b153211f92e4796' # v1.71.0
 just_action='extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3' # v4.0.0
 
 trigger_count=$(
