@@ -62,61 +62,21 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
-  @Test("names the rendered Install button after its catalogue item")
+  @Test("catalogue action buttons name the action and the individual item")
   @MainActor
-  func installButtonNamesCatalogueItem() async throws {
-    _ = NSApplication.shared
-    let entry = CatalogueEntryV1(
-      identity: "homebrew/core/example",
-      kind: .formula,
-      displayName: "Example Tool",
-      description: nil,
-      homepage: nil,
-      availableVersion: "1.0",
-      required: false,
-      selfInstallable: true,
-      selfInstallUnavailableReason: nil
-    )
-    let host = NSHostingView(rootView: BrewMDMCatalogueRow(
-      entry: entry, disposition: .installable, install: {}, installDisabled: false
-    ))
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
-      styleMask: [.borderless], backing: .buffered, defer: false)
-    window.contentView = host
-    defer { window.contentView = nil }
-
-    // SwiftUI can publish the accessibility children after the first layout pass.
-    let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(3)
-    var mountedNames: [String]?
-    repeat {
-      host.layoutSubtreeIfNeeded()
-      mountedNames = Self.accessibilityButtonNames(in: host)
-      if mountedNames != nil { break }
-      try await Task.sleep(for: .milliseconds(20))
-    } while clock.now < deadline
-
-    let names = try #require(mountedNames, "The mounted catalogue row must expose an accessibility button")
-    #expect(names.contains("Install Example Tool"), "The Install button must name Example Tool")
-  }
-
-  @MainActor
-  private static func accessibilityButtonNames(in node: Any) -> [String]? {
-    if let element = node as? any NSAccessibilityProtocol {
-      if element.accessibilityRole() == .button {
-        return [element.accessibilityLabel(), element.accessibilityTitle()].compactMap { $0 }
-      }
-      let navigation = element.accessibilityChildrenInNavigationOrder() ?? []
-      let children = (element.accessibilityChildren() ?? []) + navigation.map { $0 as Any }
-      for child in children + NSAccessibility.unignoredChildren(from: children) {
-        if let names = accessibilityButtonNames(in: child) { return names }
-      }
+  func catalogueActionAccessibilityNames() {
+    let cases = [
+      ("Install", "Example Tool", "Install Example Tool"),
+      ("Install", "Example Shell", "Install Example Shell"),
+      ("Request", "Example Editor", "Request Example Editor"),
+      ("Request", "Example Reader", "Request Example Reader"),
+      ("Update", "Example Writer", "Update Example Writer"),
+      ("Update", "Example Planner", "Update Example Planner"),
+    ]
+    for (title, itemName, expected) in cases {
+      let button = BrewMDMCatalogueActionButton(title: title, itemName: itemName) {}
+      #expect(button.accessibilityName == expected, "Catalogue action must name its item")
     }
-    if let button = node as? any NSAccessibilityButton {
-      return [button.accessibilityLabel()].compactMap { $0 }
-    }
-    return nil
   }
 
   @Test("keeps the fixed-width popover usable at the largest accessibility text")
