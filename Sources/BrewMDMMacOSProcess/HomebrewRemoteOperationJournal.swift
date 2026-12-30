@@ -1393,6 +1393,11 @@ package final class HomebrewRemoteOperationJournalCommitter:
       try terminalFailure(
         value.operationID, value.deliveryAttemptID, value.canonicalOfferDigest,
         reason: failure(value.failure), postStart: true)
+    case .pendingUpgradeStartInvalidated(let operation):
+      try terminalFailure(
+        operation.operationID, operation.deliveryAttemptID, operation.canonicalOfferDigest,
+        reason: failure(HomebrewContainmentRemotePrelaunchFailure.targetAuthorityChanged),
+        postStart: false, invalidatesPendingUpgradeStart: true)
         case .report(let report, let canonicalDigest):
       let envelope = try require(report.executionId)
       let offer = try decodeOperationOfferV1(envelope.offer)
@@ -1652,7 +1657,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
                 record.terminalDisposition ?? ""
               )
         else { throw HomebrewRemoteOperationJournalError.corrupt }
-        guard envelope.failureReceipt == nil,
+        // An invalidated pending start retains its request as evidence, but the
+        // terminal decision is local to the journal, not a report under a new binding.
+        guard !(record.terminalDisposition == "prelaunch-failed"
+                && record.failureReason == "target-authority-changed"
+                && envelope.startRequest != nil),
+              envelope.failureReceipt == nil,
               !journal.refusals.isGivenUp(record.deliveryAttemptId)
         else { return }
         guard let receipt = try await report(record.deliveryAttemptId, {
@@ -1728,7 +1738,8 @@ package final class HomebrewRemoteOperationJournalCommitter:
     return e
   }
   private func terminalFailure(
-    _ id: UUID, _ attempt: UUID, _ digest: Data, reason: String, postStart: Bool
+    _ id: UUID, _ attempt: UUID, _ digest: Data, reason: String, postStart: Bool,
+    invalidatesPendingUpgradeStart: Bool = false
   ) throws {
         let envelope = try require(id.uuidString.lowercased())
         let offer = try decodeOperationOfferV1(envelope.offer)
@@ -1744,6 +1755,12 @@ package final class HomebrewRemoteOperationJournalCommitter:
             else { throw HomebrewRemoteOperationJournalError.corrupt }
             pre = try digestData(priorPre)
             start = try hashOperationV1(.startReceipt(try decodeOperationStartReceiptV1(receiptBytes)))
+        } else if invalidatesPendingUpgradeStart {
+            guard offer.operation == .upgrade, prior.phase == "preflight-accepted",
+                  envelope.startRequest != nil, let priorPre = prior.preStateDigest
+            else { throw HomebrewRemoteOperationJournalError.conflict }
+            pre = try digestData(priorPre)
+            start = nil
         } else {
             guard prior.phase == "received" || prior.phase == "preflight-accepted" else {
                 throw HomebrewRemoteOperationJournalError.conflict
@@ -1772,7 +1789,7 @@ package final class HomebrewRemoteOperationJournalCommitter:
             acknowledgementReceipt: envelope.acknowledgementReceipt,
             startRequest: envelope.startRequest,
             startReceipt: postStart ? envelope.startReceipt : nil,
-            recoveryContext: postStart ? envelope.recoveryContext : nil,
+            recoveryContext: (postStart || invalidatesPendingUpgradeStart) ? envelope.recoveryContext : nil,
             failureRequest: failureRequest))
     }
   private func makeRecord(

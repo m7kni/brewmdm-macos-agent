@@ -172,6 +172,7 @@ package struct HomebrewContainmentRemoteTerminalFailureContext: Equatable, Senda
 package enum HomebrewContainmentRemoteTerminalDecision: Equatable, Sendable {
     case report(HomebrewContainmentReportV1, canonicalDigest: Data)
     case failure(HomebrewContainmentRemoteTerminalFailureContext)
+    case pendingUpgradeStartInvalidated(HomebrewContainmentRemoteOperation)
 }
 
 package protocol HomebrewContainmentRemoteExecutionCommitting: Sendable {
@@ -462,7 +463,13 @@ package struct HomebrewContainmentRemoteOperationAdapter: Sendable {
         _ operation: HomebrewContainmentRemoteOperation
     ) async throws -> HomebrewContainmentRemoteOperationDisposition? {
         guard operation.operation == .upgrade, upgradeSafetyGate != nil else { return nil }
-        guard await targetBindingMatches(operation.targetBinding) else { return .targetAuthorityChanged }
+        guard let binding = try? await targetBindingProvider.currentTargetBinding() else {
+            return .startOutcomeUnknown
+        }
+        guard binding == operation.targetBinding else {
+            try await committer.persistTerminalDecision(.pendingUpgradeStartInvalidated(operation))
+            return .targetAuthorityChanged
+        }
         do {
             guard try await committer.replayExpiredStart(for: operation) else { return nil }
         } catch is HomebrewRemoteOperationClientError {
