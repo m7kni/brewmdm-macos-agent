@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.71](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.70...v0.3.71) (2026-12-30)
+
+
+### Bug Fixes
+
+* **app:** announce user-triggered status results once ([#928](https://github.com/m7kni/brewmdm-macos-agent/issues/928)) ([445e7f0](https://github.com/m7kni/brewmdm-macos-agent/commit/445e7f0d44c4158416becc008485dfdd66c9641f))
+* **app:** improve status button and note contrast ([#921](https://github.com/m7kni/brewmdm-macos-agent/issues/921)) ([0bd8d9a](https://github.com/m7kni/brewmdm-macos-agent/commit/0bd8d9a8116d912d4ba0b3ba362c2a36298d0e7f))
+* **app:** name catalogue actions for assistive technology ([#925](https://github.com/m7kni/brewmdm-macos-agent/issues/925)) ([171c0c1](https://github.com/m7kni/brewmdm-macos-agent/commit/171c0c14e5e0cde8424ac1c4456fc3afe4c2f6fc))
+* **ci:** run release policy once in the macOS gate ([#920](https://github.com/m7kni/brewmdm-macos-agent/issues/920)) ([9dcdb6f](https://github.com/m7kni/brewmdm-macos-agent/commit/9dcdb6f5e63fa227ff0929c77e2eb63ae3b9a646))
+* **packaging:** keep the active variant in the default build ([#926](https://github.com/m7kni/brewmdm-macos-agent/issues/926)) ([76ea7bc](https://github.com/m7kni/brewmdm-macos-agent/commit/76ea7bc55fcf7d3d73621fbe6f3b450d232b2cfc))
+* **reporting:** share journal storage and check locks before use ([#924](https://github.com/m7kni/brewmdm-macos-agent/issues/924)) ([50cf32d](https://github.com/m7kni/brewmdm-macos-agent/commit/50cf32d8f1e30b8909dd127538f6e3684c48a61d))
+* settle pending upgrade start recovery durably ([#919](https://github.com/m7kni/brewmdm-macos-agent/issues/919)) ([fc32233](https://github.com/m7kni/brewmdm-macos-agent/commit/fc32233e165cb72551981bf956b3441a7ab66a50))
+
 ## [0.3.70](https://github.com/m7kni/brewmdm-macos-agent/compare/v0.3.69...v0.3.70) (2026-12-28)
 
 
