@@ -21,8 +21,7 @@ trap 'status=$?; rm -rf -- "$temporary_root"; exit "$status"' EXIT HUP INT TERM
 # .build/checkouts/brewmdm-agent-core, a path SwiftPM never creates once a
 # revision-named file mirror is configured, so the release workflow -- which
 # sets no BREWMDM_AGENT_CORE_ROOT at all -- died at the following `cd` with
-# `No such file or directory` (run 32655446203). CI passed throughout because
-# ci.yml passes the variable explicitly.
+# `No such file or directory` (run 32655446203).
 selection=$(/usr/bin/sed -n '/^agent_core_checkout=/{p;q;}' "$repo_root/Packaging/test-package-skeleton.sh")
 test "$(printf '%s\n' "$selection" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1
 
@@ -51,9 +50,9 @@ printf '%s\n' \"\$agent_core_checkout\""
 test "$actual" = "$expected_root"
 
 # The assertion block that follows the selection line must read the pinned
-# revision out of the lockfile the test-variant build will actually consume --
-# the copy under $test_package_root, not $repo_root/Package.resolved. Those two
-# diverge the moment the test package is given its own mirrors, and this
+# revision out of the lockfile the scratch build will actually consume --
+# the copy under $scratch_package_root, not $repo_root/Package.resolved. Those two
+# diverge the moment the scratch package is given its own mirrors, and this
 # assertion exists to prove the copy still selects the agent-core commit the
 # checkout is at. It used to match the pin identity by the exact string
 # `brewmdm-agent-core`, which a revision-named file mirror rewrites to
@@ -90,13 +89,13 @@ allow_resolver() {
 }
 
 # The repository lockfile is deliberately made USELESS in every case: only the
-# copy under $test_package_root may be consulted, so a block that read
+# copy under $scratch_package_root may be consulted, so a block that read
 # $repo_root/Package.resolved instead would fail here rather than pass by luck.
 run_assertion() {
     printf '{"pins":[],"version":3}\n' > "$case_root/Package.resolved"
     BREWMDM_AGENT_CORE_ROOT="$case_root/checkout" \
     repo_root="$case_root" \
-    test_package_root="$case_root/test-package" \
+    scratch_package_root="$case_root/test-package" \
         /bin/sh -eu -c "$assertion"
 }
 

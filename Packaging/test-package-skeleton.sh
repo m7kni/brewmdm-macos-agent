@@ -278,18 +278,71 @@ if [ "$(git -C "$protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; 
     exit 1
 fi
 
-# Preserve the canonical requirement and resolution before the production build.
+# Keep just build's variant in the default build directory and isolate the other.
+case "${BREWMDM_BUILD_VARIANT-production}" in
+    test) scratch_variant=production ;;
+    *) scratch_variant=test ;;
+esac
+
+# Preserve the canonical requirement and resolution before the default build.
 # A file mirror whose checkout directory embeds a revision may rewrite the root
 # lockfile's identities even though it selects the same immutable commits.
-test_build_root="$temporary_root/test-variant-build"
-test_package_root="$temporary_root/test-variant-package"
-/bin/mkdir -p "$test_package_root"
-/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$test_package_root/"
-/bin/ln -s "$repo_root/Sources" "$test_package_root/Sources"
-/bin/ln -s "$repo_root/Tests" "$test_package_root/Tests"
+scratch_build_root="$temporary_root/other-variant-build"
+scratch_package_root="$temporary_root/other-variant-package"
+/bin/mkdir -p "$scratch_package_root"
+/bin/cp "$repo_root/Package.swift" "$repo_root/Package.resolved" "$scratch_package_root/"
+/bin/ln -s "$repo_root/Sources" "$scratch_package_root/Sources"
+/bin/ln -s "$repo_root/Tests" "$scratch_package_root/Tests"
 
-BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release
-release_artifacts=$(BREWMDM_BUILD_VARIANT=production /usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
+/usr/bin/swift build --disable-dependency-cache -c release
+default_artifacts=$(/usr/bin/swift build --disable-dependency-cache -c release --show-bin-path | /usr/bin/tail -n 1)
+
+# Resolve the checkout once rather than assuming its unqualified name. Under
+# the release workflow's file mirror, SwiftPM gives it a revision-based name.
+# Check the revision against the lockfile the scratch build actually consumes.
+# The shared pin reader accepts the mirror-rewritten identity as well as the
+# canonical one.
+agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-$("$repo_root/Scripts/resolve-agent-core-root.sh")}
+agent_core_checkout=$(CDPATH= cd -- "$agent_core_checkout" && pwd -P)
+agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$scratch_package_root/Package.resolved" agent-core)
+if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then
+    echo "agent-core checkout revision does not match Package.resolved" >&2
+    exit 1
+fi
+
+# Build the opposite variant under a separate scratch path. This is a real
+# compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
+# object to differ byte-for-byte before asking the packager to reject it.
+# The pinned agent-core still declares the second origin. Neither URL is fetched.
+for origin in https://github.com/m7kni/brewmdm-protocol.git https://github.com/brewmdm/protocol.git; do
+    /usr/bin/swift package --package-path "$scratch_package_root" config set-mirror \
+        --original "$origin" \
+        --mirror "file://$protocol_checkout"
+    test "$(/usr/bin/swift package --package-path "$scratch_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"
+done
+/usr/bin/swift package --package-path "$scratch_package_root" config set-mirror \
+    --original https://github.com/m7kni/brewmdm-agent-core.git \
+    --mirror "file://$agent_core_checkout"
+test "$(/usr/bin/swift package --package-path "$scratch_package_root" config get-mirror --original https://github.com/m7kni/brewmdm-agent-core.git)" = "file://$agent_core_checkout"
+# Hand the second build the clones the first one made. Its pins are the same, so it
+# has nothing to fetch and a network fault cannot fail it.
+/bin/mkdir -p "$scratch_build_root"
+/bin/cp -R "$repo_root/.build/repositories" "$scratch_build_root/"
+BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift build --disable-dependency-cache \
+    --package-path "$scratch_package_root" \
+    --scratch-path "$scratch_build_root" --skip-update -c release
+scratch_artifacts=$(BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift build --disable-dependency-cache \
+    --package-path "$scratch_package_root" \
+    --scratch-path "$scratch_build_root" --skip-update -c release --show-bin-path | /usr/bin/tail -n 1)
+
+if [ "$scratch_variant" = test ]; then
+    release_artifacts=$default_artifacts
+    test_release_artifacts=$scratch_artifacts
+else
+    release_artifacts=$scratch_artifacts
+    test_release_artifacts=$default_artifacts
+fi
+
 for executable in brewmdmd brewmdm-containment brewmdm-user-agent brewmdm-install-lifecycle brewmdm-command-observer brewmdm-endpoint-apply brewmdm-script-runner brewmdm-root-helper brewmdm-cli BrewMDM
 do
     if [ ! -f "$release_artifacts/$executable" ]; then
@@ -306,57 +359,6 @@ if printf '%s\n' "$script_runner_loads" | /usr/bin/grep -E '(name|path) (/opt/ho
     exit 1
 fi
 
-# A clean local run creates the default checkout in the production build above;
-# CI supplies the already-verified private checkout explicitly so this second,
-# isolated SwiftPM configuration never needs credentials or network access. The
-# release workflow supplies neither: it reaches this script through
-# the complete gate with no environment of its own, so the checkout is RESOLVED
-# here rather than assumed at the plain, unqualified checkout name SwiftPM only
-# produces when no mirror is configured -- see Scripts/resolve-agent-core-root.sh
-# for the candidates (run 32655446203 died on the `cd` below). It is resolved
-# exactly once, so the variable cannot be honoured by one line and ignored by
-# the next.
-#
-# The revision is read from $test_package_root/Package.resolved, NOT
-# $repo_root/Package.resolved, and deliberately so: this asserts the lockfile
-# the test-variant build below will actually consume. The two are a copy of each
-# other at this point and diverge the moment that package gets its own mirrors.
-# Identity is matched by the shared reader, which tolerates the
-# `agent-core-<revision>` spelling a revision-named mirror writes in place of
-# `brewmdm-agent-core` -- an exact-string scan found zero pins there and failed
-# the count guard instead.
-agent_core_checkout=${BREWMDM_AGENT_CORE_ROOT:-$("$repo_root/Scripts/resolve-agent-core-root.sh")}
-agent_core_checkout=$(CDPATH= cd -- "$agent_core_checkout" && pwd -P)
-agent_core_revision=$("$repo_root/Scripts/protocol-pinned-revision.sh" "$test_package_root/Package.resolved" agent-core)
-if [ "$(git -C "$agent_core_checkout" rev-parse HEAD)" != "$agent_core_revision" ]; then
-    echo "agent-core checkout revision does not match Package.resolved" >&2
-    exit 1
-fi
-
-# Build the opposite variant under a separate scratch path. This is a real
-# compiled-artifact mutation, not a relabelled receipt: require its BrewMDMBuild
-# object to differ byte-for-byte before asking the packager to reject it.
-# The pinned agent-core still declares the second origin. Neither URL is fetched.
-for origin in https://github.com/m7kni/brewmdm-protocol.git https://github.com/brewmdm/protocol.git; do
-    /usr/bin/swift package --package-path "$test_package_root" config set-mirror \
-        --original "$origin" \
-        --mirror "file://$protocol_checkout"
-    test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original "$origin")" = "file://$protocol_checkout"
-done
-/usr/bin/swift package --package-path "$test_package_root" config set-mirror \
-    --original https://github.com/m7kni/brewmdm-agent-core.git \
-    --mirror "file://$agent_core_checkout"
-test "$(/usr/bin/swift package --package-path "$test_package_root" config get-mirror --original https://github.com/m7kni/brewmdm-agent-core.git)" = "file://$agent_core_checkout"
-# Hand the second build the clones the first one made. Its pins are the same, so it
-# has nothing to fetch and a network fault cannot fail it.
-/bin/mkdir -p "$test_build_root"
-/bin/cp -R "$repo_root/.build/repositories" "$test_build_root/"
-BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --package-path "$test_package_root" \
-    --scratch-path "$test_build_root" --skip-update -c release
-test_release_artifacts=$(BREWMDM_BUILD_VARIANT=test /usr/bin/swift build --disable-dependency-cache \
-    --package-path "$test_package_root" \
-    --scratch-path "$test_build_root" --skip-update -c release --show-bin-path | /usr/bin/tail -n 1)
 # Each compiled daemon must have taken the branch its variant implies. Read the
 # two binaries built above rather than building either of them again.
 "$repo_root/Scripts/check-build-variant-consistency.sh" "$repo_root/Package.swift" "$release_artifacts/brewmdmd" production
@@ -390,8 +392,8 @@ if "$product_variant_checker" production "$temporary_root/missing-root-helper" \
 fi
 
 protocol_dependency_graph="$temporary_root/protocol-dependency-graph.json"
-BREWMDM_BUILD_VARIANT=test /usr/bin/swift package --package-path "$test_package_root" \
-    --scratch-path "$test_build_root" \
+BREWMDM_BUILD_VARIANT="$scratch_variant" /usr/bin/swift package --package-path "$scratch_package_root" \
+    --scratch-path "$scratch_build_root" \
     show-dependencies --format json > "$protocol_dependency_graph"
 test "$(/usr/bin/plutil -extract dependencies.0.name raw -o - "$protocol_dependency_graph")" = BrewMDMProtocol
 protocol_identity=$(/usr/bin/plutil -extract dependencies.0.identity raw -o - "$protocol_dependency_graph")
@@ -399,8 +401,8 @@ if [ "$protocol_identity" != "${protocol_checkout##*/}" ]; then
     echo 'resolved protocol identity does not match the configured mirror' >&2
     exit 1
 fi
-test_protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
-if [ "$(git -C "$test_protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
+scratch_protocol_checkout=$(/usr/bin/plutil -extract dependencies.0.path raw -o - "$protocol_dependency_graph")
+if [ "$(git -C "$scratch_protocol_checkout" rev-parse HEAD)" != "$protocol_revision" ]; then
     echo "protocol checkout revision does not match Package.resolved" >&2
     exit 1
 fi
@@ -416,11 +418,10 @@ if [ ! -f "$endpoint_update_apply_limits" ]; then
     exit 1
 fi
 
-# The opposite-variant release artifacts above were compiled as test. Deliberately asking
-# the real packager for a production package constructs the shell/compiled mismatch
-# from macos-agent#48 after proving the variant mutation changed bytes. The packager must refuse before its first codesign call;
-# an ad-hoc identity makes reaching that call an immediate, distinguishable
-# failure rather than a signing side effect.
+# Deliberately asking the real packager to use the test artifacts for a production
+# package constructs the shell/compiled mismatch from macos-agent#48. The packager
+# must refuse before its first codesign call; an ad-hoc identity makes reaching
+# that call an immediate, distinguishable failure rather than a signing side effect.
 request_production_package() {
     requested_artifacts=$1
     refusal_name=$2

@@ -10,7 +10,6 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   VersionLockApplicationReceiptJournal, Sendable
 {
   package static let shared = DarwinVersionLockApplicationReceiptJournal()
-  private static let directory = "/private/var/db/brewmdm"
   private static let recordName = "version-lock-application-receipts.v1"
   private static let temporaryName = ".version-lock-application-receipts.v1.tmp"
   private static let lockName = ".version-lock-application-receipts.v1.lock"
@@ -23,29 +22,31 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   private static let deliveredRetentionLimit = 32
   private static let processLock = Mutex(())
 
-  private let directory: String
+  private let storage: DarwinReportingJournalStorage
   private let onLock: (@Sendable (Int32) -> Void)?
-  private let owner: uid_t
-  private let group: gid_t
   private let synchronize: @Sendable (Int32) -> Int32
 
-  private init() {
-    onLock = nil
-    directory = Self.directory
-    owner = geteuid()
-    group = getegid()
-    synchronize = Darwin.fsync
+  private init(
+    directory: String = "/private/var/db/brewmdm",
+    onLock: (@Sendable (Int32) -> Void)? = nil,
+    synchronize: @escaping @Sendable (Int32) -> Int32 = Darwin.fsync
+  ) {
+    self.onLock = onLock
+    self.synchronize = synchronize
+    storage = DarwinReportingJournalStorage(
+      directory: directory, owner: geteuid(), group: getegid(), maximumRecordBytes: Self.maximumPayloadBytes + 64,
+      unavailable: AgentHTTPTransportError.transportFailed,
+      invalidRecord: AgentHTTPTransportError.invalidResponse,
+      overLimit: AgentHTTPTransportError.invalidResponse
+    )
   }
-  package init(
+
+  package convenience init(
     testDirectory: URL,
     onLock: (@Sendable (Int32) -> Void)? = nil,
     synchronize: @escaping @Sendable (Int32) -> Int32 = Darwin.fsync
   ) {
-    directory = testDirectory.path
-    owner = geteuid()
-    group = getegid()
-    self.onLock = onLock
-    self.synchronize = synchronize
+    self.init(directory: testDirectory.path, onLock: onLock, synchronize: synchronize)
   }
 
   package func enqueue(_ receipt: Data) throws -> Data? {
@@ -100,69 +101,13 @@ package final class DarwinVersionLockApplicationReceiptJournal:
 
   private func withLock<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
     try Self.processLock.withLock { _ in
-      try withLockUnlocked(body)
+      try storage.withLock(named: Self.lockName, onLock: onLock) { _ in try body() }
     }
-  }
-
-  private func withLockUnlocked<Result: Sendable>(_ body: @Sendable () throws -> Result) throws -> Result {
-    try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor, Self.lockName,
-        O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH, S_IRUSR | S_IWUSR)
-      guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
-      defer { _ = close(descriptor) }
-      var status = stat()
-      guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0,
-        fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
-        status.st_uid == owner, status.st_gid == group,
-        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-        flock(descriptor, LOCK_EX) == 0
-      else { throw AgentHTTPTransportError.transportFailed }
-      defer { _ = flock(descriptor, LOCK_UN) }
-      onLock?(descriptor)
-      return try body()
-    }
-  }
-
-  private func withDirectory<Result: Sendable>(_ body: (Int32) throws -> Result) throws -> Result {
-    let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
-    guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
-    defer { _ = close(descriptor) }
-    var status = stat()
-    guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFDIR,
-      status.st_uid == owner, status.st_gid == group,
-      (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRWXU
-    else { throw AgentHTTPTransportError.transportFailed }
-    return try body(descriptor)
   }
 
   private func readEntries() throws -> [VersionLockApplicationReceiptJournalEntry] {
-    try withDirectory { directoryDescriptor in
-      let descriptor = openat(
-        directoryDescriptor, Self.recordName,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
-      guard descriptor >= 0 else {
-        if errno == ENOENT { return [] }
-        throw AgentHTTPTransportError.transportFailed
-      }
-      defer { _ = close(descriptor) }
-      var status = stat()
-      guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
-        status.st_uid == owner, status.st_gid == group,
-        (status.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) == S_IRUSR | S_IWUSR,
-        status.st_size > 0, status.st_size <= off_t(Self.maximumPayloadBytes + 64)
-      else { throw AgentHTTPTransportError.invalidResponse }
-      var bytes = Data()
-      var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
-      while true {
-        let count = Darwin.read(descriptor, &buffer, buffer.count)
-        guard count >= 0 else { throw AgentHTTPTransportError.transportFailed }
-        if count == 0 { break }
-        guard bytes.count <= Self.maximumPayloadBytes + 64 - count else {
-          throw AgentHTTPTransportError.invalidResponse
-        }
-        bytes.append(buffer, count: count)
-      }
+    try storage.withDirectory { directoryDescriptor in
+      guard let bytes = try storage.readRecord(named: Self.recordName, in: directoryDescriptor) else { return [] }
       return try Self.decode(bytes)
     }
   }
@@ -170,41 +115,14 @@ package final class DarwinVersionLockApplicationReceiptJournal:
   private func persist(_ entries: [VersionLockApplicationReceiptJournalEntry]) throws {
     let retainedEntries = Self.retainedEntries(entries)
     let bytes = try Self.encode(retainedEntries)
-    try withDirectory { directoryDescriptor in
-      _ = unlinkat(directoryDescriptor, Self.temporaryName, 0)
-      let descriptor = openat(
-        directoryDescriptor, Self.temporaryName,
-        O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH,
-        S_IRUSR | S_IWUSR)
-      guard descriptor >= 0 else { throw AgentHTTPTransportError.transportFailed }
-      var published = false
-      defer {
-        _ = close(descriptor)
-        if !published { _ = unlinkat(directoryDescriptor, Self.temporaryName, 0) }
-      }
-      guard fchown(descriptor, owner, group) == 0, fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else {
-        throw AgentHTTPTransportError.transportFailed
-      }
-      try bytes.withUnsafeBytes { raw in
-        var offset = 0
-        while offset < raw.count {
-          let count = Darwin.write(
-            descriptor, raw.baseAddress!.advanced(by: offset), raw.count - offset)
-          guard count > 0 else { throw AgentHTTPTransportError.transportFailed }
-          offset += count
+    try storage.withDirectory { directoryDescriptor in
+      try storage.publish(
+        bytes, as: Self.recordName, stagingAt: Self.temporaryName, in: directoryDescriptor, synchronize: synchronize
+      ) {
+        guard try Self.decode($0) == retainedEntries else {
+          throw AgentHTTPTransportError.invalidResponse
         }
       }
-      guard synchronize(descriptor) == 0, lseek(descriptor, 0, SEEK_SET) == 0 else {
-        throw AgentHTTPTransportError.transportFailed
-      }
-      guard try Self.readEntries(from: descriptor, owner: owner, group: group) == retainedEntries
-      else {
-        throw AgentHTTPTransportError.invalidResponse
-      }
-      guard synchronize(directoryDescriptor) == 0,
-        renameat(directoryDescriptor, Self.temporaryName, directoryDescriptor, Self.recordName) == 0
-      else { throw AgentHTTPTransportError.transportFailed }
-      published = true
       guard synchronize(directoryDescriptor) == 0 else {
         throw AgentHTTPTransportError.transportFailed
       }
@@ -221,21 +139,6 @@ package final class DarwinVersionLockApplicationReceiptJournal:
       deliveredRetained += 1
       return true
     }.reversed()
-  }
-
-  private static func readEntries(from descriptor: Int32, owner: uid_t, group: gid_t) throws
-    -> [VersionLockApplicationReceiptJournalEntry]
-  {
-    guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw AgentHTTPTransportError.transportFailed }
-    var bytes = Data()
-    var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
-    while true {
-      let count = Darwin.read(descriptor, &buffer, buffer.count)
-      guard count >= 0 else { throw AgentHTTPTransportError.transportFailed }
-      if count == 0 { break }
-      bytes.append(buffer, count: count)
-    }
-    return try decode(bytes)
   }
 
   private static func encode(_ entries: [VersionLockApplicationReceiptJournalEntry]) throws -> Data
