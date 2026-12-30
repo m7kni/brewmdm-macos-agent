@@ -481,6 +481,23 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-8ad2f670ca7a2d522160bb05b4df5bf8fde5ea0c"
 
+      # Cache only public upstream bare clones, not the workspace-specific
+      # file mirrors, dependency checkouts or build products.
+      - name: Fingerprint Swift dependency inputs
+        id: dependencies
+        shell: bash
+        run: |
+          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/repositories/swift-asn1-*
+            .build/repositories/swift-crypto-*
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}
+
       # This uses the same two revision-named mirrors as the release gate.
       # BREWMDM_PROTOCOL_ROOT is set below only because the vector-reading tests
       # need the mirrored checkout; the resolver scripts still run bare and must
@@ -568,11 +585,27 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-8ad2f670ca7a2d522160bb05b4df5bf8fde5ea0c"
 
-      # A hosted runner is discarded after its job, so no build product crosses jobs.
+      # Use the same workspace-relative cache paths as packaging. The rest of
+      # the scratch directory stays on this job's disposable hosted runner.
       - name: Resolve SwiftPM scratch path
         id: swiftpm-scratch
         shell: bash
-        run: printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
+        run: printf 'path=%s\n' "$GITHUB_WORKSPACE/.build" >> "$GITHUB_OUTPUT"
+
+      - name: Fingerprint Swift dependency inputs
+        id: dependencies
+        shell: bash
+        run: |
+          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/repositories/swift-asn1-*
+            .build/repositories/swift-crypto-*
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}
 
       - name: Record toolchain and platform
         run: |

@@ -216,6 +216,21 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
 expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
 
+for mutation in \
+  'cache-build-products:s{\.build/repositories/swift-asn1-\*}{.build}' \
+  'cache-test-products:s#(  swift-test:.*?)(\.build/repositories/swift-crypto-\*)#$1.build#s' \
+  'cache-all-mirrors:s{\.build/repositories/swift-crypto-\*}{.build/repositories}' \
+  'serial-missing-protocol:s/^          BREWMDM_PROTOCOL_ROOT: .*\n//m' \
+  'serial-other-scratch:s/^          SWIFTPM_SCRATCH_PATH: .*$/          SWIFTPM_SCRATCH_PATH: other/m' \
+  'serial-conditional:s/Run Swift tests\n/Run Swift tests\n        if: false\n/' \
+  'cache-ignores-lock:s/Package\.swift Package\.resolved/Package.swift/' \
+  'cache-ignores-xcode:s/xcodebuild -version && //' \
+  'cache-prefix:s/          key: swiftpm/          restore-keys: swiftpm\n          key: swiftpm/'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
+
 # The dependencies are public: no job may hold a key or a secret for them again.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(          repository: m7kni\/brewmdm-protocol\n)/$1          ssh-key: \x24\x7b\x7b secrets.BREWMDM_PROTOCOL_DEPLOY_KEY \x7d\x7d\n/' "$temporary_root/ci.yml"
@@ -290,12 +305,16 @@ perl -0pi -e 's#^        run: just lint-workflows$#        run: true#m' "$tempor
 expect_failure skipped-actionlint "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
-perl -0pi -e 's#\$RUNNER_TEMP/swiftpm-scratch#\$HOME/.brewmdm-swiftpm#' "$temporary_root/ci.yml"
+perl -0pi -e 's#\$GITHUB_WORKSPACE/\.build#\$HOME/.brewmdm-swiftpm#' "$temporary_root/ci.yml"
 expect_failure persistent-swiftpm-scratch "$temporary_root/ci.yml"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/--scratch-path "\$SWIFTPM_SCRATCH_PATH" //' "$temporary_root/ci.yml"
 expect_failure missing-swiftpm-scratch-path "$temporary_root/ci.yml"
+
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/--no-parallel/--parallel/g' "$temporary_root/justfile"
+expect_failure parallel-swift-suite "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"
@@ -636,7 +655,7 @@ done
 reject_runner linux-image-on-a-mac-job ci xcode-27 ubuntu-24.04
 reject_runner mac-image-on-a-linux-job ci ubuntu-24.04 xcode-27
 
-# The hosted Mac image needs its Xcode selected, and nothing from an earlier job is reused.
+# The hosted Mac image needs its Xcode selected and job-local build products.
 reject_hosted_step() {
   for file in ci red-proof; do
     cp "$repo_root/.github/workflows/$file.yml" "$temporary_root/$file.yml"
@@ -646,7 +665,7 @@ reject_hosted_step() {
 }
 reject_hosted_step other-xcode 's/Xcode_27\.3\.app/Xcode.app/'
 reject_hosted_step xcode-not-exported 's/^          echo "DEVELOPER_DIR=.*\n//m'
-reject_hosted_step persistent-scratch 's#"\$RUNNER_TEMP/swiftpm-scratch"#"\$HOME/swiftpm-scratch"#'
+reject_hosted_step persistent-scratch 's#"\$(?:RUNNER_TEMP/swiftpm-scratch|GITHUB_WORKSPACE/\.build)"#"\$HOME/swiftpm-scratch"#'
 
 # The focused red-proof runner dispatches arbitrary refs, so it keeps isolated scratch, pinned
 # dependencies, zero-test rejection and env-only input passing.

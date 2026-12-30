@@ -166,12 +166,14 @@ hosted_mac_steps() {
   test "$(grep -Fxc '          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"' "$workflow")" -eq "$1" || fail
   test "$(grep -Fc 'DEVELOPER_DIR=' "$workflow")" -eq "$1" || fail
   if grep -F 'runner.environment' "$workflow" >/dev/null; then fail; fi
-  # A hosted runner is discarded after its job, so its scratch sits in the job's temporary folder.
+  # The CI matrix shares only the named dependency paths with packaging.
+  # Focused red proofs keep their separate, uncached temporary directory.
+  scratch_path=$2
   scratch_section=$(sed -n '/^      - name: Resolve SwiftPM scratch path$/,/^$/p' "$workflow")
   expected_scratch_section='      - name: Resolve SwiftPM scratch path
         id: swiftpm-scratch
         shell: bash
-        run: printf '\''path=%s\n'\'' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"'
+        run: printf '\''path=%s\n'\'' "'"$scratch_path"'" >> "$GITHUB_OUTPUT"'
   test "$scratch_section" = "$expected_scratch_section" || fail
   if grep -E 'RUNNER_NAME|ZOOMIES_CACHE_DIR|brewmdm-swiftpm|reclaim-disk' "$workflow" >/dev/null; then fail; fi
 }
@@ -188,7 +190,7 @@ case "$(sed -n 1p "$workflow")" in
     test "$(grep -Fxc '  cancel-in-progress: false' "$workflow")" -eq 1 || fail
     fixed_runners
     no_secrets
-    hosted_mac_steps 1
+    hosted_mac_steps 1 '$RUNNER_TEMP/swiftpm-scratch'
     test "$(grep -Fxc '    runs-on: xcode-27' "$workflow")" -eq 1 || fail
     test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 1 || fail
     test "$(grep -Fxc '      - name: Assert macOS 27 floor' "$workflow")" -eq 1 || fail
@@ -400,7 +402,7 @@ test "$(grep -Fxc '    runs-on: ubuntu-24.04' "$workflow")" -eq 5 || fail
 test "$(grep -Ec '^[[:space:]]*runs-on:' "$workflow")" -eq 8 || fail
 fixed_runners
 no_secrets
-hosted_mac_steps 3
+hosted_mac_steps 3 '$GITHUB_WORKSPACE/.build'
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
@@ -469,8 +471,26 @@ test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    runs-on: xcode
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 13 || fail
-test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 20 || fail
+test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 2 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 22 || fail
+# Only public upstream bare clones, no restore prefix. Identical relative
+# paths keep the action's cache version stable across disposable runners.
+check_dependency_cache() {
+  section=$1
+  recipe_has "$section" '          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)'
+  recipe_has "$section" '          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"'
+  actual=$(printf '%s\n' "$section" | sed -n '/^      - name: Cache Swift dependency repositories$/,/^$/p')
+  expected='      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/repositories/swift-asn1-*
+            .build/repositories/swift-crypto-*
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}'
+  test "$actual" = "$expected" || fail
+}
+check_dependency_cache "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow")"
+check_dependency_cache "$(sed -n '/^  swift-test:/,$p' "$workflow")"
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 6 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail
@@ -531,8 +551,13 @@ test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirr
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-agent-core')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}' "$workflow")" -eq 1 || fail
-test "$(grep -Fxc '        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache' "$workflow")" -eq 1 || fail
+# Run the full serial suite unconditionally in each variant's test job.
+expected_tests='      - name: Run Swift tests
+        env:
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-'"$revision"'
+          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
+        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache'
+test "$(sed -n '/^      - name: Run Swift tests$/,$p' "$workflow")" = "$expected_tests" || fail
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '        run: just lint-workflows' "$workflow")" -eq 1 || fail
 test "$(grep -Fxc "    {{ require('actionlint') }} .github/workflows/*.yml" "$justfile")" -eq 1 || fail
