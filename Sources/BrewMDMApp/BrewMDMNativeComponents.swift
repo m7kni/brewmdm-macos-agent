@@ -302,6 +302,19 @@ extension CatalogueEntryV1 {
   }
 }
 
+struct BrewMDMCatalogueActionButton: View {
+  let title: String
+  let itemName: String
+  let action: () -> Void
+
+  var accessibilityName: String { "\(title) \(itemName)" }
+
+  var body: some View {
+    Button(title, action: action)
+      .accessibilityLabel(accessibilityName)
+  }
+}
+
 struct BrewMDMCatalogueRow: View {
   let entry: CatalogueEntryV1
   let disposition: BrewMDMCatalogueDisposition
@@ -312,8 +325,10 @@ struct BrewMDMCatalogueRow: View {
     HStack(alignment: .center, spacing: 10) {
       rowContent
       if disposition == .installable {
-        Button("Install", action: install)
-          .disabled(installDisabled)
+        BrewMDMCatalogueActionButton(
+          title: String(localized: "Install"), itemName: entry.displayName, action: install
+        )
+        .disabled(installDisabled)
       }
     }
   }

@@ -62,6 +62,23 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
+  @Test("catalogue action buttons name the action and the individual item")
+  @MainActor
+  func catalogueActionAccessibilityNames() {
+    let cases = [
+      ("Install", "Example Tool", "Install Example Tool"),
+      ("Install", "Example Shell", "Install Example Shell"),
+      ("Request", "Example Editor", "Request Example Editor"),
+      ("Request", "Example Reader", "Request Example Reader"),
+      ("Update", "Example Writer", "Update Example Writer"),
+      ("Update", "Example Planner", "Update Example Planner"),
+    ]
+    for (title, itemName, expected) in cases {
+      let button = BrewMDMCatalogueActionButton(title: title, itemName: itemName) {}
+      #expect(button.accessibilityName == expected, "Catalogue action must name its item")
+    }
+  }
+
   @Test("keeps the fixed-width popover usable at the largest accessibility text")
   @MainActor
   func popoverAccommodatesAccessibilityText() async throws {

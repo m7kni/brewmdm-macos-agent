@@ -850,6 +850,7 @@ struct BrewMDMMainView: View {
           ? BrewMDMNativeColors.ember
           : BrewMDMNativeColors.success
       )
+      .accessibilityHidden(true)
       VStack(alignment: .leading) {
         Text(presentation.title)
           .font(.headline)
@@ -917,6 +918,7 @@ struct BrewMDMMainView: View {
     HStack {
       Image(systemName: operationPresentation(operation).symbol)
         .foregroundStyle(operationPresentation(operation).tone.foregroundColor)
+        .accessibilityHidden(true)
       Text(operationRowTitle(operation))
       Spacer()
       BrewMDMStatusPill(
