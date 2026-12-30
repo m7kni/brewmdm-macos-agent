@@ -1,4 +1,5 @@
 import BrewMDMDeviceIdentity
+import BrewMDMJSONPreflight
 import BrewMDMProtocol
 import Foundation
 
@@ -204,15 +205,17 @@ public struct HomebrewContainmentReportClient: Sendable {
     }
   }
 
-  private static func decodeResult(
+  static func decodeResult(
     _ data: Data,
     for executionID: String
   ) throws -> HomebrewContainmentReportResult {
     do {
-      guard data.count <= Int(HomebrewContainmentReportV1Limits.ingressBytes) else {
-        throw HomebrewContainmentReportError.terminal
-      }
-      try ContainmentReceiptJSON.validate(data)
+      try StrictJSONPreflight.validate(
+        data,
+        maximumBytes: Int(HomebrewContainmentReportV1Limits.ingressBytes),
+        maximumNestingDepth: Int(HomebrewContainmentReportV1Limits.nestingDepth),
+        maximumNodes: Int(HomebrewContainmentReportV1Limits.aggregateJsonNodes)
+      )
       guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
         Set(object.keys) == ["status", "receipt"],
         let statusValue = object["status"] as? String,
@@ -279,139 +282,5 @@ public struct HomebrewContainmentReportClient: Sendable {
       ? [.withInternetDateTime, .withFractionalSeconds]
       : [.withInternetDateTime]
     return formatter.date(from: value) != nil
-  }
-}
-
-private struct ContainmentReceiptJSON {
-  private let source: String
-  private var index: String.Index
-  private var nodes: UInt64 = 0
-
-  private init(source: String) {
-    self.source = source
-    index = source.startIndex
-  }
-
-  static func validate(_ data: Data) throws {
-    guard let source = String(data: data, encoding: .utf8), !source.hasPrefix("\u{feff}") else {
-      throw HomebrewContainmentReportError.terminal
-    }
-    var parser = Self(source: source)
-    try parser.skipWhitespace()
-    try parser.parseValue(containerDepth: 0)
-    try parser.skipWhitespace()
-    guard parser.index == source.endIndex else { throw HomebrewContainmentReportError.terminal }
-  }
-
-  private mutating func skipWhitespace() throws {
-    while index < source.endIndex, source[index].isWhitespace {
-      index = source.index(after: index)
-    }
-  }
-
-  private mutating func parseValue(containerDepth: UInt64) throws {
-    nodes += 1
-    guard nodes <= HomebrewContainmentReportV1Limits.aggregateJsonNodes else {
-      throw HomebrewContainmentReportError.terminal
-    }
-    guard index < source.endIndex else { throw HomebrewContainmentReportError.terminal }
-    switch source[index] {
-    case "{": try parseObject(parentDepth: containerDepth)
-    case "[": try parseArray(parentDepth: containerDepth)
-    case "\"": _ = try parseString()
-    default:
-      while index < source.endIndex,
-        !source[index].isWhitespace,
-        ![",", "]", "}"].contains(source[index])
-      {
-        index = source.index(after: index)
-      }
-    }
-  }
-
-  private mutating func parseObject(parentDepth: UInt64) throws {
-    let depth = parentDepth + 1
-    guard depth <= HomebrewContainmentReportV1Limits.nestingDepth else {
-      throw HomebrewContainmentReportError.terminal
-    }
-    index = source.index(after: index)
-    try skipWhitespace()
-    var keys = Set<String>()
-    if index < source.endIndex, source[index] == "}" {
-      index = source.index(after: index)
-      return
-    }
-    while true {
-      let key = try parseString()
-      guard keys.insert(key).inserted else { throw HomebrewContainmentReportError.terminal }
-      try skipWhitespace()
-      guard index < source.endIndex, source[index] == ":" else {
-        throw HomebrewContainmentReportError.terminal
-      }
-      index = source.index(after: index)
-      try skipWhitespace()
-      try parseValue(containerDepth: depth)
-      try skipWhitespace()
-      guard index < source.endIndex else { throw HomebrewContainmentReportError.terminal }
-      if source[index] == "}" {
-        index = source.index(after: index)
-        return
-      }
-      guard source[index] == "," else { throw HomebrewContainmentReportError.terminal }
-      index = source.index(after: index)
-      try skipWhitespace()
-    }
-  }
-
-  private mutating func parseArray(parentDepth: UInt64) throws {
-    let depth = parentDepth + 1
-    guard depth <= HomebrewContainmentReportV1Limits.nestingDepth else {
-      throw HomebrewContainmentReportError.terminal
-    }
-    index = source.index(after: index)
-    try skipWhitespace()
-    if index < source.endIndex, source[index] == "]" {
-      index = source.index(after: index)
-      return
-    }
-    while true {
-      try parseValue(containerDepth: depth)
-      try skipWhitespace()
-      guard index < source.endIndex else { throw HomebrewContainmentReportError.terminal }
-      if source[index] == "]" {
-        index = source.index(after: index)
-        return
-      }
-      guard source[index] == "," else { throw HomebrewContainmentReportError.terminal }
-      index = source.index(after: index)
-      try skipWhitespace()
-    }
-  }
-
-  private mutating func parseString() throws -> String {
-    guard index < source.endIndex, source[index] == "\"" else {
-      throw HomebrewContainmentReportError.terminal
-    }
-    let start = index
-    index = source.index(after: index)
-    var escaped = false
-    while index < source.endIndex {
-      let character = source[index]
-      index = source.index(after: index)
-      if escaped {
-        escaped = false
-      } else if character == "\\" {
-        escaped = true
-      } else if character == "\"" {
-        guard let decoded = try? JSONSerialization.jsonObject(
-          with: Data(source[start..<index].utf8),
-          options: [.fragmentsAllowed]
-        ) as? String else {
-          throw HomebrewContainmentReportError.terminal
-        }
-        return decoded
-      }
-    }
-    throw HomebrewContainmentReportError.terminal
   }
 }

@@ -1,3 +1,4 @@
+import BrewMDMJSONPreflight
 import BrewMDMProtocol
 import Foundation
 
@@ -78,12 +79,18 @@ public enum AppReportingScopeDecoder {
         _ data: Data,
         maximumScopesPerPage: Int = AppObservationReportLimits.defaultMaximumScopesPerPage
     ) throws -> AppReportingScopePageV1 {
-        guard data.count <= AppObservationReportLimits.scopePageResponseBytes,
-              maximumScopesPerPage > 0
-        else {
+        guard maximumScopesPerPage > 0 else { throw AppObservationReportError.invalidScopeResponse }
+        do {
+            try StrictJSONPreflight.validate(
+                data,
+                maximumBytes: AppObservationReportLimits.scopePageResponseBytes,
+                maximumNestingDepth: DeviceAuthenticationV2Limits.nestingDepth,
+                maximumNodes: DeviceAuthenticationV2Limits.aggregateJsonNodes,
+                canonicalUnsignedIntegerMembers: ["protocolVersion", "issuedAt", "deadlineAt"]
+            )
+        } catch {
             throw AppObservationReportError.invalidScopeResponse
         }
-        try StrictAppReportingScopeJSONPreflight.validate(data)
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(root.keys) == ["protocolVersion", "scopes", "nextAfter"],
               let version = (root["protocolVersion"] as? NSNumber)?.uint64Value,
@@ -367,253 +374,5 @@ public enum AppObservationReceiptEncoder {
             throw AppObservationReportError.invalidReceipt
         }
         return data
-    }
-}
-
-private struct StrictAppReportingScopeJSONPreflight {
-    private static let unsignedIntegerMembers: Set<String> = ["protocolVersion", "issuedAt", "deadlineAt"]
-
-    private let bytes: [UInt8]
-    private var position = 0
-    private var nodeCount = 0
-
-    static func validate(_ data: Data) throws {
-        guard data.count <= AppObservationReportLimits.scopePageResponseBytes else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        let rawBytes = Array(data)
-        guard !rawBytes.starts(with: [0xEF, 0xBB, 0xBF]),
-              String(data: data, encoding: .utf8) != nil
-        else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        var parser = Self(bytes: rawBytes)
-        parser.skipWhitespace()
-        guard parser.position < parser.bytes.count, parser.bytes[parser.position] == 0x7B else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        try parser.parseValue(depth: 0, requiresUnsignedInteger: false)
-        parser.skipWhitespace()
-        guard parser.position == parser.bytes.count else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-    }
-
-    private mutating func skipWhitespace() {
-        while position < bytes.count {
-            let byte = bytes[position]
-            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
-                position += 1
-            } else {
-                break
-            }
-        }
-    }
-
-    private mutating func parseValue(depth: Int, requiresUnsignedInteger: Bool) throws {
-        nodeCount += 1
-        guard nodeCount <= DeviceAuthenticationV2Limits.aggregateJsonNodes,
-              position < bytes.count
-        else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        if requiresUnsignedInteger {
-            try parseCanonicalUnsignedInteger()
-            return
-        }
-        switch bytes[position] {
-        case 0x7B:
-            try parseObject(depth: depth + 1)
-        case 0x5B:
-            try parseArray(depth: depth + 1)
-        case 0x22:
-            _ = try parseString()
-        case 0x74:
-            try consumeLiteral([0x74, 0x72, 0x75, 0x65])
-        case 0x66:
-            try consumeLiteral([0x66, 0x61, 0x6C, 0x73, 0x65])
-        case 0x6E:
-            try consumeLiteral([0x6E, 0x75, 0x6C, 0x6C])
-        default:
-            try parseGeneralNumber()
-        }
-    }
-
-    private mutating func parseObject(depth: Int) throws {
-        guard depth <= DeviceAuthenticationV2Limits.nestingDepth else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        position += 1
-        skipWhitespace()
-        if position < bytes.count, bytes[position] == 0x7D {
-            position += 1
-            return
-        }
-        var seenKeys: Set<String> = []
-        while true {
-            let key = try parseString()
-            guard seenKeys.insert(key).inserted else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            skipWhitespace()
-            guard position < bytes.count, bytes[position] == 0x3A else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            position += 1
-            skipWhitespace()
-            try parseValue(
-                depth: depth,
-                requiresUnsignedInteger: Self.unsignedIntegerMembers.contains(key)
-            )
-            skipWhitespace()
-            guard position < bytes.count else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            if bytes[position] == 0x7D {
-                position += 1
-                return
-            }
-            guard bytes[position] == 0x2C else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            position += 1
-            skipWhitespace()
-        }
-    }
-
-    private mutating func parseArray(depth: Int) throws {
-        guard depth <= DeviceAuthenticationV2Limits.nestingDepth else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        position += 1
-        skipWhitespace()
-        if position < bytes.count, bytes[position] == 0x5D {
-            position += 1
-            return
-        }
-        while true {
-            try parseValue(depth: depth, requiresUnsignedInteger: false)
-            skipWhitespace()
-            guard position < bytes.count else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            if bytes[position] == 0x5D {
-                position += 1
-                return
-            }
-            guard bytes[position] == 0x2C else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            position += 1
-            skipWhitespace()
-        }
-    }
-
-    private mutating func parseString() throws -> String {
-        guard position < bytes.count, bytes[position] == 0x22 else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        let start = position
-        position += 1
-        var escaped = false
-        while position < bytes.count {
-            let byte = bytes[position]
-            position += 1
-            if escaped {
-                escaped = false
-            } else if byte == 0x5C {
-                escaped = true
-            } else if byte == 0x22 {
-                let slice = Data(bytes[start ..< position])
-                guard let decoded = try? JSONDecoder().decode(String.self, from: slice) else {
-                    throw AppObservationReportError.invalidScopeResponse
-                }
-                return decoded
-            } else if byte < 0x20 {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-        }
-        throw AppObservationReportError.invalidScopeResponse
-    }
-
-    private mutating func parseCanonicalUnsignedInteger() throws {
-        guard position < bytes.count else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        let start = position
-        let first = bytes[position]
-        guard (0x30 ... 0x39).contains(first) else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        position += 1
-        if first == 0x30 {
-            if position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-        } else {
-            while position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) {
-                position += 1
-            }
-        }
-        if position < bytes.count {
-            let next = bytes[position]
-            if next == 0x2E || next == 0x65 || next == 0x45 {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-        }
-        guard let text = String(bytes: bytes[start ..< position], encoding: .ascii),
-              UInt64(text) != nil
-        else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-    }
-
-    private mutating func parseGeneralNumber() throws {
-        if position < bytes.count, bytes[position] == 0x2D {
-            position += 1
-        }
-        guard position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        if bytes[position] == 0x30 {
-            position += 1
-        } else {
-            while position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) {
-                position += 1
-            }
-        }
-        if position < bytes.count, bytes[position] == 0x2E {
-            position += 1
-            guard position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            while position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) {
-                position += 1
-            }
-        }
-        if position < bytes.count, bytes[position] == 0x65 || bytes[position] == 0x45 {
-            position += 1
-            if position < bytes.count, bytes[position] == 0x2B || bytes[position] == 0x2D {
-                position += 1
-            }
-            guard position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-            while position < bytes.count, (0x30 ... 0x39).contains(bytes[position]) {
-                position += 1
-            }
-        }
-    }
-
-    private mutating func consumeLiteral(_ literal: [UInt8]) throws {
-        guard position + literal.count <= bytes.count else {
-            throw AppObservationReportError.invalidScopeResponse
-        }
-        for offset in 0 ..< literal.count {
-            guard bytes[position + offset] == literal[offset] else {
-                throw AppObservationReportError.invalidScopeResponse
-            }
-        }
-        position += literal.count
     }
 }
