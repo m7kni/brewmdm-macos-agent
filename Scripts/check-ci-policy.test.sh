@@ -221,10 +221,8 @@ for mutation in \
   'cache-test-products:s#(  swift-test:.*?)(\.build/repositories/swift-crypto-\*)#$1.build#s' \
   'cache-all-mirrors:s{\.build/repositories/swift-crypto-\*}{.build/repositories}' \
   'serial-missing-protocol:s/^          BREWMDM_PROTOCOL_ROOT: .*\n//m' \
-  'trial-missing-protocol:s/(Trial parallel Swift tests.*?\n)          BREWMDM_PROTOCOL_ROOT: [^\n]+\n/$1/s' \
-  'trial-other-scratch:s/(Trial parallel Swift tests.*?SWIFTPM_SCRATCH_PATH:) [^\n]+/$1 other/s' \
-  'trial-rebuilds:s/--parallel --skip-build/--parallel/' \
-  'trial-unconditional:s/^        if: .*inputs\.parallel_trial\n//m' \
+  'serial-other-scratch:s/^          SWIFTPM_SCRATCH_PATH: .*$/          SWIFTPM_SCRATCH_PATH: other/m' \
+  'serial-conditional:s/Run Swift tests\n/Run Swift tests\n        if: false\n/' \
   'cache-ignores-lock:s/Package\.swift Package\.resolved/Package.swift/' \
   'cache-ignores-xcode:s/xcodebuild -version && //' \
   'cache-prefix:s/          key: swiftpm/          restore-keys: swiftpm\n          key: swiftpm/'; do
@@ -313,6 +311,10 @@ expect_failure persistent-swiftpm-scratch "$temporary_root/ci.yml"
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/--scratch-path "\$SWIFTPM_SCRATCH_PATH" //' "$temporary_root/ci.yml"
 expect_failure missing-swiftpm-scratch-path "$temporary_root/ci.yml"
+
+cp "$repo_root/justfile" "$temporary_root/justfile"
+perl -0pi -e 's/--no-parallel/--parallel/g' "$temporary_root/justfile"
+expect_failure parallel-swift-suite "$repo_root/.github/workflows/ci.yml" "" "$temporary_root/justfile"
 
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(uses: actions\/checkout@[^\n]+)/$1\n      - uses: actions\/setup-node@main/' "$temporary_root/ci.yml"

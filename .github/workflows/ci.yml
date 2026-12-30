@@ -12,11 +12,6 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
-    inputs:
-      parallel_trial:
-        description: Replay both Swift suites in parallel mode after their required serial runs
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -624,12 +619,3 @@ jobs:
           BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-b9b5e71852eac5a5b0fa29e8ea2bd36944585dd0
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
         run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache
-
-      - name: Trial parallel Swift tests on the same binaries
-        if: github.event_name == 'workflow_dispatch' && inputs.parallel_trial
-        env:
-          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-b9b5e71852eac5a5b0fa29e8ea2bd36944585dd0
-          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
-        run: |
-          Scripts/run-swift-test-with-progress.sh swift test --parallel --skip-build \
-            --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache

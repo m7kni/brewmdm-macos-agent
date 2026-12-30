@@ -551,21 +551,12 @@ test "$(printf '%s\n' "$linux_neutral_section" | grep -Fxc "              --mirr
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-protocol')" -eq 1 || fail
 test "$(sed -n '/^  linux-neutral:/,/^  installer:/p' "$workflow" | grep -Fxc '          repository: m7kni/brewmdm-agent-core')" -eq 1 || fail
 test "$(grep -Fxc '          test "$(uname -m)" = arm64' "$workflow")" -eq 1 || fail
-# The serial gate is unconditional. The optional replay must use the same
-# variant, protocol vectors and scratch binaries, not rebuild or change scope.
-swift_test_env='        env:
-          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-'"$revision"'
-          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}'
+# Run the full serial suite unconditionally in each variant's test job.
 expected_tests='      - name: Run Swift tests
-'"$swift_test_env"'
-        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache
-
-      - name: Trial parallel Swift tests on the same binaries
-        if: github.event_name == '\''workflow_dispatch'\'' && inputs.parallel_trial
-'"$swift_test_env"'
-        run: |
-          Scripts/run-swift-test-with-progress.sh swift test --parallel --skip-build \
-            --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache'
+        env:
+          BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-'"$revision"'
+          SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
+        run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache'
 test "$(sed -n '/^      - name: Run Swift tests$/,$p' "$workflow")" = "$expected_tests" || fail
 test "$(grep -Fxc '        Scripts/run-swift-test-with-progress.sh swift test --no-parallel {{ swift_test_args }}' "$justfile")" -eq 1 || fail
 test "$(grep -Fxc '        run: just lint-workflows' "$workflow")" -eq 1 || fail
