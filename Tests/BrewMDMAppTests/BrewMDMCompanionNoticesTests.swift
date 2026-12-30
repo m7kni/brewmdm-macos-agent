@@ -9,6 +9,29 @@ import Testing
 
 @MainActor
 struct BrewMDMCompanionNoticesTests {
+  @Test("posts each notice acknowledgement result, not background reads or display receipts")
+  func noticeResultAnnouncements() async throws {
+    let client = try NoticeClientFixture()
+    var announcements: [String] = []
+    let model = BrewMDMStatusViewModel(
+      client: client, postResultAnnouncement: { announcements.append($0) },
+      now: { Date(timeIntervalSince1970: 1_961_625_600) }
+    ).notices
+    await model.refresh()
+    let id = try #require(model.packet?.messages.first?.id)
+    await model.messageAppeared(id)
+    #expect(announcements.isEmpty)
+
+    await client.failNextAcknowledgement()
+    await model.acknowledge(id)
+    let failure = "Could not confirm acknowledgement. Try again."
+    #expect(announcements == [failure], "User-triggered notice result did not post exactly once")
+    await model.acknowledge(id)
+    await model.acknowledge(id)
+    await model.refresh()
+    #expect(announcements == [failure, "Acknowledged."])
+  }
+
   @Test("Only a confirmed acknowledgement withdraws the delivered banner")
   func withdrawAcknowledged() async throws {
     let client = try NoticeClientFixture()

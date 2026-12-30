@@ -5,6 +5,9 @@ import SwiftUI
 
 @MainActor
 final class BrewMDMNoticesModel: ObservableObject {
+  static let acknowledgedText = "Acknowledged"
+  static let acknowledgementFailureText = "Could not confirm acknowledgement. Try again."
+
   @Published private(set) var packet: CompanionNoticesQueryResponseV1?
   @Published private(set) var isRefreshing = false
   @Published private(set) var acknowledgementInFlight: Set<String> = []
@@ -14,6 +17,7 @@ final class BrewMDMNoticesModel: ObservableObject {
 
   private let client: (any BrewMDMCompanionNoticesRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
+  private let postResultAnnouncement: BrewMDMResultAnnouncementPoster
   private let now: @Sendable () -> Date
   private var expiries: [String: Date] = [:]
   private var presentedIDs: Set<String> = []
@@ -24,11 +28,13 @@ final class BrewMDMNoticesModel: ObservableObject {
   init(
     client: (any BrewMDMCompanionNoticesRequesting)?,
     notifications: any BrewMDMNotificationDelivering,
+    postResultAnnouncement: @escaping BrewMDMResultAnnouncementPoster,
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.now = now
     self.client = client
     self.notifications = notifications
+    self.postResultAnnouncement = postResultAnnouncement
   }
 
   func run(
@@ -148,9 +154,11 @@ final class BrewMDMNoticesModel: ObservableObject {
       try await client.reportCompanionNotice(id, event: .acknowledged)
       acknowledgedIDs.insert(id)
       displayedIDs.insert(id)
+      postResultAnnouncement("\(Self.acknowledgedText).")
       await notifications.withdraw([Self.bannerID(id)])
     } catch {
       acknowledgementFailures.insert(id)
+      postResultAnnouncement(Self.acknowledgementFailureText)
     }
   }
 

@@ -1,3 +1,4 @@
+import Accessibility
 import BrewMDMXPC
 import SwiftUI
 
@@ -30,6 +31,7 @@ struct BrewMDMApp: App {
     _status = StateObject(wrappedValue: BrewMDMStatusViewModel(
       client: Self.statusClient(configuration),
       notifications: BrewMDMUserNotificationDelivery(),
+      postResultAnnouncement: { AccessibilityNotification.Announcement($0).post() },
       installedAgentVersion: { version }
     ))
   }

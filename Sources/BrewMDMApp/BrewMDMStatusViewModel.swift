@@ -3,6 +3,8 @@ import BrewMDMProtocol
 import BrewMDMXPC
 import Foundation
 
+typealias BrewMDMResultAnnouncementPoster = @MainActor (String) -> Void
+
 enum BrewMDMAppStatus: Equatable, Sendable {
   case starting
   case notConfigured
@@ -241,6 +243,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
   // process. Each XPC exchange still lets the daemon attest the caller.
   let managedCatalogueModel: BrewMDMManagedCatalogueModel?
   let notices: BrewMDMNoticesModel
+  let commandLineTools: BrewMDMCommandLineToolsModel
+  private let postResultAnnouncement: BrewMDMResultAnnouncementPoster
   private let catalogueClient: (any BrewMDMDaemonCatalogueRequesting)?
   private let selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)?
   private let notifications: any BrewMDMNotificationDelivering
@@ -273,6 +277,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
     catalogueClient: (any BrewMDMDaemonCatalogueRequesting)? = nil,
     selfInstallClient: (any BrewMDMDaemonSelfInstallRequesting)? = nil,
     notifications: any BrewMDMNotificationDelivering = BrewMDMNoopNotificationDelivery(),
+    postResultAnnouncement: @escaping BrewMDMResultAnnouncementPoster = { _ in },
     now: @escaping @Sendable () -> Date = Date.init,
     installedAgentVersion: @escaping () -> String? = {
       Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -288,8 +293,10 @@ final class BrewMDMStatusViewModel: ObservableObject {
     }
   ) {
     self.client = client
-    managedCatalogueModel = (client as? any BrewMDMManagedCatalogueRequesting)
-      .map { BrewMDMManagedCatalogueModel(client: $0) }
+    self.postResultAnnouncement = postResultAnnouncement
+    managedCatalogueModel = (client as? any BrewMDMManagedCatalogueRequesting).map {
+      BrewMDMManagedCatalogueModel(client: $0, postResultAnnouncement: postResultAnnouncement)
+    }
     self.catalogueClient =
       catalogueClient
       ?? (client as? any BrewMDMDaemonCatalogueRequesting)
@@ -298,7 +305,14 @@ final class BrewMDMStatusViewModel: ObservableObject {
       ?? (client as? any BrewMDMDaemonSelfInstallRequesting)
     self.notifications = notifications
     notices = BrewMDMNoticesModel(
-      client: client as? any BrewMDMCompanionNoticesRequesting, notifications: notifications, now: now
+      client: client as? any BrewMDMCompanionNoticesRequesting, notifications: notifications,
+      postResultAnnouncement: postResultAnnouncement, now: now
+    )
+    commandLineTools = BrewMDMCommandLineToolsModel(
+      read: { [statusClient = client as? BrewMDMDaemonStatusClient] in
+        try? await statusClient?.commandLineTools()
+      },
+      postResultAnnouncement: postResultAnnouncement
     )
     self.now = now
     self.installedAgentVersion = installedAgentVersion
@@ -712,27 +726,22 @@ final class BrewMDMStatusViewModel: ObservableObject {
   func install(_ entry: CatalogueEntryV1) async {
     guard !isCatalogueActionRunning else { return }
     guard entry.selfInstallable, entry.kind == .formula else {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .failure,
-        message: entry.selfInstallUnavailableReason
-          ?? "This package is unavailable for self-install."
+      presentCatalogueAction(
+        .selfInstall, outcome: .failure,
+        message: entry.selfInstallUnavailableReason ?? "This package is unavailable for self-install."
       )
       return
     }
     guard let selfInstallClient else {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .failure,
+      presentCatalogueAction(
+        .selfInstall, outcome: .failure,
         message: "Self-install is unavailable because the companion cannot reach the local daemon."
       )
       return
     }
     guard let packageKind = HomebrewPackageKindV1(rawValue: entry.kind.rawValue) else {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .failure,
-        message: "This package kind is unavailable for self-install."
+      presentCatalogueAction(
+        .selfInstall, outcome: .failure, message: "This package kind is unavailable for self-install."
       )
       return
     }
@@ -743,23 +752,13 @@ final class BrewMDMStatusViewModel: ObservableObject {
         packageKind: packageKind,
         packageIdentity: entry.identity
       )
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .success,
-        message: "Install requested."
-      )
+      presentCatalogueAction(.selfInstall, outcome: .success, message: "Install requested.")
       await refresh()
     } catch let error as BrewMDMDaemonSelfInstallClientError {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .failure,
-        message: Self.selfInstallFailurePresentation(error)
-      )
+      presentCatalogueAction(.selfInstall, outcome: .failure, message: Self.selfInstallFailurePresentation(error))
     } catch {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .selfInstall,
-        outcome: .failure,
-        message: "The install request failed before the server accepted it."
+      presentCatalogueAction(
+        .selfInstall, outcome: .failure, message: "The install request failed before the server accepted it."
       )
     }
   }
@@ -773,9 +772,8 @@ final class BrewMDMStatusViewModel: ObservableObject {
     let submitted = BrewMDMSoftwareRequestDraft(kind: kind, identity: identity, justification: justification)
     requestDraft = submitted
     guard let catalogueClient else {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .softwareRequest,
-        outcome: .failure,
+      presentCatalogueAction(
+        .softwareRequest, outcome: .failure,
         message: "Software requests are unavailable because the local daemon cannot be reached."
       )
       return
@@ -791,11 +789,7 @@ final class BrewMDMStatusViewModel: ObservableObject {
       if requestDraft == submitted {
         requestDraft = BrewMDMSoftwareRequestDraft(kind: kind)
       }
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .softwareRequest,
-        outcome: .success,
-        message: "Request submitted."
-      )
+      presentCatalogueAction(.softwareRequest, outcome: .success, message: "Request submitted.")
       if case .available(
         let entries,
         let requests,
@@ -808,18 +802,20 @@ final class BrewMDMStatusViewModel: ObservableObject {
         )
       }
     } catch let error as BrewMDMDaemonCatalogueClientError {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .softwareRequest,
-        outcome: .failure,
-        message: Self.catalogueRequestFailurePresentation(error)
-      )
+      presentCatalogueAction(.softwareRequest, outcome: .failure, message: Self.catalogueRequestFailurePresentation(error))
     } catch {
-      catalogueActionMessage = BrewMDMCatalogueActionPresentation(
-        action: .softwareRequest,
-        outcome: .failure,
-        message: "The software request failed before the server accepted it."
+      presentCatalogueAction(
+        .softwareRequest, outcome: .failure, message: "The software request failed before the server accepted it."
       )
     }
+  }
+
+  private func presentCatalogueAction(
+    _ action: BrewMDMCatalogueAction, outcome: BrewMDMCatalogueActionOutcome, message: String
+  ) {
+    let result = BrewMDMCatalogueActionPresentation(action: action, outcome: outcome, message: message)
+    catalogueActionMessage = result
+    postResultAnnouncement(outcome == .success ? "\(result.title)." : "\(result.title). \(result.message)")
   }
 
   func dismissCatalogueActionMessage() {

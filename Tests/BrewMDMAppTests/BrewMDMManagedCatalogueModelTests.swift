@@ -7,6 +7,38 @@ import Testing
 
 @MainActor
 struct BrewMDMManagedCatalogueModelTests {
+  @Test("posts only the result of each managed catalogue send, even when its pane has gone",
+    arguments: [false, true])
+  func managedCatalogueResultAnnouncements(storeApp: Bool) async throws {
+    let client = ManagedCatalogueModelClient(holdFirstSubmission: true)
+    var announcements: [String] = []
+    let owner = BrewMDMStatusViewModel(client: client, postResultAnnouncement: { announcements.append($0) })
+    let model = try mountPane(owner)
+    await model.browse(storeApp ? "store" : "")
+    let selection = try #require(storeApp
+      ? model.selection(for: ManagedCatalogueModelClient.storeApp)
+      : model.selection(for: ManagedCatalogueModelClient.initial))
+    let sending = Task { await model.request(selection) }
+    await client.waitForSubmission()
+    #expect(announcements.isEmpty)
+    unmountPane(model)
+    client.finishSubmission(error: .connectionUnavailable)
+    await sending.value
+    let failure = "The request result is unknown. Retry the same request or refresh the catalogue."
+    #expect(announcements == [failure], "User-triggered catalogue result did not post exactly once")
+
+    await model.browse(storeApp ? "store" : "")
+    guard case .retry(let retry)? = readyPage(model)?.action else {
+      Issue.record("Expected the same request to be available to retry")
+      return
+    }
+    await model.request(retry)
+    unmountPane(model)
+    await appear(model)
+    let success = "Request recorded. Refresh the catalogue to check its status."
+    #expect(announcements == [failure, success])
+  }
+
   @Test("a late search response and the previous page selection cannot replace the current search")
   func staleSearchAndSelection() async throws {
     let client = ManagedCatalogueModelClient()

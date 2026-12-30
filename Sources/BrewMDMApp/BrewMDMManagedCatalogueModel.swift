@@ -91,17 +91,27 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     let version: BrewMDMManagedCatalogueVersion
   }
 
+  static let retryMessage = "The request result is unknown. Retry the same request or refresh the catalogue."
+  static let recordedMessage = "Request recorded. Refresh the catalogue to check its status."
+  static let refusedMessage = "The request was refused. Refresh the catalogue before trying again."
+  private static let unverifiedMessage = "The request could not be verified. Refresh the catalogue to see its current state."
+
   @Published private(set) var presentation = Presentation.idle
   @Published private(set) var pendingConfirmation: Selection?
   private let client: any BrewMDMManagedCatalogueRequesting
+  private let postResultAnnouncement: BrewMDMResultAnnouncementPoster
   private var currentQuery: PageQuery?
   private var exchange = UUID()
   // Memory only, for the companion's fixed client, not for an individual pane.
   private var intent: Intent?
   var isRequestInFlight: Bool { intent?.phase == .submitting }
 
-  init(client: any BrewMDMManagedCatalogueRequesting) {
+  init(
+    client: any BrewMDMManagedCatalogueRequesting,
+    postResultAnnouncement: @escaping BrewMDMResultAnnouncementPoster = { _ in }
+  ) {
     self.client = client
+    self.postResultAnnouncement = postResultAnnouncement
   }
 
   // Leaving the pane invalidates reads and confirmations, not the send.
@@ -255,9 +265,11 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
       let recorded = try await submit(sending)
       guard intent?.key == sending.key else { return }
       record(recorded, on: selection.pageID)
+      postResultAnnouncement(Self.recordedMessage)
     } catch {
       guard intent?.key == sending.key else { return }
-      handleRequestFailure(error, on: selection.pageID)
+      let message = handleRequestFailure(error, on: selection.pageID)
+      postResultAnnouncement(message)
     }
   }
 
@@ -306,27 +318,32 @@ final class BrewMDMManagedCatalogueModel: ObservableObject {
     present(page)
   }
 
-  private func handleRequestFailure(_ error: Error, on pageID: UUID) {
+  private func handleRequestFailure(_ error: Error, on pageID: UUID) -> String {
+    let message: String
     switch error as? BrewMDMDaemonCatalogueClientError {
     // A conflict is an answer, not an unknown result: the offer changed, or something
     // else already delivers the item. Sending the same key again cannot succeed.
     case .denied, .unavailable(.httpStatus(409)), .unavailable(.httpStatus(429)):
+      message = Self.refusedMessage
       intent = nil
       if case .ready(var page) = presentation, page.id == pageID {
         page.action = .refused
         presentation = .ready(page)
-        return
+        return message
       }
     case .connectionUnavailable, .unavailable(.transportFailure), .unavailable(.httpStatus(503)):
+      message = Self.retryMessage
       intent?.phase = .retry
     default:
+      message = Self.unverifiedMessage
       intent?.phase = .retry
       if case .ready(let page) = presentation, page.id == pageID {
-        presentation = .failed("The request could not be verified. Refresh the catalogue to see its current state.")
-        return
+        presentation = .failed(message)
+        return message
       }
     }
     if case .ready(let page) = presentation { present(page) }
+    return message
   }
 
   private func present(_ page: Page) {

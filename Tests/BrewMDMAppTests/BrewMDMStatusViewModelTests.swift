@@ -830,6 +830,54 @@ struct BrewMDMStatusViewModelTests {
         #expect(model.cataloguePresentation == unavailable)
     }
 
+    @Test("posts each Homebrew install and software request result once", arguments: [true, false])
+    @MainActor
+    func homebrewResultAnnouncements(succeeds: Bool) async throws {
+        let entry = Self.catalogueEntry()
+        let catalogue = CatalogueClientFixture(
+            snapshot: try BrewMDMDaemonCatalogueSnapshot(
+                entries: [entry], requests: [],
+                justificationUTF8BytesMaximum: UInt64(CatalogueLimitsV1.justificationUtf8BytesMaximum)
+            ),
+            createdRequest: Self.catalogueRequest(
+                requestID: "20000000-0000-4000-8000-000000000002", state: .pending
+            ),
+            requestError: succeeds ? nil : .denied
+        )
+        let installs = succeeds
+            ? SelfInstallClientRecorder(result: UUID())
+            : SelfInstallClientRecorder(error: .connectionUnavailable)
+        var announcements: [String] = []
+        let model = BrewMDMStatusViewModel(
+            client: StatusClientFixture(snapshot: BrewMDMDaemonStatusSnapshot(state: .enrolled)),
+            catalogueClient: catalogue,
+            selfInstallClient: installs,
+            postResultAnnouncement: { announcements.append($0) },
+            installedAgentVersion: { nil }
+        )
+
+        await model.refresh()
+        #expect(announcements.isEmpty)
+        await model.install(entry)
+        let install = succeeds
+            ? "Install requested."
+            : "Install request failed. The install request could not be completed through the local daemon."
+        #expect(announcements == [install], "User-triggered install result did not post exactly once")
+
+        await model.requestCatalogueItem(kind: .formula, identity: entry.identity, justification: "Example")
+        let request = succeeds
+            ? "Software request submitted."
+            : "Software request failed. The software request was denied before it was submitted."
+        #expect(announcements == [install, request])
+        await model.refresh()
+        model.dismissCatalogueActionMessage()
+        #expect(announcements == [install, request])
+
+        // Two explicit attempts may legitimately have identical result text.
+        await model.requestCatalogueItem(kind: .formula, identity: entry.identity, justification: "Example")
+        #expect(announcements == [install, request, request])
+    }
+
     @Test("browses the daemon catalogue and asks the server to install a formula")
     @MainActor
     func browsesAndSelfInstallsThroughDaemonClients() async throws {
