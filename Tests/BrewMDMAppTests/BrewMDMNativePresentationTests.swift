@@ -17,6 +17,23 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
+  @Test("keeps white text legible on the prominent button fill in both appearances")
+  @MainActor
+  func prominentButtonFillMeetsAA() {
+    let white = BrewMDMNativeRGB(red: 255, green: 255, blue: 255)
+    for scheme in [ColorScheme.light, .dark] {
+      var environment = EnvironmentValues()
+      environment.colorScheme = scheme
+      let fill = BrewMDMNativeColors.prominentButtonFill.resolve(in: environment)
+      let fillRGB = BrewMDMNativeRGB(
+        red: Int((fill.red * 255).rounded()),
+        green: Int((fill.green * 255).rounded()),
+        blue: Int((fill.blue * 255).rounded())
+      )
+      #expect(contrast(white, fillRGB) >= 4.5, "White button text must reach 4.5:1 in \(scheme) appearance")
+    }
+  }
+
   @Test("keeps the catalogue section note legible in both appearances")
   @MainActor
   func catalogueSectionNoteMeetsAA() throws {
