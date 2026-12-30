@@ -43,14 +43,17 @@ struct JSONPreflightParityTests {
         for input in [body, Data(" \t\(object)\r\n".utf8), Data(object.replacing(firstMember, with: escaped).utf8)] {
             try decode(input)
         }
-        for input in [
-            Data("{\(escaped),\(object.dropFirst())".utf8),
-            Data([0xEF, 0xBB, 0xBF]) + body,
-            Data([0xFF]) + body,
-            body + body,
-            Data(body.dropLast()),
-        ] {
-            #expect(throws: failure) { try decode(input) }
+        #expect(throws: failure, "\(Failure.self): escaped duplicate") {
+            try decode(Data("{\(escaped),\(object.dropFirst())".utf8))
         }
+        // The wire contract forbids a leading BOM on the original bytes, before String conversion.
+        #expect(throws: failure, "\(Failure.self): leading UTF-8 BOM") {
+            try decode(Data([0xEF, 0xBB, 0xBF]) + body)
+        }
+        #expect(throws: failure, "\(Failure.self): malformed UTF-8") {
+            try decode(Data([0xFF]) + body)
+        }
+        #expect(throws: failure, "\(Failure.self): trailing document") { try decode(body + body) }
+        #expect(throws: failure, "\(Failure.self): truncated object") { try decode(Data(body.dropLast())) }
     }
 }
