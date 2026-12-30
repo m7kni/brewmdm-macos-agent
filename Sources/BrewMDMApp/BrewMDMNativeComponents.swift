@@ -44,6 +44,8 @@ enum BrewMDMNativeColors {
 
   static let semanticPairs = [accentPair, successPair, warningPair, emberPair]
 
+  static let prominentButtonFill = Color(.sRGB, red: 0, green: 96.0 / 255, blue: 62.0 / 255)
+
   static let accent = adaptive(
     name: "BrewMDMAccent", pair: accentPair, foreground: true)
   static let accentTint = adaptive(
@@ -401,7 +403,7 @@ struct BrewMDMCatalogueSectionHeader: View {
       if let note {
         Text(note)
           .font(.caption2)
-          .foregroundStyle(.tertiary)
+          .foregroundStyle(Color(nsColor: .labelColor))
       }
     }
   }
@@ -477,7 +479,7 @@ struct BrewMDMUpgradeDeferralCard: View {
             }
             Text(presentation.detail)
               .font(.caption)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(Color(nsColor: .labelColor))
               .fixedSize(horizontal: false, vertical: true)
             if let deadlineText = presentation.deadlineText {
               Text(deadlineText)

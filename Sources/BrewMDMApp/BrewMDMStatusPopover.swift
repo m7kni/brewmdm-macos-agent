@@ -115,7 +115,7 @@ struct BrewMDMStatusView: View {
         Task { await viewModel.refresh() }
       }
       .buttonStyle(.borderedProminent)
-      .tint(BrewMDMNativeColors.accent)
+      .tint(BrewMDMNativeColors.prominentButtonFill)
       .disabled(viewModel.isRefreshing)
       .frame(maxWidth: .infinity)
     }
@@ -226,7 +226,7 @@ struct BrewMDMStatusView: View {
               .frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent)
-          .tint(BrewMDMNativeColors.accent)
+          .tint(BrewMDMNativeColors.prominentButtonFill)
           Text(
             "A new code is issued when this one expires. Nothing is installed or changed until this Mac is approved."
           )
@@ -276,7 +276,7 @@ struct BrewMDMStatusView: View {
         .frame(maxWidth: .infinity)
     }
     .buttonStyle(.borderedProminent)
-    .tint(BrewMDMNativeColors.accent)
+    .tint(BrewMDMNativeColors.prominentButtonFill)
     .accessibilityIdentifier("brewmdm-open-main-window")
   }
 

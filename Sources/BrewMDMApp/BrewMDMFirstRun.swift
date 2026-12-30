@@ -316,7 +316,7 @@ struct BrewMDMFirstRunView: View {
                 if let current = presentation.currentCode(at: .now) { copy(current) }
               }
                 .buttonStyle(.borderedProminent)
-                .tint(BrewMDMNativeColors.accent)
+                .tint(BrewMDMNativeColors.prominentButtonFill)
             }
             .frame(maxWidth: .infinity)
           }
@@ -367,13 +367,13 @@ struct BrewMDMFirstRunView: View {
       case .whatItIs:
         Button("Continue") { flow.continueFromExplanation() }
           .buttonStyle(.borderedProminent)
-          .tint(BrewMDMNativeColors.accent)
+          .tint(BrewMDMNativeColors.prominentButtonFill)
       case .whatItWillNotDo:
         Button("Back") { flow.back() }
           .buttonStyle(.bordered)
         Button("Continue") { flow.continueFromExplanation() }
           .buttonStyle(.borderedProminent)
-          .tint(BrewMDMNativeColors.accent)
+          .tint(BrewMDMNativeColors.prominentButtonFill)
       case .notifications:
         Button("Not now") { flow.notNow(status: status.status) }
           .buttonStyle(.bordered)
@@ -385,14 +385,14 @@ struct BrewMDMFirstRunView: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .tint(BrewMDMNativeColors.accent)
+        .tint(BrewMDMNativeColors.prominentButtonFill)
         .disabled(flow.isPreparingNotifications)
       case .live:
         EmptyView()
       case .enrolled:
         Button("Done") { dismiss() }
           .buttonStyle(.borderedProminent)
-          .tint(BrewMDMNativeColors.accent)
+          .tint(BrewMDMNativeColors.prominentButtonFill)
       }
     }
   }

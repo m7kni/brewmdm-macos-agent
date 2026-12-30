@@ -17,6 +17,51 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
+  @Test("keeps white text legible on the prominent button fill in both appearances")
+  @MainActor
+  func prominentButtonFillMeetsAA() {
+    let white = BrewMDMNativeRGB(red: 255, green: 255, blue: 255)
+    for scheme in [ColorScheme.light, .dark] {
+      var environment = EnvironmentValues()
+      environment.colorScheme = scheme
+      let fill = BrewMDMNativeColors.prominentButtonFill.resolve(in: environment)
+      let fillRGB = BrewMDMNativeRGB(
+        red: Int((fill.red * 255).rounded()),
+        green: Int((fill.green * 255).rounded()),
+        blue: Int((fill.blue * 255).rounded())
+      )
+      #expect(contrast(white, fillRGB) >= 4.5, "White button text must reach 4.5:1 in \(scheme) appearance")
+    }
+  }
+
+  @Test("keeps the catalogue section note legible in both appearances")
+  @MainActor
+  func catalogueSectionNoteMeetsAA() throws {
+    for scheme in [ColorScheme.light, .dark] {
+      let renderer = ImageRenderer(
+        content: BrewMDMCatalogueSectionHeader(title: "Software", count: 1, note: "Available")
+          .frame(width: 320)
+          .padding(4)
+          .background(scheme == .light ? Color.white : Color(white: 0.12))
+          .environment(\.colorScheme, scheme))
+      renderer.scale = 2
+      let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+      let background = try #require(image.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
+      var strongestContrast = 1.0
+
+      // Only the trailing quarter contains the note. Sample the solid ink rather than its antialiased edges.
+      for row in 0..<image.pixelsHigh {
+        for column in (image.pixelsWide * 3 / 4)..<image.pixelsWide {
+          if let pixel = image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) {
+            strongestContrast = max(strongestContrast, contrast(rgb(pixel), rgb(background)))
+          }
+        }
+      }
+
+      #expect(strongestContrast >= 4.5, "Catalogue section note must reach 4.5:1 in \(scheme) appearance")
+    }
+  }
+
   @Test("keeps the fixed-width popover usable at the largest accessibility text")
   @MainActor
   func popoverAccommodatesAccessibilityText() async throws {
@@ -854,6 +899,14 @@ struct BrewMDMNativePresentationTests {
       BrewMDMMainDestination.allCases.filter {
         $0.isEnabled(status: status, connection: connection)
       })
+  }
+
+  private func rgb(_ color: NSColor) -> BrewMDMNativeRGB {
+    BrewMDMNativeRGB(
+      red: Int((color.redComponent * 255).rounded()),
+      green: Int((color.greenComponent * 255).rounded()),
+      blue: Int((color.blueComponent * 255).rounded())
+    )
   }
 
   private func contrast(_ foreground: BrewMDMNativeRGB, _ background: BrewMDMNativeRGB) -> Double {

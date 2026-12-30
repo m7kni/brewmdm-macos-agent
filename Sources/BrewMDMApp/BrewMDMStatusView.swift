@@ -567,6 +567,7 @@ struct BrewMDMMainView: View {
                   if let current = presentation.currentCode(at: .now) { copy(current) }
                 }
                   .buttonStyle(.borderedProminent)
+                  .tint(BrewMDMNativeColors.prominentButtonFill)
                 Divider()
                 Text("What happens next")
                   .font(.headline)
@@ -774,6 +775,7 @@ struct BrewMDMMainView: View {
       Task { await viewModel.refresh() }
     }
     .buttonStyle(.borderedProminent)
+    .tint(BrewMDMNativeColors.prominentButtonFill)
     .disabled(viewModel.isRefreshing)
   }
 
