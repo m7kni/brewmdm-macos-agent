@@ -10,6 +10,9 @@ The check asks the daemon what it can see as its non-root service account. It do
 anything or send the observation to the fleet console. Fleet reporting needs a protocol change:
 an extra field would make the current device-facts report invalid.
 
+You can leave Diagnostics while the check runs and return to see its result. The companion keeps
+the result while it is running. Choose **Check again** to request a fresh observation.
+
 The detector lives in `Sources/BrewMDMInventoryCollector/CommandLineToolsProbe.swift`. Code that
 needs the same observation, such as a local Homebrew bootstrap, should reuse it.
 

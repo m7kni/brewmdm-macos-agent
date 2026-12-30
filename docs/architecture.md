@@ -236,6 +236,12 @@ operation's cask upgrade policy includes self-updating casks) and is authorised
 only for an installed cask that the captured pre-state reports as outdated.
 Cask install stays fail-closed on this path as on the local one.
 
+If an upgrade start request has an unknown outcome and the agent cannot read
+the current target binding, it retries recovery before polling another offer.
+If the binding has changed, the agent records the pending start as invalidated
+locally and does not send its failure under the changed binding. It can then
+poll for another offer on a later cycle.
+
 When a cask is outdated only with `--greedy`, the agent requires evidence that
 its installed artefact changed. It can observe supported `homebrew/cask`
 receipts for a single app bundle, optionally with command wrappers, or for one

@@ -41,6 +41,10 @@ The version is left out when the control plane does not know it. A finished App 
 
 Choose **Refresh** to reload the current search, category and page, including the status of a recorded request. Editing the search field leaves the displayed results in place and cancels any open request confirmation. Choose **Search** or press Return to run the edited search. If the search is invalid, correct it and search again; refreshing instead starts at the beginning of the catalogue.
 
+## Accessibility
+
+Catalogue action labels include the action and item name for assistive technology. The companion announces the results of install and software requests, package and App Store requests, notice acknowledgements and Command Line Tools checks. Background refreshes do not announce those results.
+
 ## Companion updates
 
 The running companion checks its installed bundle every 10 seconds. When it finds a strictly newer version with a valid matching signature and bundle identity, it tries to open the replacement in the same user session and exits after it opens. It waits for active catalogue requests, notification preparation, notice acknowledgements, modal windows, attached sheets and visible save panels to finish. The replacement does not restore the app windows or open the welcome window during the handoff.
