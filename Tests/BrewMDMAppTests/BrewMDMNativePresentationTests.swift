@@ -62,6 +62,44 @@ struct BrewMDMNativePresentationTests {
     }
   }
 
+  @Test("names the rendered Install button after its catalogue item")
+  @MainActor
+  func installButtonNamesCatalogueItem() throws {
+    let entry = CatalogueEntryV1(
+      identity: "homebrew/core/example",
+      kind: .formula,
+      displayName: "Example Tool",
+      description: nil,
+      homepage: nil,
+      availableVersion: "1.0",
+      required: false,
+      selfInstallable: true,
+      selfInstallUnavailableReason: nil
+    )
+    let host = NSHostingView(rootView: BrewMDMCatalogueRow(
+      entry: entry, disposition: .installable, install: {}, installDisabled: false
+    ))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+
+    let button = try #require(Self.accessibilityButton(in: host))
+    let names = [button.accessibilityLabel(), button.accessibilityTitle()].compactMap { $0 }
+    #expect(names.contains("Install Example Tool"), "The Install button must name Example Tool")
+  }
+
+  @MainActor
+  private static func accessibilityButton(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
+    if element.accessibilityRole() == .button { return element }
+    for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+      if let button = accessibilityButton(in: child) { return button }
+    }
+    return nil
+  }
+
   @Test("keeps the fixed-width popover usable at the largest accessibility text")
   @MainActor
   func popoverAccommodatesAccessibilityText() async throws {
