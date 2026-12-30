@@ -48,6 +48,27 @@ expect_failure() {
   test "$(cat "$temporary_root/$name.stderr")" = 'private dependency CI policy failed'
 }
 
+# Exercise the default-directory release build command with a Swift stand-in
+# that reports the variant it receives, without compiling on the policy runner.
+default_package_build=$(sed -n '/^[^$]*\/usr\/bin\/swift build .* -c release$/ {s|/usr/bin/swift|swift|;p;q;}' \
+  "$repo_root/Packaging/test-package-skeleton.sh")
+test -n "$default_package_build"
+variant_probe='swift() { printf "%s\n" "${BREWMDM_BUILD_VARIANT-production}"; }'
+for expected_variant in production test; do
+  actual_variant=$(
+    unset BREWMDM_BUILD_VARIANT
+    if [ "$expected_variant" = test ]; then
+      export BREWMDM_BUILD_VARIANT=test
+    fi
+    /bin/sh -eu -c "$variant_probe
+$default_package_build"
+  )
+  if [ "$actual_variant" != "$expected_variant" ]; then
+    echo "default packaging build selected $actual_variant, expected $expected_variant" >&2
+    exit 1
+  fi
+done
+
 "$checker" "$repo_root/.github/workflows/ci.yml"
 "$checker" "$repo_root/.github/workflows/pr-metadata.yml"
 
