@@ -140,11 +140,15 @@ lint-workflows:
 privacy base="" head="":
     python3 .github/privacy/sweep {{ if base == "" { "" } else { "--base " + quote(base) } }} {{ if head == "" { "" } else { "--head " + quote(head) } }}
 
+# shared so the macOS gate runs the release policy suite once
+[private]
+policy-release:
+    Scripts/check-release-workflow-policy.test.sh
+
 # run the platform-portable policy checkers and their mutation suites
 [group('check')]
-policy:
+policy: policy-release
     Scripts/check-ci-policy.test.sh
-    Scripts/check-release-workflow-policy.test.sh
     Scripts/signing-trust.test.sh
     Scripts/check-containment-composition.test.sh
     Scripts/check-preauthorisation-composition.test.sh
@@ -155,8 +159,7 @@ policy:
 
 # run the policy checkers that need macOS tools (plutil, xcrun, codesign)
 [group('check')]
-policy-macos:
-    Scripts/check-release-workflow-policy.test.sh
+policy-macos: policy-release
     Scripts/check-package-policy.test.sh
     Scripts/check-build-variant-consistency.test.sh
     Scripts/check-endpoint-update-authority-policy.test.sh

@@ -314,7 +314,7 @@ test -f "$justfile" || fail
 
 just_recipe_section() {
   awk -v recipe="$1" '
-    $0 == recipe ":" { capture = 1; print; next }
+    index($0, recipe ":") == 1 { capture = 1; print; next }
     capture && /^[a-z][a-z0-9_-]*([^:]*)?:/ { exit }
     capture { print }
   ' "$justfile"
@@ -322,6 +322,7 @@ just_recipe_section() {
 
 policy_recipe=$(just_recipe_section policy)
 policy_macos_recipe=$(just_recipe_section policy-macos)
+policy_release_recipe=$(just_recipe_section policy-release)
 installer_recipe=$(just_recipe_section installer-check)
 uninstall_recipe=$(just_recipe_section uninstall-check)
 packaging_recipe=$(just_recipe_section packaging-check)
@@ -403,8 +404,8 @@ hosted_mac_steps 3
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '    runs-on: ubuntu-24.04')" -eq 1 || fail
 test "$(sed -n '/^  policy:/,/^  linux-neutral:/p' "$workflow" | grep -Fxc '        run: just policy')" -eq 1 || fail
+recipe_has "$policy_recipe" 'policy: policy-release'
 recipe_has "$policy_recipe" '    Scripts/check-ci-policy.test.sh'
-recipe_has "$policy_recipe" '    Scripts/check-release-workflow-policy.test.sh'
 recipe_has "$policy_recipe" '    Scripts/signing-trust.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-containment-composition.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-preauthorisation-composition.test.sh'
@@ -412,14 +413,15 @@ recipe_has "$policy_recipe" '    Scripts/check-tap-trust-composition.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-unchecked-sendable.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-swiftlint-report.test.sh'
 recipe_has "$policy_recipe" '    Scripts/check-license.sh'
+recipe_has "$policy_macos_recipe" 'policy-macos: policy-release'
 recipe_has "$policy_macos_recipe" '    Scripts/check-package-policy.test.sh'
-recipe_has "$policy_macos_recipe" '    Scripts/check-release-workflow-policy.test.sh'
 recipe_has "$policy_macos_recipe" '    Scripts/check-build-variant-consistency.test.sh'
 recipe_has "$policy_macos_recipe" '    Scripts/check-endpoint-update-authority-policy.test.sh'
 recipe_has "$policy_macos_recipe" '    Scripts/resolve-protocol-root.test.sh'
 recipe_has "$policy_macos_recipe" '    Scripts/resolve-agent-core-root.test.sh'
 recipe_has "$policy_macos_recipe" '    Scripts/normalize-endpoint-update-window.test.sh'
 recipe_has "$policy_macos_recipe" '    Packaging/test-timestamped-signing.sh'
+recipe_has "$policy_release_recipe" '    Scripts/check-release-workflow-policy.test.sh'
 recipe_has "$installer_recipe" '    Scripts/test-brew-command-path-shim.sh'
 recipe_has "$installer_recipe" '    Installer/test-preinstall.sh'
 recipe_has "$installer_recipe" '    Installer/test-service-bootstrap.sh'
