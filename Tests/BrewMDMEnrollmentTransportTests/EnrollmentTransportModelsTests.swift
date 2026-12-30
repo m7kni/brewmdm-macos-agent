@@ -331,6 +331,7 @@ enum CreatedViolation: CaseIterable, CustomTestStringConvertible, Sendable {
 enum CompletionViolation: CaseIterable, CustomTestStringConvertible, Sendable {
   case duplicateOuter
   case duplicateReceipt
+  case equivalentReceiptKeys
   case duplicateSession
   case unknownOuter
   case unknownReceipt
@@ -412,6 +413,9 @@ private func completionResponse(
     json = json.replacing(#""credentialState":"issued""#, with: #""credentialState":"not-reissued","credentialState":"issued""#)
   case .duplicateReceipt:
     json = json.replacing(#""deviceId":"\#(deviceId)""#, with: #""deviceId":"\#(deviceId)","deviceId":"\#(deviceId)""#)
+  case .equivalentReceiptKeys:
+    json = json.replacing(
+      #""expectedPolicyKeyEpoch":1"#, with: #""expectedPolicyKeyEpoch":1,"expectedPolicy\u212AeyEpoch":1"#)
   case .duplicateSession:
     json = json.replacing(#""sessionToken":"\#(sessionToken)""#, with: #""sessio\u006eToken":"\#(sessionToken)","sessionToken":"\#(sessionToken)""#)
   case .unknownOuter:

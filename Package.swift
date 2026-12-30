@@ -3,7 +3,7 @@
 import PackageDescription
 import Foundation
 
-let protocolRevision = "b70daaca04874fb0f493227d286cbd7aff6dabf9"
+let protocolRevision = "b9b5e71852eac5a5b0fa29e8ea2bd36944585dd0"
 let buildVariant = ProcessInfo.processInfo.environment["BREWMDM_BUILD_VARIANT"] ?? "production"
 guard ["test", "production"].contains(buildVariant) else {
     fatalError("BREWMDM_BUILD_VARIANT must be test or production")
@@ -19,6 +19,8 @@ let productProtocolRevisionSwiftSettings: [SwiftSetting] = [
 ]
 let agentCoreBuildDependency: Target.Dependency =
     .product(name: "BrewMDMBuild", package: "brewmdm-agent-core")
+let agentCoreJSONPreflightDependency: Target.Dependency =
+    .product(name: "BrewMDMJSONPreflight", package: "brewmdm-agent-core")
 let agentCoreInventoryDependency: Target.Dependency =
     .product(name: "BrewMDMInventoryCore", package: "brewmdm-agent-core")
 let endpointUpdateDependencies: [Target.Dependency] = [
@@ -60,7 +62,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/m7kni/brewmdm-agent-core.git",
-            revision: "v0.1.50"
+            revision: "v0.1.51"
         ),
     ] as [Package.Dependency],
     targets: [
@@ -97,6 +99,7 @@ let package = Package(
         .target(
             name: "BrewMDMMacOSProcess",
             dependencies: [
+                agentCoreJSONPreflightDependency,
                 "BrewMDMInventoryCollector",
                 "BrewMDMManagedScript",
                 "BrewMDMPolicy",
@@ -121,6 +124,7 @@ let package = Package(
         .target(
             name: "BrewMDMReportingTransport",
             dependencies: [
+                agentCoreJSONPreflightDependency,
                 "BrewMDMDeviceIdentity",
                 "BrewMDMInventoryCollector",
                 "BrewMDMManagedScript",
@@ -132,6 +136,7 @@ let package = Package(
             name: "BrewMDMEnrollmentTransport",
             dependencies: [
                 agentCoreBuildDependency,
+                agentCoreJSONPreflightDependency,
                 "BrewMDMDeviceIdentity",
                 .product(name: "BrewMDMProtocol", package: "brewmdm-protocol"),
             ]
