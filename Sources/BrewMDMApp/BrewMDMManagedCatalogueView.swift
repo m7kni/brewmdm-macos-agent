@@ -123,6 +123,7 @@ struct BrewMDMManagedCatalogueView: View {
       Spacer()
       if let title = BrewMDMCatalogueRowText.buttonTitle(install, requestAvailable: row.requestAvailable) {
         Button(title) { model.beginConfirmation(for: row) }
+          .accessibilityLabel("\(title) \(row.displayName)")
           .disabled(!model.canSelect(row))
       }
     }
@@ -149,6 +150,7 @@ struct BrewMDMManagedCatalogueView: View {
       Spacer()
       if let title = BrewMDMCatalogueRowText.buttonTitle(install, requestAvailable: row.requestAvailable) {
         Button(title) { model.beginConfirmation(for: row) }
+          .accessibilityLabel("\(title) \(row.displayName)")
           .disabled(!model.canSelect(row))
       }
     }
@@ -219,6 +221,7 @@ struct BrewMDMManagedCatalogueView: View {
         .resizable()
         .interpolation(.high)
         .frame(width: 32, height: 32)
+        .accessibilityHidden(true)
     }
   }
 

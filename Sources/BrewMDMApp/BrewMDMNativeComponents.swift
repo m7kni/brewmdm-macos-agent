@@ -313,6 +313,7 @@ struct BrewMDMCatalogueRow: View {
       rowContent
       if disposition == .installable {
         Button("Install", action: install)
+          .accessibilityLabel("Install \(entry.displayName)")
           .disabled(installDisabled)
       }
     }
