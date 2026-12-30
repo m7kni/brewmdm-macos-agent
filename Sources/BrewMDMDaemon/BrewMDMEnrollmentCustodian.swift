@@ -281,28 +281,6 @@ package final class BrewMDMDaemonStatusStore: BrewMDMDaemonStatusUpdating,
         }
     }
 
-    package func recordUpgradeDeferrals(
-        _ deferrals: [BrewMDMDaemonUpgradeDeferralSummary]
-    ) throws {
-        try replace { snapshot in
-            try BrewMDMDaemonStatusSnapshot.status(
-                state: snapshot.state,
-                blockingReason: snapshot.blockingReason,
-                lastCheckInAt: snapshot.lastCheckInAt,
-                compliance: snapshot.compliance,
-                complianceOutcome: snapshot.complianceOutcome,
-                activeOperation: snapshot.activeOperation,
-                recentOperation: snapshot.recentOperation,
-                operationHistory: snapshot.operationHistory,
-                installedVersions: snapshot.installedVersions,
-                administratorContact: snapshot.administratorContact,
-                endpointLogStream: snapshot.endpointLogStream,
-                enrollmentApprovalSource: snapshot.enrollmentApprovalSource,
-                upgradeDeferrals: deferrals
-            )
-        }
-    }
-
     package func recordEndpointLogStream(
         _ endpointLogStream: BrewMDMDaemonEndpointLogStreamStatus
     ) throws {
