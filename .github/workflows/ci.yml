@@ -12,6 +12,11 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
+    inputs:
+      parallel_trial:
+        description: Replay both Swift suites in parallel mode after their required serial runs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -481,6 +486,20 @@ jobs:
             --original 'https://github.com/m7kni/brewmdm-agent-core.git' \
             --mirror "file://$GITHUB_WORKSPACE/.private-dependencies/agent-core-8ad2f670ca7a2d522160bb05b4df5bf8fde5ea0c"
 
+      # Cache only bare dependency repositories, never checkouts or build products.
+      - name: Fingerprint Swift dependency inputs
+        id: dependencies
+        shell: bash
+        run: |
+          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/repositories
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}
+
       # This uses the same two revision-named mirrors as the release gate.
       # BREWMDM_PROTOCOL_ROOT is set below only because the vector-reading tests
       # need the mirrored checkout; the resolver scripts still run bare and must
@@ -574,6 +593,19 @@ jobs:
         shell: bash
         run: printf 'path=%s\n' "$RUNNER_TEMP/swiftpm-scratch" >> "$GITHUB_OUTPUT"
 
+      - name: Fingerprint Swift dependency inputs
+        id: dependencies
+        shell: bash
+        run: |
+          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.swiftpm-scratch.outputs.path }}/repositories
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}
+
       - name: Record toolchain and platform
         run: |
           sw_vers
@@ -582,7 +614,14 @@ jobs:
           swift --version
 
       - name: Run Swift tests
-        env:
+        env: &swift-test-env
           BREWMDM_PROTOCOL_ROOT: ${{ github.workspace }}/.private-dependencies/protocol-b9b5e71852eac5a5b0fa29e8ea2bd36944585dd0
           SWIFTPM_SCRATCH_PATH: ${{ steps.swiftpm-scratch.outputs.path }}
         run: just test "" --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache
+
+      - name: Trial parallel Swift tests on the same binaries
+        if: github.event_name == 'workflow_dispatch' && inputs.parallel_trial
+        env: *swift-test-env
+        run: |
+          Scripts/run-swift-test-with-progress.sh swift test --parallel --skip-build \
+            --scratch-path "$SWIFTPM_SCRATCH_PATH" --disable-dependency-cache

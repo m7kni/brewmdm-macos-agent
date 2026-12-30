@@ -469,8 +469,25 @@ test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    runs-on: xcode
 test "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(sed -n '/^  swift-test:/,$p' "$workflow" | grep -Fxc '    timeout-minutes: 30')" -eq 1 || fail
 test "$(grep -Fc "uses: $checkout_action" "$workflow")" -eq 13 || fail
-test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 0 || fail
-test "$(grep -Fc 'uses:' "$workflow")" -eq 20 || fail
+test "$(grep -Fc 'uses: actions/cache@' "$workflow")" -eq 2 || fail
+test "$(grep -Fc 'uses:' "$workflow")" -eq 22 || fail
+# Only bare repositories, with no restore prefix or other fallback. The action
+# scopes its cache version to the path, which differs between these two jobs.
+check_dependency_cache() {
+  section=$1
+  repositories=$2
+  recipe_has "$section" '          digest=$({ xcodebuild -version && shasum -a 256 Package.swift Package.resolved; } | shasum -a 256)'
+  recipe_has "$section" '          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"'
+  actual=$(printf '%s\n' "$section" | sed -n '/^      - name: Cache Swift dependency repositories$/,/^$/p')
+  expected='      - name: Cache Swift dependency repositories
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: '"$repositories"'
+          key: swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.dependencies.outputs.digest }}'
+  test "$actual" = "$expected" || fail
+}
+check_dependency_cache "$(sed -n '/^  packaging:/,/^  swift-test:/p' "$workflow")" '.build/repositories'
+check_dependency_cache "$(sed -n '/^  swift-test:/,$p' "$workflow")" '${{ steps.swiftpm-scratch.outputs.path }}/repositories'
 test "$(grep -Fc "uses: $just_action" "$workflow")" -eq 6 || fail
 test "$(grep -Fxc "          just-version: '1.60.0'" "$workflow")" -eq 6 || fail
 test "$(sed -n '/^  actionlint:/,/^  policy:/p' "$workflow" | grep -Fc "uses: $just_action")" -eq 1 || fail

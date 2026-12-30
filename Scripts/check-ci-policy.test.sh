@@ -216,6 +216,17 @@ cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/ --disable-dependency-cache//g' "$temporary_root/ci.yml"
 expect_failure shared-swiftpm-dependency-cache "$temporary_root/ci.yml"
 
+for mutation in \
+  'cache-build-products:s{path: \.build/repositories}{path: .build}' \
+  'cache-test-products:s#outputs\.path }}/repositories#outputs.path }}#' \
+  'cache-ignores-lock:s/Package\.swift Package\.resolved/Package.swift/' \
+  'cache-ignores-xcode:s/xcodebuild -version && //' \
+  'cache-prefix:s/          key: swiftpm/          restore-keys: swiftpm\n          key: swiftpm/'; do
+  cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
+  perl -0pi -e "${mutation#*:}" "$temporary_root/ci.yml"
+  expect_failure "${mutation%%:*}" "$temporary_root/ci.yml"
+done
+
 # The dependencies are public: no job may hold a key or a secret for them again.
 cp "$repo_root/.github/workflows/ci.yml" "$temporary_root/ci.yml"
 perl -0pi -e 's/(          repository: m7kni\/brewmdm-protocol\n)/$1          ssh-key: \x24\x7b\x7b secrets.BREWMDM_PROTOCOL_DEPLOY_KEY \x7d\x7d\n/' "$temporary_root/ci.yml"
