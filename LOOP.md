@@ -3,7 +3,7 @@ guarded-paths: Sources/BrewMDMRootHelper/**, Sources/BrewMDMContainmentExecutor/
 tier: guarded
 gate: just check
 ci-required: ci-success, pr-metadata-success
-ci-budget: 28m
+ci-budget: 18m
 release-on-push: no
 deploy-on-push: no
 grafana-stack: none
